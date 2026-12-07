@@ -19,10 +19,51 @@ env:
 
 jobs:
   # ============================================================================
+  # 0. Tests (nothing is built or deployed unless these pass)
+  # ============================================================================
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Go build and test
+        run: |
+          go build ./...
+          go test ./...
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Frontend type check, tests and build
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run lint
+          npm run test:session
+          npm run test:schedule
+          npm run build
+
+  # ============================================================================
   # 1. Build and Push Backend Image (Go API, Worker & Migrator)
   # ============================================================================
   build-backend:
     name: Build & Push Backend Image
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -74,6 +115,7 @@ jobs:
   # ============================================================================
   build-frontend:
     name: Build & Push Frontend Image
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -119,3 +161,48 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # ============================================================================
+  # 3. Deploy: ask Hexta-infra to set image.tag in postpilot/values.yaml
+  # ============================================================================
+  release:
+    name: Release to Hexta-infra
+    needs: [build-backend, build-frontend]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: release-postpilot
+      cancel-in-progress: false
+
+    steps:
+      - name: Trigger Hexta-infra release workflow
+        env:
+          GH_TOKEN: ${{ secrets.HEXTA_INFRA_DISPATCH_TOKEN }}
+          SOURCE_TOKEN: ${{ github.token }}
+          SOURCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          tag="sha-${GITHUB_SHA::7}"
+
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Secret HEXTA_INFRA_DISPATCH_TOKEN is not set; $tag was built but not released."
+            exit 1
+          fi
+
+          # A slow or re-run older build must not roll production back.
+          head=$(GH_TOKEN="$SOURCE_TOKEN" gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::main has moved on; skipping release of $tag."
+            exit 0
+          fi
+
+          gh workflow run release.yml \
+            -R TruongHoang2004/Hexta-infra \
+            -f app=postpilot \
+            -f tag="$tag" \
+            -f source_sha="$GITHUB_SHA" \
+            -f source_run_url="$SOURCE_RUN_URL"
+
+          echo "Dispatched \`$tag\`: https://github.com/TruongHoang2004/Hexta-infra/actions/workflows/release.yml" >>"$GITHUB_STEP_SUMMARY"
