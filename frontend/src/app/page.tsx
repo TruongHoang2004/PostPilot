@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { AuthGate } from "@/components/AuthGate";
-import { Header, NavigationTab } from "@/components/Header";
+import { Sidebar, NavigationTab } from "@/components/Sidebar";
 import { StatsCards } from "@/components/StatsCards";
 import { PostComposer } from "@/components/PostComposer";
 import { BulkComposer } from "@/components/BulkComposer";
@@ -115,9 +115,10 @@ function Studio() {
   };
   return (
     <div className="dispatch-app">
-      <Header health={health} pendingApprovalsCount={stats?.pending_approval_posts || 0} loading={loading}
+      <Sidebar health={health} pendingApprovalsCount={stats?.pending_approval_posts || 0} loading={loading}
         autoRefresh={autoRefresh} onToggleAutoRefresh={() => setAutoRefresh(!autoRefresh)} onManualRefresh={fetchAllData}
         activeTab={activeTab} onTabChange={setActiveTab} />
+      <div className="dispatch-content">
       <main className="dispatch-main">
         <p className="dispatch-eyebrow">{currentOrg?.name} / {activeTab === "studio" || activeTab === "bulk" || activeTab === "library" ? "Tạo nội dung" : "Không gian làm việc"}</p>
         <div className="dispatch-page-heading"><div><h1>{headings[activeTab].title}</h1><p>{headings[activeTab].description}</p></div>
@@ -135,6 +136,7 @@ function Studio() {
         </div>
       </main>
       <footer className="dispatch-footer"><span>PostPilot / Lên lịch. Kết nối. Chia sẻ.</span><nav aria-label="Thông tin pháp lý"><Link href="/privacy">Quyền riêng tư</Link><Link href="/terms">Điều khoản</Link><Link href="/data-deletion">Xóa dữ liệu</Link></nav></footer>
+      </div>
     </div>
   );
 }
