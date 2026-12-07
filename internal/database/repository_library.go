@@ -149,6 +149,9 @@ func (s *PostgresStore) QueryLibraryItems(ctx context.Context, q domain.LibraryQ
 		}
 		where = append(where, "("+strings.Join(terms, " OR ")+")")
 	}
+	if q.Unscheduled {
+		where = append(where, "NOT EXISTS (SELECT 1 FROM posts p WHERE p.library_item_id = l.id AND p.organization_id = l.organization_id AND p.status NOT IN ('PUBLISHED','CANCELLED'))")
+	}
 	if q.Search != "" {
 		ph := next(likePattern(q.Search))
 		where = append(where, "(l.title ILIKE "+ph+" OR l.content ILIKE "+ph+")")
@@ -451,7 +454,7 @@ func (m *InMemoryStore) QueryLibraryItems(ctx context.Context, q domain.LibraryQ
 	defer m.mu.RUnlock()
 	matched := make([]domain.LibraryItem, 0)
 	for _, item := range m.library {
-		if item.OrganizationID != orgID || !q.Matches(item) {
+		if item.OrganizationID != orgID || !q.Matches(item) || (q.Unscheduled && m.pendingPostsLocked(item.ID) > 0) {
 			continue
 		}
 		matched = append(matched, m.enrichLibraryItemLocked(item))
@@ -594,4 +597,15 @@ func (m *InMemoryStore) MarkPostPublished(ctx context.Context, postID string, ex
 		}
 	}
 	return nil
+}
+
+// pendingPostsLocked counts posts made from the library item that are still waiting to be published.
+func (m *InMemoryStore) pendingPostsLocked(itemID string) int {
+	n := 0
+	for _, p := range m.posts {
+		if p.LibraryItemID == itemID && !p.IsTerminal() {
+			n++
+		}
+	}
+	return n
 }

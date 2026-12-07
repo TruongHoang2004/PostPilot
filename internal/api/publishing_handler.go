@@ -397,9 +397,7 @@ func (s *Server) handlePostSubmitApproval(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	role, _ := s.resolveChannelPermission(ctx, post.ChannelID)
-	if !tc.IsOrgAdminOrOwner() && !domain.CanCreatePost(role) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: insufficient permission to submit post for approval"})
+	if !s.requireChannelRole(w, r, post.ChannelID, domain.CanCreatePost, "forbidden: insufficient permission to submit post for approval") {
 		return
 	}
 
@@ -463,9 +461,7 @@ func (s *Server) handleReviewPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role, _ := s.resolveChannelPermission(ctx, post.ChannelID)
-	if !tc.IsOrgAdminOrOwner() && !domain.CanApprovePost(role) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: insufficient permission to review posts"})
+	if !s.requireChannelRole(w, r, post.ChannelID, domain.CanApprovePost, "forbidden: insufficient permission to review posts") {
 		return
 	}
 
@@ -498,9 +494,7 @@ func (s *Server) handleReviewPost(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, other := range pending {
 			if other.ID != post.ID {
-				otherRole, ok := s.resolveChannelPermission(ctx, other.ChannelID)
-				if !ok || !domain.CanApprovePost(otherRole) {
-					writeJSON(w, 403, map[string]any{"error": "approval permission is required for every channel in this batch"})
+				if !s.requireChannelRole(w, r, other.ChannelID, domain.CanApprovePost, "approval permission is required for every channel in this batch") {
 					return
 				}
 				targets = append(targets, other)
@@ -579,8 +573,7 @@ func (s *Server) handleGetPostDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if role, ok := s.resolveChannelPermission(ctx, post.ChannelID); !ok || !domain.CanViewChannel(role) {
-		writeJSON(w, 403, map[string]any{"error": "no permission to view this channel"})
+	if !s.requireChannelRole(w, r, post.ChannelID, domain.CanViewChannel, "no permission to view this channel") {
 		return
 	}
 
@@ -615,15 +608,9 @@ func (s *Server) handlePublishPostNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tc := domain.TenantFromContext(ctx)
-	if !tc.IsOrgAdminOrOwner() {
-		role, hasExplicit := s.resolveChannelPermission(ctx, post.ChannelID)
-		if !hasExplicit || !tc.CanPublishDirectly(role, true) {
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error": "insufficient permissions to publish post directly",
-			})
-			return
-		}
+	// Publishing an existing post at once skips the schedule, so it needs the approver tier.
+	if !s.requireChannelRole(w, r, post.ChannelID, domain.CanApprovePost, "insufficient permissions to publish post directly") {
+		return
 	}
 
 	if r.URL.Query().Get("sync") == "true" && s.processor != nil {
@@ -673,9 +660,7 @@ func (s *Server) handleCancelPost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "post not found"})
 		return
 	}
-	role, ok := s.resolveChannelPermission(r.Context(), post.ChannelID)
-	if !ok || !domain.CanCreatePost(role) {
-		writeJSON(w, 403, map[string]any{"error": "no permission to cancel posts on this channel"})
+	if !s.requireChannelRole(w, r, post.ChannelID, domain.CanCreatePost, "no permission to cancel posts on this channel") {
 		return
 	}
 	if err = s.store.CancelPost(r.Context(), post.ID); err != nil {
@@ -683,4 +668,14 @@ func (s *Server) handleCancelPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"message": "Post schedule cancelled successfully", "post_id": post.ID})
+}
+
+// handleUnschedulePost takes a post off the calendar and keeps its content as a draft.
+func (s *Server) handleUnschedulePost(w http.ResponseWriter, r *http.Request) {
+	item, ferr := s.publishing.Unschedule(r.Context(), r.PathValue("id"))
+	if ferr != nil {
+		writePublishingError(w, ferr)
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
 }

@@ -3,6 +3,7 @@ package domain
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -30,6 +31,18 @@ const (
 	GroupRoleEditor   GroupRole = "EDITOR"
 	GroupRoleViewer   GroupRole = "VIEWER"
 )
+
+// ErrLastOwner protects the invariant that every organization keeps at least one owner.
+var ErrLastOwner = errors.New("an organization must keep at least one owner")
+
+// CanChangeMembership reports whether the actor may move a member from current to next role
+// ("" means not a member). Anything that grants, changes or removes OWNER needs an OWNER.
+func CanChangeMembership(actor, current, next OrgRole) bool {
+	if current == OrgRoleOwner || next == OrgRoleOwner {
+		return actor == OrgRoleOwner
+	}
+	return actor == OrgRoleOwner || actor == OrgRoleAdmin
+}
 
 // Approval Action types.
 type ApprovalAction string

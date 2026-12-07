@@ -129,3 +129,18 @@ process.env.TZ = "America/New_York";
   assert.equal(toLocalInputValue(defaultSlotForDay("2026-03-08", ["09:00"], nowNY, [], [], 30)), "2026-03-08T09:00");
 }
 console.log("PASS: month geometry in a DST timezone");
+
+{
+  const { boardHours, boardTime } = moduleContext.exports;
+  const now = new Date(2026, 11, 7, 10, 0);
+  const slots = ["09:00", "12:00", "19:30"];
+  const at = (day, hour, source) => { const d = boardTime(day, hour, source, slots, now, [], []); return d && toLocalInputValue(d); };
+  assert.equal(at("2026-12-09", null, new Date(2026, 11, 8, 15, 45)), "2026-12-09T15:45", "month drop keeps the time of day");
+  assert.equal(at("2026-12-09", 19, null), "2026-12-09T19:30", "an hour row uses the preferred minute");
+  assert.equal(at("2026-12-09", 15, new Date(2026, 11, 8, 15, 45)), "2026-12-09T15:45", "same hour keeps the card's minute");
+  assert.equal(at("2026-12-09", 14, null), "2026-12-09T14:00");
+  assert.equal(at("2026-12-07", 9, null), null, "past cell is refused");
+  assert.equal(at("2026-12-06", null, null), null, "past day is refused");
+  assert.equal(boardHours([post("x", new Date(2026, 11, 7, 15, 5).toISOString())], slots).join(","), "9,12,15,19");
+}
+console.log("PASS: board drop times and hour rows");

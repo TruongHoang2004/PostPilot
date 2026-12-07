@@ -66,6 +66,7 @@ func (p LibraryPatch) ChangesContent() bool {
 // LibraryQuery filters a tenant-scoped library listing.
 type LibraryQuery struct {
 	Archived       bool     // false = active library, true = "Đã đăng" section
+	Unscheduled    bool     // only items without a post that is still waiting to be published
 	ChannelIDs     []string // restrict to these preferred Fanpages (empty = no channel restriction)
 	IncludeUnbound bool     // with ChannelIDs set, also match items that have no preferred Fanpage
 	Search         string

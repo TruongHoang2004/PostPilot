@@ -38,11 +38,6 @@ func (s *Server) handleCreateChannelGroup(w http.ResponseWriter, r *http.Request
 	ctx := r.Context()
 	tc := domain.TenantFromContext(ctx)
 
-	if !tc.IsOrgAdminOrOwner() {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: only organization owner or admin can create channel groups"})
-		return
-	}
-
 	var req struct {
 		Name            string `json:"name"`
 		Description     string `json:"description"`
@@ -82,11 +77,6 @@ func (s *Server) handleDeleteChannelGroup(w http.ResponseWriter, r *http.Request
 	tc := domain.TenantFromContext(ctx)
 	groupID := r.PathValue("id")
 
-	if !tc.IsOrgAdminOrOwner() {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: only organization owner or admin can delete channel groups"})
-		return
-	}
-
 	if err := s.store.DeleteChannelGroup(ctx, tc.OrganizationID, groupID); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -102,11 +92,6 @@ func (s *Server) handleSetChannelGroupChannels(w http.ResponseWriter, r *http.Re
 	ctx := r.Context()
 	tc := domain.TenantFromContext(ctx)
 	groupID := r.PathValue("id")
-
-	if !tc.IsOrgAdminOrOwner() {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: only organization owner or admin can configure group channels"})
-		return
-	}
 
 	var req struct {
 		ChannelIDs []string `json:"channel_ids"`
@@ -148,13 +133,7 @@ func (s *Server) handleListChannelGroupPermissions(w http.ResponseWriter, r *htt
 // handleSetChannelGroupPermission assigns or updates a user's role on a channel group.
 func (s *Server) handleSetChannelGroupPermission(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	tc := domain.TenantFromContext(ctx)
 	groupID := r.PathValue("id")
-
-	if !tc.IsOrgAdminOrOwner() {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: only organization owner or admin can grant permissions"})
-		return
-	}
 
 	var req struct {
 		MemberID string `json:"member_id"`
@@ -202,11 +181,6 @@ func (s *Server) handleDeleteChannelGroupPermission(w http.ResponseWriter, r *ht
 	tc := domain.TenantFromContext(ctx)
 	groupID := r.PathValue("id")
 	memberID := r.PathValue("memberId")
-
-	if !tc.IsOrgAdminOrOwner() {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: only organization owner or admin can revoke permissions"})
-		return
-	}
 
 	if err := s.store.DeleteChannelGroupPermission(ctx, tc.OrganizationID, groupID, memberID); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
