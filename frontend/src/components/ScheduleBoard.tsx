@@ -1,0 +1,257 @@
+"use client";
+
+import { DragEvent, KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { Copy, ExternalLink, FileText, Link2, Trash2, Undo2 } from "lucide-react";
+import { Channel, LibraryItem, MediaType, Post } from "@/lib/types";
+import { api } from "@/lib/api";
+import { boardHours, boardTime, dateFromKey, EDITABLE_STATUSES, formatDateTimeShort, formatTime, groupPostsByDay, localDateKey, mediaLabels, monthGrid, postDate, postStatusLabels, sameMonth, statusTone, weekDays, weekdayShort } from "@/lib/schedule";
+import { loadSchedulePrefs } from "@/lib/preferences";
+import { useDialog } from "@/context/DialogContext";
+import { useOrg } from "@/context/OrgContext";
+import { Modal } from "./Modal";
+
+const MONTH_CARDS = 3;
+const CANCELLABLE = ["DRAFT", "SCHEDULED", "QUEUED", "FAILED", "PENDING_APPROVAL", "REJECTED"];
+
+/** What a card carries when it is copied: enough to create an independent post or draft. */
+interface Content { title: string; content: string; media_type: MediaType; media_urls: string[]; link_url: string; channelId: string; at: Date | null }
+type Ref = { kind: "post" | "draft"; id: string };
+interface Cell { day: string; hour: number | null }
+
+const postContent = (p: Post): Content => ({ title: "", content: p.content, media_type: p.media_type, media_urls: p.media_urls || [], link_url: p.link_url || "", channelId: p.channel_id, at: postDate(p) });
+const draftContent = (d: LibraryItem): Content => ({ title: d.title, content: d.content, media_type: d.media_type, media_urls: d.media_urls || [], link_url: d.link_url || "", channelId: d.channel_id || "", at: null });
+const label = (c: Content) => (c.title || c.content || mediaLabels[c.media_type] || "Bài viết").trim();
+
+export function Thumbnail({ item }: { item: Content }) {
+  const url = item.media_urls[0];
+  if (url && (item.media_type === "IMAGE" || item.media_type === "ALBUM")) return <img className="board-thumb" src={url} alt="" loading="lazy" draggable={false} />;
+  if (url && (item.media_type === "VIDEO" || item.media_type === "REEL")) return <video className="board-thumb" src={`${url}#t=0.1`} preload="metadata" muted playsInline aria-hidden="true" />;
+  if (item.media_type === "LINK") return <span className="board-thumb placeholder"><Link2 size={18} aria-hidden="true" /></span>;
+  return <span className="board-thumb placeholder text" aria-hidden="true">{item.content.trim().slice(0, 60) || <FileText size={18} />}</span>;
+}
+
+interface ScheduleBoardProps {
+  mode: "day" | "week" | "month";
+  dateKey: string;
+  posts: Post[];
+  channels: Channel[];
+  channelFilter: string;
+  refreshToken: number;
+  onOpenPost: (postId: string) => void;
+  onOpenDay: (dateKey: string) => void;
+  onChanged: () => void;
+}
+
+/**
+ * Drafts and scheduled posts as cards that can be dragged, copied, pasted and previewed. A draft leaves the tray
+ * while it is on the calendar and comes back when it is unscheduled; a pasted card is always independent.
+ */
+export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, refreshToken, onOpenPost, onOpenDay, onChanged }: ScheduleBoardProps) {
+  const { alert, confirm, toast } = useDialog();
+  const { canCreatePost, canManageOrg, channelRoles, channelGroups, currentOrg } = useOrg();
+  const [drafts, setDrafts] = useState<LibraryItem[]>([]);
+  const [moreDrafts, setMoreDrafts] = useState(false);
+  const [draftError, setDraftError] = useState("");
+  const [selected, setSelected] = useState<Ref | null>(null);
+  const [clipboard, setClipboard] = useState<Content | null>(null);
+  const [hover, setHover] = useState<{ item: Content; meta: string } | null>(null);
+  const [choose, setChoose] = useState<((channelId: string) => void) | null>(null);
+  const [busy, setBusy] = useState(false);
+  const dragged = useRef<Ref | null>(null);
+  const prefs = loadSchedulePrefs(currentOrg?.id || "");
+  const visible = posts.filter(p => p.status !== "CANCELLED");
+
+  const loadDrafts = useCallback(async () => {
+    try {
+      const page = await api.getLibrary({ unscheduled: true, limit: 100, channel_id: channelFilter || undefined });
+      setDrafts(page.items); setMoreDrafts(page.has_more); setDraftError("");
+    } catch (err) { setDraftError(err instanceof Error ? err.message : "Không tải được bản nháp"); }
+  }, [channelFilter]);
+  useEffect(() => { void loadDrafts(); }, [loadDrafts, refreshToken]);
+
+  const run = async (done: string, action: () => Promise<unknown>) => {
+    if (busy) return;   // one change at a time: a double drop must not schedule twice
+    setBusy(true); setSelected(null); setHover(null);
+    try { await action(); toast(done, "success"); }
+    catch (err) { alert({ title: "Chưa thực hiện được", message: err instanceof Error ? err.message : "Không xác định", variant: "danger" }); }
+    finally { setBusy(false); void loadDrafts(); onChanged(); }
+  };
+  const refuse = (message: string) => alert({ title: "Chưa thể thực hiện", message, variant: "warning" });
+  const needsApproval = (channelId: string) => !canManageOrg && channelRoles[channelId] === "EDITOR" && channelGroups.some(g => g.require_approval && g.channels?.some(c => c.id === channelId));
+  const withChannel = (preferred: string, action: (channelId: string) => void) => {
+    const channelId = preferred || channelFilter || (channels.length === 1 ? channels[0].id : "");
+    if (channelId) action(channelId);
+    else if (channels.length === 0) refuse("Hãy kết nối một Fanpage trước.");
+    else setChoose(() => action);
+  };
+  const timeFor = (cell: Cell, source: Date | null, channelId: string) => {
+    const at = boardTime(cell.day, cell.hour, source, prefs.timeSlots, new Date(), visible, channelId ? [channelId] : []);
+    if (!at) refuse("Không thể lên lịch vào thời điểm đã qua.");
+    return at;
+  };
+
+  const move = (ref: Ref, cell: Cell) => {
+    if (ref.kind === "draft") {
+      const draft = drafts.find(d => d.id === ref.id);
+      if (!draft) return;
+      withChannel(draft.channel_id || "", channelId => {
+        const at = timeFor(cell, null, channelId);
+        if (at) void run(`Đã lên lịch ${formatDateTimeShort(at)}.`, () => api.scheduleLibraryItem(draft.id, { channel_id: channelId, scheduled_at: at.toISOString(), delete_after_publish: true, submit_for_approval: needsApproval(channelId) }));
+      });
+      return;
+    }
+    const post = visible.find(p => p.id === ref.id);
+    if (!post) return;
+    if (!EDITABLE_STATUSES.includes(post.status)) { refuse(`Bài “${postStatusLabels[post.status]}” không di chuyển được. Hãy sao chép nếu muốn đăng lại.`); return; }
+    const at = timeFor(cell, postDate(post), post.channel_id);
+    if (at && at.getTime() !== postDate(post).getTime()) void run(`Đã chuyển sang ${formatDateTimeShort(at)}.`, () => api.updatePost(post.id, { scheduled_at: at.toISOString() }));
+  };
+
+  const paste = (cell: Cell) => {
+    const source = clipboard;
+    if (!source) return;
+    withChannel(source.channelId, channelId => {
+      const at = timeFor(cell, source.at, channelId);
+      if (at) void run(`Đã dán một bản sao vào ${formatDateTimeShort(at)}.`, () => api.createPost({ channel_id: channelId, content: source.content, media_type: source.media_type, media_urls: source.media_urls, link_url: source.link_url, scheduled_at: at.toISOString(), submit_for_approval: needsApproval(channelId) }));
+    });
+  };
+  const pasteDraft = () => {
+    const source = clipboard;
+    if (source) void run("Đã tạo một bản nháp mới.", () => api.createLibraryItem({ channel_id: source.channelId, title: source.title, content: source.content, media_type: source.media_type, media_urls: source.media_urls, link_url: source.link_url }));
+  };
+  const unschedule = (ref: Ref) => {
+    const post = ref.kind === "post" ? visible.find(p => p.id === ref.id) : undefined;
+    if (!post) return;
+    if (!CANCELLABLE.includes(post.status)) { refuse("Bài này không thể gỡ khỏi lịch."); return; }
+    void run("Đã đưa bài về bản nháp.", () => api.unschedulePost(post.id));
+  };
+  const contentOf = (ref: Ref) => {
+    if (ref.kind === "draft") { const d = drafts.find(x => x.id === ref.id); return d ? draftContent(d) : null; }
+    const p = visible.find(x => x.id === ref.id); return p ? postContent(p) : null;
+  };
+  const copy = (ref: Ref) => {
+    const item = contentOf(ref);
+    if (item) { setClipboard(item); setSelected(null); toast("Đã sao chép. Bấm “Dán” ở ô muốn đặt.", "success"); }
+  };
+  const remove = async (ref: Ref) => {
+    const item = contentOf(ref);
+    const post = ref.kind === "post" ? visible.find(p => p.id === ref.id) : undefined;
+    if (!item || (post && !CANCELLABLE.includes(post.status))) { refuse("Bài đã đăng không xoá được từ lịch."); return; }
+    if (!await confirm({ title: "Xoá bài", message: `Xoá “${label(item).slice(0, 60)}”? Các bản sao khác không bị ảnh hưởng.`, confirmText: "Xoá", variant: "danger" })) return;
+    void run("Đã xoá.", async () => {
+      if (!post) return api.deleteLibraryItem(ref.id);
+      await api.cancelPost(post.id);
+      // A draft that was moved onto the calendar is the same card, so it must not reappear in the tray.
+      if (post.library_item_id && post.delete_after_publish) {
+        const free = await api.getLibrary({ unscheduled: true, limit: 100, channel_id: channelFilter || undefined });
+        if (free.items.some(d => d.id === post.library_item_id)) await api.deleteLibraryItem(post.library_item_id);
+      }
+    });
+  };
+
+  const allow = (event: DragEvent) => { if (dragged.current) event.preventDefault(); };
+  const drop = (action: (ref: Ref) => void) => (event: DragEvent) => {
+    event.preventDefault();
+    const ref = dragged.current; dragged.current = null;
+    if (ref && canCreatePost) action(ref);
+  };
+
+  const card = (ref: Ref, item: Content, meta: string, tone: string, movable: boolean, size: "small" | "tall" | "wide", cell?: Cell) => {
+    const active = selected?.kind === ref.kind && selected.id === ref.id;
+    return <button key={ref.id} type="button" className={`board-card ${size} ${tone}`} aria-pressed={active} draggable={canCreatePost && movable}
+      aria-label={`${label(item).slice(0, 60)}, ${meta}`}
+      onDragStart={event => { dragged.current = ref; event.dataTransfer.setData("text/plain", ref.id); setHover(null); }}
+      onDragEnd={() => { dragged.current = null; }}
+      onClick={() => { if (!canCreatePost) { if (ref.kind === "post") onOpenPost(ref.id); return; } setClipboard(null); setSelected(active ? null : ref); }}
+      onDoubleClick={() => { if (ref.kind === "post") onOpenPost(ref.id); }}
+      onMouseEnter={() => setHover({ item, meta })} onMouseLeave={() => setHover(null)}
+      onFocus={() => setHover({ item, meta })} onBlur={() => setHover(null)}
+      onKeyDown={(event: KeyboardEvent) => {
+        if (!canCreatePost) return;
+        const key = event.key.toLowerCase();
+        if ((event.metaKey || event.ctrlKey) && key === "c") { event.preventDefault(); copy(ref); }
+        else if ((event.metaKey || event.ctrlKey) && key === "v") { event.preventDefault(); if (cell) paste(cell); else pasteDraft(); }
+        else if (key === "delete" || key === "backspace") { event.preventDefault(); void remove(ref); }
+      }}>
+      <Thumbnail item={item} />
+      <span className="board-card-text"><strong>{size === "small" ? meta : label(item)}</strong><small>{size === "small" ? label(item) : meta}</small></span>
+    </button>;
+  };
+  const postCard = (post: Post, size: "small" | "tall" | "wide", cell: Cell) => {
+    const at = postDate(post);
+    const state = postStatusLabels[post.status] || post.status;
+    const page = post.channel_name || channels.find(c => c.id === post.channel_id)?.name || "Fanpage";
+    return card({ kind: "post", id: post.id }, postContent(post), `${formatTime(at)} · ${state}${size === "wide" ? ` · ${page}` : ""}`, statusTone(post.status), EDITABLE_STATUSES.includes(post.status) || CANCELLABLE.includes(post.status), size, cell);
+  };
+
+  const now = new Date();
+  const today = localDateKey(now);
+  const selectedPost = selected?.kind === "post" ? visible.find(p => p.id === selected.id) : undefined;
+  const placing = canCreatePost && !busy && (clipboard !== null || (selected !== null && (selected.kind === "draft" || (!!selectedPost && EDITABLE_STATUSES.includes(selectedPost.status)))));
+  const placeButton = (cell: Cell) => {
+    if (!placing) return null;
+    // Only offer cells the card can really go to: the same time rule as the drop itself.
+    const source = clipboard ? clipboard.at : selectedPost ? postDate(selectedPost) : null;
+    if (!boardTime(cell.day, cell.hour, source, prefs.timeSlots, now, visible, [])) return null;
+    return <button type="button" className="board-place" onClick={() => { if (clipboard) paste(cell); else if (selected) move(selected, cell); }}>{clipboard ? "Dán" : "Chuyển đến"}</button>;
+  };
+  const byDay = groupPostsByDay(visible, true);
+  const inCell = (day: string, hour: number | null) => (byDay.get(day) || []).filter(p => hour === null || postDate(p).getHours() === hour);
+  const dayLabel = (day: string) => dateFromKey(day).toLocaleDateString("vi-VN", { weekday: "long", day: "2-digit", month: "2-digit" });
+  const columns = mode === "week" ? weekDays(dateKey) : [dateKey];
+  const hours = boardHours(columns.flatMap(day => byDay.get(day) || []), prefs.timeSlots);
+
+  return <div className="board">
+    {canCreatePost && <aside className="board-tray" aria-label="Bản nháp" onDragOver={allow} onDrop={drop(unschedule)}>
+      <h3>Bản nháp · {drafts.length}{moreDrafts ? "+" : ""}</h3>
+      <p className="dispatch-note">Kéo vào lịch để lên lịch. Kéo từ lịch về đây để gỡ lịch.</p>
+      {draftError && <p role="alert" className="dispatch-note warning">{draftError}</p>}
+      <div className="board-tray-list">{drafts.map(d => card({ kind: "draft", id: d.id }, draftContent(d), mediaLabels[d.media_type] || d.media_type, "neutral", true, "tall"))}</div>
+      {clipboard && <button type="button" className="board-place" disabled={busy} onClick={pasteDraft}>Dán thành bản nháp mới</button>}
+    </aside>}
+    <div className="board-main">
+      <div className="board-toolbar" role="status">
+        <span>{selected ? "Đã chọn một bài. Bấm vào một ô để chuyển đến đó." : clipboard ? `Đang sao chép “${label(clipboard).slice(0, 40)}”.` : canCreatePost ? "Kéo để di chuyển. Bấm để chọn, bấm đúp để xem chi tiết. Ctrl/⌘ C, V để sao chép, dán." : "Bấm vào một bài để xem chi tiết."}</span>
+        {selected && <div className="board-actions">
+          {selectedPost && <button type="button" className="dispatch-button" onClick={() => onOpenPost(selectedPost.id)}><ExternalLink size={14} aria-hidden="true" />Chi tiết</button>}
+          <button type="button" className="dispatch-button" onClick={() => copy(selected)}><Copy size={14} aria-hidden="true" />Sao chép</button>
+          {selectedPost && CANCELLABLE.includes(selectedPost.status) && <button type="button" className="dispatch-button" onClick={() => unschedule(selected)}><Undo2 size={14} aria-hidden="true" />Gỡ lịch</button>}
+          <button type="button" className="dispatch-button" onClick={() => void remove(selected)}><Trash2 size={14} aria-hidden="true" />Xoá</button>
+        </div>}
+        {clipboard && !selected && <button type="button" className="dispatch-button" onClick={() => setClipboard(null)}>Bỏ sao chép</button>}
+      </div>
+
+      {mode === "month" ? <div className="board-scroll"><div className="board-month">
+        {[1, 2, 3, 4, 5, 6, 0].map(i => <span key={i} className="board-head">{weekdayShort[i]}</span>)}
+        {monthGrid(dateKey).map(day => {
+          const items = inCell(day, null);
+          return <div key={day} role="group" aria-label={`${dayLabel(day)}, ${items.length} bài`} className={`board-cell${sameMonth(day, dateKey) ? "" : " outside"}${day === today ? " today" : ""}`}
+            onDragOver={allow} onDrop={drop(ref => move(ref, { day, hour: null }))}>
+            <button type="button" className="board-daynum" onClick={() => onOpenDay(day)} aria-label={`Xem ${dayLabel(day)}`}>{dateFromKey(day).getDate()}</button>
+            {items.slice(0, MONTH_CARDS).map(post => postCard(post, "small", { day, hour: null }))}
+            {items.length > MONTH_CARDS && <button type="button" className="board-more" onClick={() => onOpenDay(day)}>+{items.length - MONTH_CARDS} bài khác</button>}
+            {placeButton({ day, hour: null })}
+          </div>;
+        })}
+      </div></div> : <div className="board-scroll"><div className={`board-times ${mode}`}>
+        {mode === "week" && <><span className="board-head" />{columns.map(day => <button key={day} type="button" className={`board-head${day === today ? " today" : ""}`} onClick={() => onOpenDay(day)}>{weekdayShort[dateFromKey(day).getDay()]} {dateFromKey(day).getDate()}</button>)}</>}
+        {hours.flatMap(hour => [
+          <span key={`h${hour}`} className="board-hour">{String(hour).padStart(2, "0")}:00</span>,
+          ...columns.map(day => <div key={`${day}-${hour}`} role="group" aria-label={`${dayLabel(day)}, ${hour} giờ`} className="board-cell" onDragOver={allow} onDrop={drop(ref => move(ref, { day, hour }))}>
+            {inCell(day, hour).map(post => postCard(post, mode === "day" ? "wide" : "tall", { day, hour }))}
+            {placeButton({ day, hour })}
+          </div>),
+        ])}
+      </div></div>}
+    </div>
+
+    {hover && mode !== "day" && <div className="board-preview" aria-hidden="true">
+      <Thumbnail item={hover.item} />
+      <p><strong>{label(hover.item).slice(0, 120)}</strong><small>{hover.meta}</small></p>
+    </div>}
+    {choose && <Modal labelledBy="board-channel-heading" onClose={() => setChoose(null)}><section className="dispatch-panel dispatch-create-org">
+      <h2 id="board-channel-heading">Đăng lên Fanpage nào?</h2>
+      <div className="board-choose">{channels.map(c => <button key={c.id} type="button" className="dispatch-button" onClick={() => { const next = choose; setChoose(null); next(c.id); }}>{c.name}</button>)}</div>
+    </section></Modal>}
+  </div>;
+}

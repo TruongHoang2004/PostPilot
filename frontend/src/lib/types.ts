@@ -355,6 +355,7 @@ export interface LibraryItem {
 export interface LibraryPage { items: LibraryItem[]; limit: number; offset: number; has_more: boolean }
 
 export interface LibraryQuery {
+  unscheduled?: boolean; // only drafts that are not on the calendar
   archived?: boolean;
   channel_id?: string;
   q?: string;

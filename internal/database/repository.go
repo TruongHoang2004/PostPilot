@@ -615,12 +615,21 @@ func (s *PostgresStore) AddOrganizationMember(ctx context.Context, m *domain.Org
 		updated_at = NOW()
 	RETURNING id, created_at::text, updated_at::text;`
 
-	var createdStr, updatedStr string
-	err := s.db.QueryRowContext(
-		ctx, query,
-		m.OrganizationID, m.UserID, string(m.OrgRole),
-	).Scan(&m.ID, &createdStr, &updatedStr)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if m.OrgRole != domain.OrgRoleOwner {
+		if err := keepAnOwner(ctx, tx, m.OrganizationID, m.UserID); err != nil {
+			return nil, err
+		}
+	}
+	var createdStr, updatedStr string
+	if err := tx.QueryRowContext(ctx, query, m.OrganizationID, m.UserID, string(m.OrgRole)).Scan(&m.ID, &createdStr, &updatedStr); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	m.CreatedAt = parsePGTime(createdStr)
@@ -651,8 +660,37 @@ func (s *PostgresStore) UpdateOrganizationMemberRole(ctx context.Context, orgID 
 	return nil
 }
 
+// keepAnOwner fails when the member (membership or user id) is the organization's only owner.
+// It locks the organization row for the rest of the transaction.
+func keepAnOwner(ctx context.Context, tx *sql.Tx, orgID, memberID string) error {
+	var locked string
+	if err := tx.QueryRowContext(ctx, "SELECT id::text FROM organizations WHERE id = $1 FOR UPDATE", orgID).Scan(&locked); err != nil {
+		return err
+	}
+	var targetOwners, otherOwners string
+	err := tx.QueryRowContext(ctx, `
+	SELECT COUNT(*) FILTER (WHERE id::text = $2 OR user_id::text = $2)::text,
+	       COUNT(*) FILTER (WHERE id::text <> $2 AND user_id::text <> $2)::text
+	FROM organization_members WHERE organization_id = $1 AND org_role = 'OWNER'`, orgID, memberID).Scan(&targetOwners, &otherOwners)
+	if err != nil {
+		return err
+	}
+	if targetOwners != "0" && otherOwners == "0" {
+		return domain.ErrLastOwner
+	}
+	return nil
+}
+
 func (s *PostgresStore) RemoveOrganizationMember(ctx context.Context, orgID string, memberID string) error {
-	res, err := s.db.ExecContext(
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := keepAnOwner(ctx, tx, orgID, memberID); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(
 		ctx,
 		`DELETE FROM organization_members
 		 WHERE organization_id = $1 AND (id::text = $2 OR user_id::text = $2)`,
@@ -665,7 +703,7 @@ func (s *PostgresStore) RemoveOrganizationMember(ctx context.Context, orgID stri
 	if err == nil && rows == 0 {
 		return errors.New("organization member not found")
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *PostgresStore) CreateInvitation(ctx context.Context, inv *domain.OrganizationInvitation) (*domain.OrganizationInvitation, error) {
@@ -736,6 +774,12 @@ func (s *PostgresStore) AcceptInvitation(ctx context.Context, token string, user
 		return nil, err
 	}
 	defer tx.Rollback()
+
+	if inv.OrgRole != domain.OrgRoleOwner {
+		if err := keepAnOwner(ctx, tx, inv.OrganizationID, userID); err != nil {
+			return nil, err
+		}
+	}
 
 	if _, err := tx.ExecContext(ctx, "UPDATE organization_invitations SET accepted_at = NOW() WHERE id = $1", inv.ID); err != nil {
 		return nil, err
@@ -2055,6 +2099,9 @@ func (m *InMemoryStore) ListOrganizationMembers(ctx context.Context, orgID strin
 func (m *InMemoryStore) AddOrganizationMember(ctx context.Context, mem *domain.OrganizationMember) (*domain.OrganizationMember, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if mem.OrgRole != domain.OrgRoleOwner && m.isOnlyOwnerLocked(mem.OrganizationID, mem.UserID) {
+		return nil, domain.ErrLastOwner
+	}
 
 	now := time.Now().UTC()
 	for _, existing := range m.members {
@@ -2104,6 +2151,9 @@ func (m *InMemoryStore) RemoveOrganizationMember(ctx context.Context, orgID stri
 
 	for id, mem := range m.members {
 		if mem.OrganizationID == orgID && (mem.ID == memberID || mem.UserID == memberID) {
+			if m.isOnlyOwnerLocked(orgID, mem.UserID) {
+				return domain.ErrLastOwner
+			}
 			delete(m.members, id)
 			return nil
 		}
@@ -2896,4 +2946,19 @@ func (m *InMemoryStore) ConsumeOAuthState(ctx context.Context, hash string) erro
 	}
 	delete(m.oauthStates, hash)
 	return nil
+}
+
+func (m *InMemoryStore) isOnlyOwnerLocked(orgID, userID string) bool {
+	target, others := false, false
+	for _, mem := range m.members {
+		if mem.OrganizationID != orgID || mem.OrgRole != domain.OrgRoleOwner {
+			continue
+		}
+		if mem.UserID == userID {
+			target = true
+		} else {
+			others = true
+		}
+	}
+	return target && !others
 }

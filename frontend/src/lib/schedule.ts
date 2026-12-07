@@ -256,3 +256,31 @@ export function statusTone(status: string): "danger" | "success" | "warning" | "
   if (["SCHEDULED", "QUEUED", "PROCESSING"].includes(status)) return "info";
   return "neutral";
 }
+
+/** Hour rows of the day and week boards: the preferred slots plus every hour that already has a post. */
+export function boardHours(posts: Post[], slots: string[]): number[] {
+  const hours = new Set(slots.map(slot => Number(slot.slice(0, 2))));
+  for (const post of posts) {
+    const at = postDate(post);
+    if (!Number.isNaN(at.getTime())) hours.add(at.getHours());
+  }
+  return Array.from(hours).sort((a, b) => a - b);
+}
+
+/**
+ * Publication time for a card dropped on a board cell. hour is null on the month board, where the card keeps its
+ * own time of day. Returns null when the result would not be in the future.
+ */
+export function boardTime(dateKey: string, hour: number | null, source: Date | null, slots: string[], now: Date, posts: Post[], channelIds: string[]): Date | null {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const own = source && !Number.isNaN(source.getTime()) ? `${pad(source.getHours())}:${pad(source.getMinutes())}` : "";
+  let at: Date;
+  if (hour === null) {
+    at = own ? combineDateAndTime(dateKey, own) : defaultSlotForDay(dateKey, slots, now, posts, channelIds);
+    if (!own && localDateKey(at) !== dateKey) return null;
+  } else {
+    const matching = own && Number(own.slice(0, 2)) === hour ? own : slots.find(slot => Number(slot.slice(0, 2)) === hour);
+    at = combineDateAndTime(dateKey, matching || `${pad(hour)}:00`);
+  }
+  return at.getTime() > now.getTime() ? at : null;
+}

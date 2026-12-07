@@ -446,6 +446,7 @@ export const api = {
   async getLibrary(query: LibraryQuery = {}): Promise<LibraryPage> {
     const params = new URLSearchParams();
     if (query.archived) params.set("archived", "true");
+    if (query.unscheduled) params.set("unscheduled", "true");
     if (query.channel_id) params.set("channel_id", query.channel_id);
     if (query.q && query.q.trim()) params.set("q", query.q.trim());
     if (query.limit && query.limit > 0) params.set("limit", String(query.limit));
@@ -525,6 +526,12 @@ export const api = {
       headers: getHeaders(),
     });
     return handleResponse<any>(res);
+  },
+
+  /** Takes a post off the calendar and returns its content as a draft. */
+  async unschedulePost(id: string): Promise<LibraryItem> {
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/posts/${id}/unschedule`, { method: "POST", headers: getHeaders() });
+    return handleResponse<LibraryItem>(res);
   },
 
   async cancelPost(id: string): Promise<any> {

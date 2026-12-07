@@ -145,11 +145,6 @@ func (s *Server) handleFBExchangeUserToken(w http.ResponseWriter, r *http.Reques
 	}
 
 	tc := domain.TenantFromContext(r.Context())
-	if !tc.IsOrgAdminOrOwner() {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "only organization owners and admins can connect channels"})
-		return
-	}
-
 	savedChannels, err := s.exchangeAndSaveFacebookChannels(r.Context(), strings.TrimSpace(body.ShortLivedUserToken), tc.OrganizationID)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})

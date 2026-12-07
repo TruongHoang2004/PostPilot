@@ -8,8 +8,7 @@ import { dateFromKey, formatDayLong, formatTime, groupPostsByDay, localDateKey, 
 import { useOrg } from "@/context/OrgContext";
 import { PostDetailModal } from "./PostDetailModal";
 import { PostStatusBadge } from "./PostStatusBadge";
-import { CalendarWeek } from "./CalendarWeek";
-import { CalendarMonth } from "./CalendarMonth";
+import { ScheduleBoard } from "./ScheduleBoard";
 import { LibrarySchedulerDialog } from "./LibrarySchedulerDialog";
 
 const PAGE = 200;
@@ -106,15 +105,14 @@ export function ScheduleView({ channels, refreshToken, onRefresh, onCompose, onO
   const last = new Date(bounds.end); last.setDate(last.getDate() - 1);
   const title = range === "all" ? "Tất cả bài đã tải" : range === "month" ? dateFromKey(date).toLocaleDateString("vi-VN", { month: "long", year: "numeric" }) : range === "day" ? dateFromKey(date).toLocaleDateString("vi-VN", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : `${bounds.start.toLocaleDateString("vi-VN")} — ${last.toLocaleDateString("vi-VN")}`;
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const showGrid = range === "week" && view === "grid";
-  const showMonth = range === "month" && view === "grid";
+  const showBoard = range !== "all" && view === "grid";
   const refreshAfterSchedule = () => { setScheduleDay(null); onRefresh(); void load("background"); };
 
   return <section aria-label="Lịch đăng bài">
     <div className="schedule-toolbar">
-      <div className="schedule-range" role="group" aria-label="Phạm vi lịch">{([{ id: "month", label: "Tháng" }, { id: "week", label: "Tuần" }, { id: "day", label: "Ngày" }, { id: "all", label: "Tất cả" }] as const).map(item => <button key={item.id} aria-pressed={range === item.id} onClick={() => setRange(item.id)}>{item.label}</button>)}</div>
+      <div className="schedule-range" role="group" aria-label="Phạm vi lịch">{([{ id: "day", label: "Ngày" }, { id: "week", label: "Tuần" }, { id: "month", label: "Tháng" }, { id: "all", label: "Tất cả" }] as const).map(item => <button key={item.id} aria-pressed={range === item.id} onClick={() => setRange(item.id)}>{item.label}</button>)}</div>
       {range !== "all" && <div className="schedule-date-controls"><button className="dispatch-icon-button" onClick={() => moveDate(-1)} aria-label={range === "month" ? "Tháng trước" : range === "week" ? "Tuần trước" : "Ngày trước"}><ChevronLeft size={18} /></button><label className="sr-only" htmlFor="schedule-date">Chọn ngày</label><input id="schedule-date" type="date" value={date} onChange={event => { if (event.target.value) setDate(event.target.value); }} /><button className="dispatch-icon-button" onClick={() => moveDate(1)} aria-label={range === "month" ? "Tháng sau" : range === "week" ? "Tuần sau" : "Ngày sau"}><ChevronRight size={18} /></button><button className="schedule-today" onClick={() => setDate(localDateKey(new Date()))}>Hôm nay</button></div>}
-      {(range === "week" || range === "month") && <div className="schedule-range" role="group" aria-label="Kiểu hiển thị"><button aria-pressed={view === "grid"} onClick={() => setView("grid")} aria-label="Lưới lịch"><CalendarDays size={15} /></button><button aria-pressed={view === "list"} onClick={() => setView("list")} aria-label="Danh sách"><List size={15} /></button></div>}
+      {range !== "all" && <div className="schedule-range" role="group" aria-label="Kiểu hiển thị"><button aria-pressed={view === "grid"} onClick={() => setView("grid")} aria-label="Lưới lịch"><CalendarDays size={15} /></button><button aria-pressed={view === "list"} onClick={() => setView("list")} aria-label="Danh sách"><List size={15} /></button></div>}
       <span className="dispatch-muted text-xs schedule-timezone">{timezone}</span>
       {canCreatePost && <button className="dispatch-button primary" onClick={() => setScheduleDay(localDateKey(new Date()))}><CalendarClock size={16} aria-hidden="true" />Lên lịch bài soạn sẵn</button>}
     </div>
@@ -127,8 +125,7 @@ export function ScheduleView({ channels, refreshToken, onRefresh, onCompose, onO
     <div className="schedule-results-heading"><h2>{title}</h2><span className="dispatch-muted text-xs" role="status">{loading ? "Đang cập nhật…" : `${filtered.length} bài phù hợp`}</span></div>
     {error && <div className="dispatch-error" role="alert">{error}<button onClick={() => load("user")}>Thử lại</button></div>}
     {loading && posts.length === 0 ? <div className="schedule-empty" role="status">Đang tải lịch đăng…</div>
-      : showMonth ? <CalendarMonth dateKey={date} posts={filtered} channels={channels} canSchedule={canCreatePost} onSelect={setSelectedId} onScheduleDay={setScheduleDay} onOpenDay={day => { setDate(day); setRange("day"); }} />
-      : showGrid ? <CalendarWeek dateKey={date} posts={filtered} channels={channels} onSelect={setSelectedId} onPickDay={day => { setDate(day); setRange("day"); }} canSchedule={canCreatePost} onScheduleDay={setScheduleDay} />
+      : showBoard ? <ScheduleBoard mode={range as "day" | "week" | "month"} dateKey={date} posts={filtered} channels={channels} channelFilter={channel} refreshToken={refreshToken} onOpenPost={setSelectedId} onOpenDay={day => { setDate(day); setRange("day"); }} onChanged={() => { onRefresh(); void load("background"); }} />
       : groups.length === 0 ? <div className="schedule-empty"><FileText size={27} aria-hidden="true" /><h3>Chưa có bài phù hợp.</h3><p>Thử đổi ngày hoặc bộ lọc, hoặc tạo bài viết mới.</p><button className="dispatch-button" onClick={onCompose}>Soạn bài mới<ArrowRight size={16} /></button></div>
       : groups.map(([key, items]) => <section key={key} className="schedule-day" aria-label={key === "unknown" ? "Chưa có thời gian" : key}>
         <div className="schedule-day-title"><h3>{key === "unknown" ? "Chưa có thời gian" : formatDayLong(dateFromKey(key))}</h3><span>{items.length} bài</span></div>

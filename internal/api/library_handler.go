@@ -40,7 +40,7 @@ func deref(s *string) string {
 // can view, plus unbound items when they can view at least one Fanpage.
 func (s *Server) handleListLibrary(w http.ResponseWriter, r *http.Request) {
 	qs := r.URL.Query()
-	query := domain.LibraryQuery{Archived: qs.Get("archived") == "true", Search: qs.Get("q")}
+	query := domain.LibraryQuery{Archived: qs.Get("archived") == "true", Unscheduled: qs.Get("unscheduled") == "true", Search: qs.Get("q")}
 	query.Limit, _ = strconv.Atoi(qs.Get("limit"))
 	query.Offset, _ = strconv.Atoi(qs.Get("offset"))
 	if query.Limit <= 0 || query.Limit > maxLibraryPage {

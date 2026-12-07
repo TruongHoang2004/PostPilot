@@ -105,7 +105,7 @@ function Studio() {
 
 
   const headings: Record<NavigationTab, { title: string; description: string }> = {
-    history: { title: "Lịch đăng của bạn.", description: "Bấm vào một ngày trên lịch để chọn bài soạn sẵn và giờ đăng; theo dõi bài đã lên lịch và đã đăng." },
+    history: { title: "Lịch đăng của bạn.", description: "Kéo bản nháp vào lịch để lên lịch, kéo bài sang ngày khác để đổi giờ, hoặc bấm vào ngày để xem chi tiết." },
     library: { title: "Bài soạn sẵn.", description: "Soạn trước nội dung dùng lại được. Bài đặt “xoá sau khi đăng” sẽ chuyển sang mục Đã đăng để bạn quyết định giữ hay xoá." },
     studio: { title: "Một câu chuyện mới.", description: "Soạn nội dung, thêm hình ảnh và chọn thời điểm đăng." },
     bulk: { title: "Cả loạt bài, một lần xếp lịch.", description: "Soạn nhiều bài, chọn Fanpage và để hệ thống phân bổ khung giờ hợp lý." },

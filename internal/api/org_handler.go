@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -289,9 +292,8 @@ func (s *Server) handleAddOrganizationMember(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// RBAC check: only OWNER or ADMIN can invite/add members to their organization
-	if tc.OrganizationID != orgID || !tc.IsOrgAdminOrOwner() {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: only organization owner or admin can add members"})
+	if tc.OrganizationID != orgID {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "organization mismatch"})
 		return
 	}
 
@@ -314,7 +316,22 @@ func (s *Server) handleAddOrganizationMember(w http.ResponseWriter, r *http.Requ
 		role = domain.OrgRoleMember
 	}
 
-	existingUser, err := s.store.GetUserByEmail(ctx, strings.ToLower(strings.TrimSpace(req.Email)))
+	existingUser, err := s.store.GetUserByEmail(ctx, req.Email)
+	var current domain.OrgRole
+	if err == nil && existingUser != nil {
+		member, lerr := s.findMember(ctx, orgID, existingUser.ID)
+		if lerr != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "unable to verify membership"})
+			return
+		}
+		if member != nil {
+			current = member.OrgRole
+		}
+	}
+	if !domain.CanChangeMembership(tc.OrgRole, current, role) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: only an owner can grant or change the owner role"})
+		return
+	}
 	if err == nil && existingUser != nil {
 		member, err := s.store.AddOrganizationMember(ctx, &domain.OrganizationMember{
 			OrganizationID: orgID,
@@ -322,7 +339,7 @@ func (s *Server) handleAddOrganizationMember(w http.ResponseWriter, r *http.Requ
 			OrgRole:        role,
 		})
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			writeMembershipError(w, http.StatusInternalServerError, err)
 			return
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{
@@ -359,13 +376,22 @@ func (s *Server) handleRemoveOrganizationMember(w http.ResponseWriter, r *http.R
 	orgID := r.PathValue("id")
 	memberID := r.PathValue("memberId")
 
-	if tc.OrganizationID != orgID || !tc.IsOrgAdminOrOwner() {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: only organization owner or admin can remove members"})
+	if tc.OrganizationID != orgID {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "organization mismatch"})
+		return
+	}
+	member, err := s.findMember(ctx, orgID, memberID)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "unable to verify membership"})
+		return
+	}
+	if member != nil && !domain.CanChangeMembership(tc.OrgRole, member.OrgRole, "") {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden: only an owner can remove an owner"})
 		return
 	}
 
 	if err := s.store.RemoveOrganizationMember(ctx, orgID, memberID); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeMembershipError(w, http.StatusBadRequest, err)
 		return
 	}
 
@@ -401,7 +427,7 @@ func (s *Server) handleAcceptInvitation(w http.ResponseWriter, r *http.Request) 
 
 	member, err := s.store.AcceptInvitation(ctx, req.Token, tc.UserID)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "failed to accept invitation: " + err.Error()})
+		writeMembershipError(w, http.StatusBadRequest, fmt.Errorf("failed to accept invitation: %w", err))
 		return
 	}
 
@@ -470,4 +496,25 @@ func (s *Server) handleClaimLegacyWorkspace(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, 200, map[string]any{"organization_id": domain.DefaultOrganizationID})
+}
+
+// findMember looks a member up by membership id or user id; nil means not a member.
+func (s *Server) findMember(ctx context.Context, orgID, id string) (*domain.OrganizationMember, error) {
+	members, err := s.store.ListOrganizationMembers(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range members {
+		if members[i].ID == id || members[i].UserID == id {
+			return &members[i], nil
+		}
+	}
+	return nil, nil
+}
+
+func writeMembershipError(w http.ResponseWriter, status int, err error) {
+	if errors.Is(err, domain.ErrLastOwner) {
+		status = http.StatusConflict
+	}
+	writeJSON(w, status, map[string]any{"error": err.Error()})
 }
