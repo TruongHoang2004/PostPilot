@@ -200,6 +200,7 @@ jobs:
 
           gh workflow run release.yml \
             -R TruongHoang2004/Hexta-infra \
+            --ref main \
             -f app=postpilot \
             -f tag="$tag" \
             -f source_sha="$GITHUB_SHA" \

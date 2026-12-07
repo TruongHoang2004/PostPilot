@@ -1,15 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { SystemHealth } from "@/lib/types";
-import { ArrowUpRight, Check, ChevronDown, LogOut, Moon, Plus, RefreshCw, Sun, X } from "lucide-react";
+import { ArrowUpRight, CalendarDays, Check, CheckCircle2, ChevronUp, FileText, Flag, Layers, LogOut, Menu, Moon, PenLine, Plus, RefreshCw, Sun, Users, X, type LucideIcon } from "lucide-react";
 import { useTheme } from "@/context/ThemeContext";
 import { useOrg } from "@/context/OrgContext";
 import { Modal } from "./Modal";
 import { useDialog } from "@/context/DialogContext";
 
 export type NavigationTab = "studio" | "bulk" | "library" | "approvals" | "pages" | "team" | "history";
-interface HeaderProps {
+interface SidebarProps {
   health: SystemHealth | null;
   pendingApprovalsCount?: number;
   loading: boolean;
@@ -20,7 +20,7 @@ interface HeaderProps {
   onTabChange: (tab: NavigationTab) => void;
 }
 
-export function Header({ health, pendingApprovalsCount = 0, loading, autoRefresh, onToggleAutoRefresh, onManualRefresh, activeTab, onTabChange }: HeaderProps) {
+export function Sidebar({ health, pendingApprovalsCount = 0, loading, autoRefresh, onToggleAutoRefresh, onManualRefresh, activeTab, onTabChange }: SidebarProps) {
   const { theme, toggleTheme } = useTheme();
   const { currentOrg, currentUser, organizations, switchOrg, createOrg, currentRole, logout } = useOrg();
   const { toast } = useDialog();
@@ -28,26 +28,45 @@ export function Header({ health, pendingApprovalsCount = 0, loading, autoRefresh
   const [newName, setNewName] = useState("");
   const [busy, setBusy] = useState(false);
   const [createError, setCreateError] = useState("");
-  const tabs: { id: NavigationTab; name: string }[] = [
-    { id: "history", name: "Lịch đăng" }, { id: "library", name: "Bài soạn sẵn" }, { id: "studio", name: "Soạn bài" }, { id: "bulk", name: "Hàng loạt" },
-    { id: "approvals", name: "Phê duyệt" }, { id: "pages", name: "Fanpage" }, { id: "team", name: "Đội nhóm" },
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [open]);
+  const go = (tab: NavigationTab) => { setOpen(false); onTabChange(tab); };
+  const tabs: { id: NavigationTab; name: string; icon: LucideIcon }[] = [
+    { id: "history", name: "Lịch đăng", icon: CalendarDays }, { id: "library", name: "Bài soạn sẵn", icon: FileText }, { id: "studio", name: "Soạn bài", icon: PenLine }, { id: "bulk", name: "Hàng loạt", icon: Layers },
+    { id: "approvals", name: "Phê duyệt", icon: CheckCircle2 }, { id: "pages", name: "Fanpage", icon: Flag }, { id: "team", name: "Đội nhóm", icon: Users },
   ];
   const roleLabel: Record<string, string> = { OWNER: "Chủ sở hữu", ADMIN: "Quản trị viên", MEMBER: "Thành viên" };
-  return <header className="dispatch-header">
-    <div className="dispatch-header-top">
-      <button className="dispatch-brand" onClick={() => onTabChange("history")} aria-label="PostPilot — về lịch đăng">POSTPILOT<span>↗</span></button>
+  return <>
+    <div className="dispatch-topbar">
+      <button className="dispatch-icon-button" onClick={() => setOpen(true)} aria-label="Mở menu" aria-expanded={open} aria-controls="app-sidebar"><Menu size={20} /></button>
+      <button className="dispatch-brand" onClick={() => go("history")} aria-label="PostPilot — về lịch đăng">POSTPILOT<span>↗</span></button>
+    </div>
+    {open && <div className="dispatch-sidebar-backdrop" onClick={() => setOpen(false)} aria-hidden="true" />}
+    <aside id="app-sidebar" className={`dispatch-sidebar ${open ? "open" : ""}`}>
+      <div className="dispatch-sidebar-head">
+        <button className="dispatch-brand" onClick={() => go("history")} aria-label="PostPilot — về lịch đăng">POSTPILOT<span>↗</span></button>
+        <button className="dispatch-icon-button dispatch-sidebar-close" onClick={() => setOpen(false)} aria-label="Đóng menu"><X size={20} /></button>
+      </div>
       <div className="dispatch-workspace">
-        <label className="sr-only" htmlFor="workspace-select">Không gian làm việc</label>
+        <label htmlFor="workspace-select">Không gian làm việc</label>
         <select id="workspace-select" value={currentOrg?.id || ""} onChange={event => {
           const org = organizations.find(item => item.id === event.target.value);
           if (org) switchOrg(org);
         }}>{organizations.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}</select>
       </div>
-      <div className="dispatch-account-area">
-        <span className={`dispatch-connection ${health?.status === "healthy" ? "connected" : ""}`}><span aria-hidden="true" />{health?.status === "healthy" ? "Đã kết nối" : "Chưa xác nhận kết nối"}</span>
-        <button className="dispatch-icon-button" onClick={onManualRefresh} disabled={loading} aria-label="Làm mới dữ liệu"><RefreshCw size={17} className={loading ? "animate-spin" : ""} /></button>
+      <nav className="dispatch-navigation" aria-label="Điều hướng chính">{tabs.map(({ id, name, icon: Icon }) => <button key={id} aria-current={activeTab === id ? "page" : undefined} onClick={() => go(id)}><Icon size={17} aria-hidden="true" />{name}{id === "approvals" && pendingApprovalsCount > 0 && <span className="dispatch-count">{pendingApprovalsCount}</span>}</button>)}</nav>
+      <div className="dispatch-sidebar-foot">
+        <div className="dispatch-sidebar-status">
+          <span className={`dispatch-connection ${health?.status === "healthy" ? "connected" : ""}`}><span aria-hidden="true" />{health?.status === "healthy" ? "Đã kết nối" : "Chưa xác nhận kết nối"}</span>
+          <button className="dispatch-icon-button" onClick={onManualRefresh} disabled={loading} aria-label="Làm mới dữ liệu"><RefreshCw size={17} className={loading ? "animate-spin" : ""} /></button>
+        </div>
         <details className="dispatch-account">
-          <summary aria-label={`Tài khoản: ${currentUser?.full_name || currentUser?.email || "người dùng"}`}><span className="dispatch-avatar">{(currentUser?.full_name || currentUser?.email || "?").slice(0, 1).toUpperCase()}</span><ChevronDown size={14} aria-hidden="true" /></summary>
+          <summary aria-label={`Tài khoản: ${currentUser?.full_name || currentUser?.email || "người dùng"}`}><span className="dispatch-avatar">{(currentUser?.full_name || currentUser?.email || "?").slice(0, 1).toUpperCase()}</span><span className="dispatch-account-name">{currentUser?.full_name || currentUser?.email}</span><ChevronUp size={14} aria-hidden="true" /></summary>
           <div className="dispatch-account-menu">
             <p className="font-medium break-words">{currentUser?.full_name || currentUser?.email}</p><p className="dispatch-muted text-sm mb-3">{roleLabel[currentRole] || currentRole}</p>
             <button onClick={toggleTheme}>{theme === "light" ? <Moon size={16} /> : <Sun size={16} />}Giao diện {theme === "light" ? "tối" : "sáng"}</button>
@@ -57,8 +76,7 @@ export function Header({ health, pendingApprovalsCount = 0, loading, autoRefresh
           </div>
         </details>
       </div>
-    </div>
-    <nav className="dispatch-navigation" aria-label="Điều hướng chính">{tabs.map(tab => <button key={tab.id} aria-current={activeTab === tab.id ? "page" : undefined} onClick={() => onTabChange(tab.id)}>{tab.name}{tab.id === "approvals" && pendingApprovalsCount > 0 && <span className="dispatch-count">{pendingApprovalsCount}</span>}</button>)}</nav>
+    </aside>
     {creating && <Modal labelledBy="create-workspace-heading" onClose={() => setCreating(false)}><section className="dispatch-panel dispatch-create-org">
       <div className="dispatch-section-heading"><h2 id="create-workspace-heading">Không gian mới</h2><button className="dispatch-icon-button" onClick={() => setCreating(false)} aria-label="Đóng"><X size={20} /></button></div>
       <form onSubmit={async event => {
@@ -68,5 +86,5 @@ export function Header({ health, pendingApprovalsCount = 0, loading, autoRefresh
         finally { setBusy(false); }
       }}>{createError && <p role="alert" className="dispatch-error">{createError}</p>}<label className="dispatch-field">Tên không gian<input autoFocus required value={newName} onChange={event => setNewName(event.target.value)} placeholder="Tên doanh nghiệp hoặc đội nhóm" /></label><button disabled={busy || !newName.trim()} className="dispatch-button primary mt-5">{busy ? "Đang tạo…" : "Tạo không gian"}<ArrowUpRight size={16} /></button></form>
     </section></Modal>}
-  </header>;
+  </>;
 }

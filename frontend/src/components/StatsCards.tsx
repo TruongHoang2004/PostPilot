@@ -1,6 +1,6 @@
 "use client";
 import { SystemStats } from "@/lib/types";
-import { NavigationTab } from "./Header";
+import { NavigationTab } from "./Sidebar";
 
 export function StatsCards({ stats, onNavigate }: { stats: SystemStats | null; onNavigate: (tab: NavigationTab) => void }) {
   const items: { label: string; value?: number; target: NavigationTab; attention?: boolean }[] = [
