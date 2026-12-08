@@ -16,7 +16,6 @@ import { api } from "@/lib/api";
 import { Channel, Post, SystemHealth, SystemStats } from "@/lib/types";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
-import { ArrowUpRight } from "lucide-react";
 
 export default function Home() {
   const { currentOrg, currentUser, loading } = useOrg();
@@ -106,9 +105,9 @@ function Studio() {
 
   const headings: Record<NavigationTab, { title: string; description: string }> = {
     history: { title: "Lịch đăng của bạn.", description: "Kéo bản nháp vào lịch để lên lịch, kéo bài sang ngày khác để đổi giờ, hoặc bấm vào ngày để xem chi tiết." },
-    library: { title: "Bài soạn sẵn.", description: "Soạn trước nội dung dùng lại được. Bài đặt “xoá sau khi đăng” sẽ chuyển sang mục Đã đăng để bạn quyết định giữ hay xoá." },
-    studio: { title: "Một câu chuyện mới.", description: "Soạn nội dung, thêm hình ảnh và chọn thời điểm đăng." },
-    bulk: { title: "Cả loạt bài, một lần xếp lịch.", description: "Soạn nhiều bài, chọn Fanpage và để hệ thống phân bổ khung giờ hợp lý." },
+    library: { title: "Kho nội dung.", description: "Soạn trước nội dung dùng lại được. Bài đặt “xoá sau khi đăng” sẽ chuyển sang mục Đã đăng để bạn quyết định giữ hay xoá." },
+    studio: { title: "Tạo bài viết.", description: "Soạn nội dung, thêm hình ảnh và chọn thời điểm đăng." },
+    bulk: { title: "Tạo bài viết.", description: "Soạn nhiều bài, chọn Fanpage và để hệ thống phân bổ khung giờ hợp lý." },
     approvals: { title: "Sẵn sàng để duyệt.", description: "Xem nội dung và quyết định trước khi bài được đăng." },
     pages: { title: "Kết nối với độc giả.", description: "Quản lý Fanpage và kiểm tra quyền truy cập Facebook." },
     team: { title: "Cùng nhau làm nội dung.", description: "Quản lý thành viên, nhóm Fanpage và quyền làm việc." },
@@ -120,9 +119,12 @@ function Studio() {
         activeTab={activeTab} onTabChange={setActiveTab} />
       <div className="dispatch-content">
       <main className="dispatch-main">
-        <p className="dispatch-eyebrow">{currentOrg?.name} / {activeTab === "studio" || activeTab === "bulk" || activeTab === "library" ? "Tạo nội dung" : "Không gian làm việc"}</p>
+        <p className="dispatch-eyebrow">{currentOrg?.name} / {activeTab === "studio" || activeTab === "bulk" ? "Tạo nội dung" : "Không gian làm việc"}</p>
         <div className="dispatch-page-heading"><div><h1>{headings[activeTab].title}</h1><p>{headings[activeTab].description}</p></div>
-          {activeTab !== "studio" && activeTab !== "bulk" && <div className="dispatch-heading-actions">{activeTab !== "library" && <button className="dispatch-button" onClick={() => setActiveTab("library")}>Bài soạn sẵn</button>}<button className="dispatch-button" onClick={() => setActiveTab("bulk")}>Lên lịch hàng loạt</button><button className="dispatch-button primary" onClick={() => setActiveTab("studio")}>Tạo bài viết<ArrowUpRight size={17} /></button></div>}
+          {(activeTab === "studio" || activeTab === "bulk") && <div className="schedule-range" role="group" aria-label="Số lượng bài">
+            <button aria-pressed={activeTab === "studio"} onClick={() => setActiveTab("studio")}>Một bài</button>
+            <button aria-pressed={activeTab === "bulk"} onClick={() => setActiveTab("bulk")}>Nhiều bài</button>
+          </div>}
         </div>
         {dataError && <div className="dispatch-error" role="alert">{dataError}<button onClick={fetchAllData}>Thử lại</button></div>}
         {activeTab === "history" && <><StatsCards stats={stats} onNavigate={setActiveTab} /><ScheduleView channels={channels} refreshToken={refreshToken} onRefresh={fetchAllData} onCompose={() => setActiveTab("studio")} onOpenLibrary={() => setActiveTab("library")} /></>}

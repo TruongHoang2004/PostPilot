@@ -442,7 +442,7 @@ export const api = {
     return handleResponse<Post>(res);
   },
 
-  // Content library ("Bài soạn sẵn")
+  // Content library ("Kho nội dung")
   async getLibrary(query: LibraryQuery = {}): Promise<LibraryPage> {
     const params = new URLSearchParams();
     if (query.archived) params.set("archived", "true");

@@ -97,9 +97,9 @@ export function PostComposer({ channels, posts, onSuccess }: PostComposerProps) 
     try {
       await api.createLibraryItem({ channel_id: target.mode === "CHANNEL" ? target.channelId : "", content: content.trim(), media_type: mediaType, link_url: mediaType === "LINK" ? urls[0] : "", media_urls: mediaType !== "LINK" ? urls : [] });
       const boundTo = target.mode === "CHANNEL" ? channels.find(c => c.id === target.channelId)?.name : "";
-      toast(`Đã lưu vào Bài soạn sẵn (${boundTo ? `dành cho Fanpage ${boundTo}` : "dùng cho mọi Fanpage"}). Bấm vào một ngày trên lịch để lên lịch.`, "success");
+      toast(`Đã lưu vào Kho nội dung (${boundTo ? `dành cho Fanpage ${boundTo}` : "dùng cho mọi Fanpage"}). Bấm vào một ngày trên lịch để lên lịch.`, "success");
     } catch (err) {
-      alert({ title: "Không lưu được bài soạn sẵn", message: err instanceof Error ? err.message : "Không xác định", variant: "danger" });
+      alert({ title: "Không lưu được vào kho", message: err instanceof Error ? err.message : "Không xác định", variant: "danger" });
     } finally { setSubmitting(false); }
   };
 
@@ -125,7 +125,7 @@ export function PostComposer({ channels, posts, onSuccess }: PostComposerProps) 
         <RetrySelect value={maxRetries} onChange={setMaxRetries} />
       </section>
       <div className="composer-actions">
-        <button type="button" className="dispatch-button" disabled={disabled} onClick={saveToLibrary}><BookmarkPlus size={16} />Lưu bài soạn sẵn</button>
+        <button type="button" className="dispatch-button" disabled={disabled} onClick={saveToLibrary}><BookmarkPlus size={16} />Lưu vào kho</button>
         {isEditorOnApprovalGroup ? <button type="button" className="dispatch-button primary" disabled={disabled} onClick={() => handleSubmit(false, true)}><Clock size={16} />{submitting ? "Đang gửi…" : "Gửi duyệt"}</button> : <>
           <button type="button" className="dispatch-button" disabled={disabled} onClick={() => handleSubmit(false, true)}><Clock size={16} />Gửi duyệt</button>
           <button type="button" className="dispatch-button" disabled={disabled} onClick={() => handleSubmit(false, false)}><Calendar size={16} />{when ? "Lên lịch" : "Lưu lịch (giờ hiện tại)"}</button>

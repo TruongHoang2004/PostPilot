@@ -50,16 +50,16 @@ export function LibraryEditor({ item, channels, defaultChannelId = "", onClose, 
         link_url: mediaType === "LINK" ? urls[0] : "", media_urls: mediaType !== "LINK" ? urls : [],
       };
       const saved = item ? await api.updateLibraryItem(item.id, payload) : await api.createLibraryItem(payload);
-      toast(item ? "Đã cập nhật bài soạn sẵn." : "Đã lưu vào Bài soạn sẵn.", "success");
+      toast(item ? "Đã cập nhật bài trong kho." : "Đã lưu vào Kho nội dung.", "success");
       onSaved(saved);
     } catch (err) {
-      alert({ title: "Không lưu được bài soạn sẵn", message: err instanceof Error ? err.message : "Không xác định", variant: "danger" });
+      alert({ title: "Không lưu được vào kho", message: err instanceof Error ? err.message : "Không xác định", variant: "danger" });
     } finally { setSaving(false); }
   };
 
   return <Modal labelledBy="library-editor-heading" onClose={() => void requestClose()} dismissOnBackdrop={false}>
     <section className="dispatch-panel library-editor">
-      <div className="dispatch-section-heading"><h2 id="library-editor-heading">{item ? "Sửa bài soạn sẵn" : "Bài soạn sẵn mới"}</h2><button type="button" className="dispatch-icon-button" onClick={() => void requestClose()} disabled={saving} aria-label="Đóng"><X size={20} /></button></div>
+      <div className="dispatch-section-heading"><h2 id="library-editor-heading">{item ? "Sửa bài trong kho" : "Thêm vào kho"}</h2><button type="button" className="dispatch-icon-button" onClick={() => void requestClose()} disabled={saving} aria-label="Đóng"><X size={20} /></button></div>
       <form onSubmit={event => { event.preventDefault(); void save(); }} className="library-editor-form">
         <div className="library-editor-row">
           <label className="dispatch-field">Tiêu đề (tuỳ chọn)<input value={title} maxLength={255} onChange={event => setTitle(event.target.value)} placeholder="Ví dụ: Khuyến mãi cuối tuần" /></label>
@@ -70,7 +70,7 @@ export function LibraryEditor({ item, channels, defaultChannelId = "", onClose, 
           <textarea id="library-content" rows={9} value={content} onChange={event => setContent(event.target.value)} placeholder="Viết sẵn nội dung, link, lời kêu gọi hành động và hashtag…" />
         </div>
         <MediaUploader idPrefix="library" mediaType={mediaType} onMediaTypeChange={setMediaType} urls={urls} onUrlsChange={setUrls} onUploadingChange={setUploading} />
-        <div className="composer-actions"><button type="button" className="dispatch-button" onClick={() => void requestClose()} disabled={saving}>Huỷ</button><button className="dispatch-button primary" disabled={saving || uploading}><Save size={16} aria-hidden="true" />{saving ? "Đang lưu…" : "Lưu bài soạn sẵn"}</button></div>
+        <div className="composer-actions"><button type="button" className="dispatch-button" onClick={() => void requestClose()} disabled={saving}>Huỷ</button><button className="dispatch-button primary" disabled={saving || uploading}><Save size={16} aria-hidden="true" />{saving ? "Đang lưu…" : "Lưu vào kho"}</button></div>
       </form>
     </section>
   </Modal>;
