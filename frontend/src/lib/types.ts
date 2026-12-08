@@ -333,7 +333,7 @@ export interface PostPatch {
   media_urls?: string[];
 }
 
-// Content library ("Bài soạn sẵn") — reusable ready-made posts; archived_at = soft delete ("Đã đăng" section)
+// Content library ("Kho nội dung") — reusable ready-made posts; archived_at = soft delete ("Đã đăng" section)
 export interface LibraryItem {
   id: string;
   organization_id?: string;

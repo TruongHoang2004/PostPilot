@@ -14,7 +14,7 @@ const PAGE = 50;
 const formatWhen = (iso?: string) => iso ? new Date(iso).toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
 interface LibraryManagerProps { channels: Channel[]; posts: Post[]; refreshToken: number; onChanged: () => void }
 
-/** Part 1 of the studio: ready-made posts. "Bài soạn sẵn" holds reusable content; "Đã đăng" holds items soft-deleted after publishing. */
+/** Part 1 of the studio: ready-made posts. "Kho nội dung" holds reusable content; "Đã đăng" holds items soft-deleted after publishing. */
 export function LibraryManager({ channels, posts, refreshToken, onChanged }: LibraryManagerProps) {
   const { confirm, alert, toast } = useDialog();
   const { canCreatePost } = useOrg();
@@ -54,7 +54,7 @@ export function LibraryManager({ channels, posts, refreshToken, onChanged }: Lib
       setHasMore(page.has_more);
       setError(null);
     } catch (err) {
-      if (current === epoch.current) setError(err instanceof Error ? err.message : "Không tải được bài soạn sẵn");
+      if (current === epoch.current) setError(err instanceof Error ? err.message : "Không tải được kho nội dung");
     } finally {
       if (current === epoch.current) setLoading(false);
       if (mode === "append") { appendingRef.current = false; setAppending(false); }
@@ -97,22 +97,22 @@ export function LibraryManager({ channels, posts, refreshToken, onChanged }: Lib
     const ok = await confirm({ title: "Xoá vĩnh viễn", message: `Xoá hẳn “${(item.title || item.content).slice(0, 60)}”? Các bài đã lên lịch từ mục này vẫn được giữ nguyên. Hành động này không thể hoàn tác.`, confirmText: "Xoá vĩnh viễn", variant: "danger" });
     if (!ok) return;
     setBusyId(item.id);
-    try { await api.deleteLibraryItem(item.id); toast("Đã xoá bài soạn sẵn.", "success"); patchList({ remove: item.id }); }
+    try { await api.deleteLibraryItem(item.id); toast("Đã xoá bài trong kho.", "success"); patchList({ remove: item.id }); }
     catch (err) { alert({ title: "Không xoá được", message: err instanceof Error ? err.message : "Không xác định", variant: "danger" }); void load("user"); }
     finally { setBusyId(null); }
   };
   const restore = async (item: LibraryItem) => {
     setBusyId(item.id);
-    try { await api.restoreLibraryItem(item.id); toast("Đã giữ lại bài trong Bài soạn sẵn. Các bài đang chờ đăng sẽ không xoá nó nữa.", "success"); patchList({ remove: item.id }); }
+    try { await api.restoreLibraryItem(item.id); toast("Đã giữ lại bài trong Kho nội dung. Các bài đang chờ đăng sẽ không xoá nó nữa.", "success"); patchList({ remove: item.id }); }
     catch (err) { alert({ title: "Không khôi phục được", message: err instanceof Error ? err.message : "Không xác định", variant: "danger" }); void load("user"); }
     finally { setBusyId(null); }
   };
 
   const archived = view === "archived";
-  return <section aria-label="Bài soạn sẵn">
+  return <section aria-label="Kho nội dung">
     <div className="schedule-toolbar">
-      <div className="schedule-range" role="group" aria-label="Mục bài soạn sẵn"><button aria-pressed={!archived} onClick={() => setView("active")}>Bài soạn sẵn</button><button aria-pressed={archived} onClick={() => setView("archived")}>Đã đăng</button></div>
-      {canCreatePost && <button className="dispatch-button primary library-new" onClick={() => setEditor({ item: null })}><Plus size={16} aria-hidden="true" />Soạn bài mới</button>}
+      <div className="schedule-range" role="group" aria-label="Mục trong kho"><button aria-pressed={!archived} onClick={() => setView("active")}>Đang lưu</button><button aria-pressed={archived} onClick={() => setView("archived")}>Đã đăng</button></div>
+      {canCreatePost && <button className="dispatch-button primary library-new" onClick={() => setEditor({ item: null })}><Plus size={16} aria-hidden="true" />Thêm vào kho</button>}
     </div>
     <div className="library-filters">
       <label className="dispatch-field">Fanpage<select aria-label="Fanpage" value={channel} onChange={event => setChannel(event.target.value)}><option value="">Tất cả Fanpage</option>{channels.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
@@ -120,8 +120,8 @@ export function LibraryManager({ channels, posts, refreshToken, onChanged }: Lib
     </div>
     {archived && <p className="dispatch-note library-archive-note"><Archive size={14} aria-hidden="true" />Những bài được đặt “xoá sau khi đăng” nằm ở đây sau khi đăng thành công. Giữ lại để dùng lần nữa, hoặc xoá vĩnh viễn nếu không cần.</p>}
     {error && <div className="dispatch-error" role="alert">{error}<button onClick={() => void load("user")}>Thử lại</button></div>}
-    {loading && items.length === 0 ? <div className="schedule-empty" role="status" aria-busy="true">Đang tải bài soạn sẵn…</div>
-      : items.length === 0 ? <div className="schedule-empty">{archived ? <Archive size={27} aria-hidden="true" /> : <BookOpen size={27} aria-hidden="true" />}<h3>{archived ? "Chưa có bài nào trong mục Đã đăng." : "Chưa có bài soạn sẵn."}</h3><p>{archived ? "Khi bạn đặt “xoá sau khi đăng” lúc lên lịch, bài sẽ xuất hiện ở đây sau khi đăng xong." : "Soạn trước nội dung bạn hay dùng, rồi chọn bài và giờ đăng ngay trên lịch."}</p>{!archived && canCreatePost && <button className="dispatch-button" onClick={() => setEditor({ item: null })}>Soạn bài đầu tiên</button>}</div>
+    {loading && items.length === 0 ? <div className="schedule-empty" role="status" aria-busy="true">Đang tải kho nội dung…</div>
+      : items.length === 0 ? <div className="schedule-empty">{archived ? <Archive size={27} aria-hidden="true" /> : <BookOpen size={27} aria-hidden="true" />}<h3>{archived ? "Chưa có bài nào trong mục Đã đăng." : "Kho chưa có bài nào."}</h3><p>{archived ? "Khi bạn đặt “xoá sau khi đăng” lúc lên lịch, bài sẽ xuất hiện ở đây sau khi đăng xong." : "Soạn trước nội dung bạn hay dùng, rồi chọn bài và giờ đăng ngay trên lịch."}</p>{!archived && canCreatePost && <button className="dispatch-button" onClick={() => setEditor({ item: null })}>Thêm bài đầu tiên</button>}</div>
       : <ul className="library-grid" role="list">{items.map(item => {
         const preview = ["IMAGE", "ALBUM"].includes(item.media_type) ? item.media_urls?.[0] : undefined;
         const busy = busyId === item.id || loading;

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { SystemHealth } from "@/lib/types";
-import { ArrowUpRight, CalendarDays, Check, CheckCircle2, ChevronUp, FileText, Flag, Layers, LogOut, Menu, Moon, PenLine, Plus, RefreshCw, Sun, Users, X, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, CalendarDays, Check, CheckCircle2, ChevronUp, FileText, Flag, LogOut, Menu, Moon, Plus, RefreshCw, Sun, Users, X, type LucideIcon } from "lucide-react";
 import { useTheme } from "@/context/ThemeContext";
 import { useOrg } from "@/context/OrgContext";
 import { Modal } from "./Modal";
@@ -37,14 +37,17 @@ export function Sidebar({ health, pendingApprovalsCount = 0, loading, autoRefres
   }, [open]);
   const go = (tab: NavigationTab) => { setOpen(false); onTabChange(tab); };
   const tabs: { id: NavigationTab; name: string; icon: LucideIcon }[] = [
-    { id: "history", name: "Lịch đăng", icon: CalendarDays }, { id: "library", name: "Bài soạn sẵn", icon: FileText }, { id: "studio", name: "Soạn bài", icon: PenLine }, { id: "bulk", name: "Hàng loạt", icon: Layers },
+    { id: "history", name: "Lịch đăng", icon: CalendarDays }, { id: "library", name: "Kho nội dung", icon: FileText },
     { id: "approvals", name: "Phê duyệt", icon: CheckCircle2 }, { id: "pages", name: "Fanpage", icon: Flag }, { id: "team", name: "Đội nhóm", icon: Users },
   ];
+  const composing = activeTab === "studio" || activeTab === "bulk";
+  const createButton = <button className="dispatch-button primary dispatch-create" aria-current={composing ? "page" : undefined} onClick={() => go(activeTab === "bulk" ? "bulk" : "studio")}><Plus size={16} aria-hidden="true" />Tạo bài</button>;
   const roleLabel: Record<string, string> = { OWNER: "Chủ sở hữu", ADMIN: "Quản trị viên", MEMBER: "Thành viên" };
   return <>
     <div className="dispatch-topbar">
       <button className="dispatch-icon-button" onClick={() => setOpen(true)} aria-label="Mở menu" aria-expanded={open} aria-controls="app-sidebar"><Menu size={20} /></button>
       <button className="dispatch-brand" onClick={() => go("history")} aria-label="PostPilot — về lịch đăng">POSTPILOT<span>↗</span></button>
+      {createButton}
     </div>
     {open && <div className="dispatch-sidebar-backdrop" onClick={() => setOpen(false)} aria-hidden="true" />}
     <aside id="app-sidebar" className={`dispatch-sidebar ${open ? "open" : ""}`}>
@@ -59,6 +62,7 @@ export function Sidebar({ health, pendingApprovalsCount = 0, loading, autoRefres
           if (org) switchOrg(org);
         }}>{organizations.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}</select>
       </div>
+      {createButton}
       <nav className="dispatch-navigation" aria-label="Điều hướng chính">{tabs.map(({ id, name, icon: Icon }) => <button key={id} aria-current={activeTab === id ? "page" : undefined} onClick={() => go(id)}><Icon size={17} aria-hidden="true" />{name}{id === "approvals" && pendingApprovalsCount > 0 && <span className="dispatch-count">{pendingApprovalsCount}</span>}</button>)}</nav>
       <div className="dispatch-sidebar-foot">
         <div className="dispatch-sidebar-status">
