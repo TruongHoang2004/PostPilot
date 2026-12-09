@@ -135,7 +135,8 @@ html.dark .dispatch-section-heading { display: flex; align-items: center; justif
 .schedule-filters select, .schedule-search input { border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--foreground); padding: 7px 10px; font-size: 13px; }
 .schedule-filters select { min-width: 150px; }
 .schedule-search { position: relative; flex: 1 1 220px; }
-.schedule-search svg { position: absolute; top: 10px; left: 11px; color: var(--muted); }
+.schedule-search > div { position: relative; }
+.schedule-search svg { position: absolute; top: 50%; left: 11px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
 .schedule-search input { width: 100%; padding-left: 32px; }
 .schedule-results-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 12px; flex-wrap: wrap; }
 .schedule-results-heading h2 { font-size: 16px; font-weight: 500; }
@@ -354,8 +355,8 @@ html.dark .calendar-month-post.warning .dot, html.dark .calendar-legend .dot.war
 html.dark .calendar-month-post.danger .dot, html.dark .calendar-legend .dot.danger { background: #f08a7e; }
 html.dark .calendar-month-post.success { border-left-color: #5fcf8f; } html.dark .calendar-month-post.warning { border-left-color: #e8c35a; } html.dark .calendar-month-post.danger { border-left-color: #f08a7e; }
 
-.dispatch-button.danger { color: #b34239; }
-.dispatch-button.danger:hover { background: #b3423914; }
+.dispatch-button.danger { color: #a03831; background: #faefed; border-color: #d98a83; font-weight: 600; }
+.dispatch-button.danger:hover { background: #b34239; border-color: #b34239; color: #fff; }
 .library-new { margin-left: auto; }
 .library-filters { display: grid; grid-template-columns: minmax(180px, 280px) 1fr; gap: 18px; margin-bottom: 24px; }
 .library-archive-note { margin-bottom: 20px; }
@@ -416,8 +417,8 @@ html.dark .calendar-month-post.success { border-left-color: #5fcf8f; } html.dark
   .calendar-month-post time { font-size: 10.5px; }
 }
 
-html.dark .dispatch-button.danger { color: #f08a7e; }
-html.dark .dispatch-button.danger:hover { background: #f08a7e22; }
+html.dark .dispatch-button.danger { color: #f4b6ad; background: #442c2c; border-color: #8c4a45; }
+html.dark .dispatch-button.danger:hover { background: #f08a7e; border-color: #f08a7e; color: #2a1412; }
 @media (pointer: coarse) {
   /* The month board overrides the 44px minimum to stay compact; keep touch targets at least 28px. */
   .calendar-month-post, .calendar-month-more { min-height: 28px !important; }
