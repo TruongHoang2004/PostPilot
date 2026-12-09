@@ -185,11 +185,19 @@ func (s *Scheduler) checkOrganizationTokens(ctx context.Context) {
 			_ = s.notifier.SendAlert(
 				ctx,
 				"Channel Access Token Expired or Revoked",
-				fmt.Sprintf("Channel: *%s* (`%s` - `%s`)\nReason: Access token is no longer valid. Please reconnect OAuth on the dashboard.", channel.Name, channel.ExternalID, channel.Platform),
+				fmt.Sprintf("Channel: *%s* (`%s` - `%s`)%s\nReason: Access token is no longer valid. Please reconnect OAuth on the dashboard.", channel.Name, channel.ExternalID, channel.Platform, connectionNote(channel)),
 			)
 			continue
 		}
 
 		_ = s.store.UpdateChannelTokenStatus(ctx, channel.ID, domain.TokenStatusActive, now)
 	}
+}
+
+// connectionNote names the platform account whose access a Page depends on, so an alert says who has to reconnect.
+func connectionNote(c domain.Channel) string {
+	if c.ConnectedAccountName == "" {
+		return ""
+	}
+	return fmt.Sprintf("\nConnected via: %s", c.ConnectedAccountName)
 }

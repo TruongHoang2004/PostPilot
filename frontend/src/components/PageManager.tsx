@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
-import { Channel, VerifyTokenResponse } from "@/lib/types";
+import React, { useEffect, useState } from "react";
+import { Channel, ChannelConnection, VerifyTokenResponse } from "@/lib/types";
 import { api } from "@/lib/api";
 import { formatDate } from "@/lib/utils";
 import {
@@ -27,6 +27,14 @@ interface PageManagerProps {
 export function PageManager({ channels, loading, onRefresh }: PageManagerProps) {
   const { confirm, alert, toast } = useDialog();
   const [activeSubTab, setActiveSubTab] = useState<"list" | "manual" | "exchange">("list");
+  const [connections, setConnections] = useState<ChannelConnection[]>([]);
+
+  // Per-account Page health; reloaded whenever the Page list changes (connect, verify, delete).
+  useEffect(() => {
+    let cancelled = false;
+    api.getConnections().then(list => { if (!cancelled) setConnections(list); }).catch(() => { if (!cancelled) setConnections([]); });
+    return () => { cancelled = true; };
+  }, [channels]);
 
   // Form thêm thủ công
   const [externalId, setExternalId] = useState("");
@@ -252,6 +260,32 @@ export function PageManager({ channels, loading, onRefresh }: PageManagerProps) 
       {/* Sub Tab: Danh sách Kênh */}
       {activeSubTab === "list" && (
         <div className="space-y-4">
+          {connections.length > 0 && (
+            <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/40 p-4 shadow-sm" aria-label="Tài khoản Facebook đã kết nối">
+              <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200">Tài khoản Facebook đã kết nối</h3>
+              <ul className="mt-3 divide-y divide-slate-200 dark:divide-slate-800">
+                {connections.map(conn => {
+                  const bad = conn.status === "EXPIRED" || conn.status === "DEGRADED";
+                  return <li key={conn.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 break-words">{conn.account_name || conn.account_id}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        {conn.active_page_count}/{conn.page_count} Fanpage hoạt động{conn.connected_by_name ? ` · Kết nối bởi ${conn.connected_by_name}` : ""} · Cập nhật {formatDate(conn.updated_at)}
+                      </p>
+                      {conn.page_names.length > 0 && <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 break-words">{conn.page_names.slice(0, 4).join(", ")}{conn.page_names.length > 4 ? ` +${conn.page_names.length - 4}` : ""}</p>}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${bad ? "bg-amber-500/15 text-amber-700 dark:text-amber-300" : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"}`}>
+                        {conn.status === "HEALTHY" ? "Hoạt động" : conn.status === "DEGRADED" ? "Một phần hết hạn" : conn.status === "EXPIRED" ? "Hết hạn" : "Chưa có Fanpage"}
+                      </span>
+                      {bad && <button type="button" onClick={handleOAuthLogin} className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white">Kết nối lại</button>}
+                    </div>
+                  </li>;
+                })}
+              </ul>
+              {connections.some(c => c.status === "EXPIRED" || c.status === "DEGRADED") && <p className="text-xs text-slate-500 dark:text-slate-400 mt-2">Khi một tài khoản hết hạn, hãy đăng nhập lại bằng chính tài khoản đó, hoặc bằng một quản trị viên khác của Fanpage để chuyển Fanpage sang tài khoản mới.</p>}
+            </section>
+          )}
           {channels.length === 0 ? (
             <div className="p-12 text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/40 shadow-sm">
               <Key className="h-10 w-10 mx-auto mb-3 text-slate-400 dark:text-slate-600" />
@@ -338,6 +372,10 @@ export function PageManager({ channels, loading, onRefresh }: PageManagerProps) 
                           </div>
                         </div>
 
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-500">Kết nối bởi:</span>
+                          <span className="text-slate-600 dark:text-slate-400 text-[11px] text-right break-words">{ch.connected_account_name ? `${ch.connected_account_name}${ch.connected_account_id ? ` (${ch.connected_account_id})` : ""}` : "Chưa ghi nhận tài khoản"}</span>
+                        </div>
                         <div className="flex items-center justify-between">
                           <span className="text-slate-500">AES Vault Token:</span>
                           <code className="font-mono text-slate-600 dark:text-slate-400 text-[11px]">

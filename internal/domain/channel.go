@@ -68,6 +68,10 @@ type Channel struct {
 	Category             string       `json:"category"`
 	EncryptedAccessToken string       `json:"-"` // Never serialized in API responses
 	MaskedToken          string       `json:"masked_token,omitempty"`
+	ConnectionID         string       `json:"connection_id,omitempty"`
+	ConnectedAccountID   string       `json:"connected_account_id,omitempty"` // read-only: platform account (Facebook user) of the connection
+	ConnectedAccountName string       `json:"connected_account_name,omitempty"`
+	ConnectedByUserID    string       `json:"connected_by_user_id,omitempty"` // PostPilot user who did it
 	TokenStatus          string       `json:"token_status"`
 	TokenExpiresAt       *time.Time   `json:"token_expires_at,omitempty"`
 	LastCheckedAt        *time.Time   `json:"last_checked_at,omitempty"`
@@ -101,4 +105,36 @@ func (c *Channel) IsUsable() bool {
 		return false
 	}
 	return c.TokenStatus != TokenStatusExpired && c.TokenStatus != TokenStatusRevoked
+}
+
+// ChannelConnection is the platform account (e.g. a Facebook user) a workspace used to connect Pages.
+type ChannelConnection struct {
+	ID                string       `json:"id"`
+	OrganizationID    string       `json:"organization_id"`
+	Platform          PlatformType `json:"platform"`
+	AccountID         string       `json:"account_id"`
+	AccountName       string       `json:"account_name"`
+	ConnectedByUserID string       `json:"connected_by_user_id,omitempty"`
+	ConnectedByName   string       `json:"connected_by_name,omitempty"` // PostPilot user
+	PageCount         int          `json:"page_count"`
+	ActivePageCount   int          `json:"active_page_count"`
+	ExpiredPageCount  int          `json:"expired_page_count"`
+	PageNames         []string     `json:"page_names"`
+	Status            string       `json:"status"` // HEALTHY, DEGRADED (some Pages expired), EXPIRED (all expired), NO_PAGES
+	CreatedAt         time.Time    `json:"created_at"`
+	UpdatedAt         time.Time    `json:"updated_at"`
+}
+
+// ConnectionStatus summarises a connection from the token state of its Pages.
+func ConnectionStatus(total, expired int) string {
+	switch {
+	case total == 0:
+		return "NO_PAGES"
+	case expired == 0:
+		return "HEALTHY"
+	case expired == total:
+		return "EXPIRED"
+	default:
+		return "DEGRADED"
+	}
 }
