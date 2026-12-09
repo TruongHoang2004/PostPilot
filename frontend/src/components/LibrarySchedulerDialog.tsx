@@ -37,7 +37,7 @@ export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, 
   const [selected, setSelected] = useState<LibraryItem | null>(initialItem || null);   // kept apart from the search results
   const [target, setTarget] = useState<TargetSelection>(() => {
     const base = defaultTarget(channels, channelGroups);
-    return initialItem?.channel_id && channels.some(c => c.id === initialItem.channel_id) ? { ...base, mode: "CHANNEL", channelId: initialItem.channel_id } : base;
+    return initialItem?.channel_id && channels.some(c => c.id === initialItem.channel_id) ? { ...base, mode: "MULTI", channelIds: [initialItem.channel_id] } : base;
   });
   const [prefs, setPrefs] = useState<SchedulePrefs>(() => loadSchedulePrefs(orgId));
   const [scheduledAt, setScheduledAt] = useState(() => {
@@ -84,7 +84,7 @@ export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, 
 
   const choose = (item: LibraryItem) => {
     setSelected(item);
-    if (item.channel_id && channels.some(c => c.id === item.channel_id)) setTarget(prev => ({ ...prev, mode: "CHANNEL", channelId: item.channel_id! }));
+    if (item.channel_id && channels.some(c => c.id === item.channel_id)) setTarget(prev => ({ ...prev, mode: "MULTI", channelIds: [item.channel_id!] }));
   };
 
   const submit = async () => {

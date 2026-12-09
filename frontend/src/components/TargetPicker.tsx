@@ -3,63 +3,53 @@
 import { Channel, ChannelGroup } from "@/lib/types";
 import { Layers, Users } from "lucide-react";
 
-export type TargetMode = "CHANNEL" | "MULTI" | "GROUP";
-export interface TargetSelection { mode: TargetMode; channelId: string; channelIds: string[]; groupId: string }
+export type TargetMode = "MULTI" | "GROUP";
+export interface TargetSelection { mode: TargetMode; channelIds: string[]; groupId: string }
 
 export function defaultTarget(channels: Channel[], groups: ChannelGroup[]): TargetSelection {
-  return { mode: "CHANNEL", channelId: channels[0]?.id || "", channelIds: [], groupId: groups[0]?.id || "" };
+  return { mode: "MULTI", channelIds: channels[0] ? [channels[0].id] : [], groupId: groups[0]?.id || "" };
 }
 
 /** Channel ids the selection resolves to (used for suggestions and role checks). */
 export function targetChannelIds(sel: TargetSelection, channels: Channel[], groups: ChannelGroup[]): string[] {
   if (sel.mode === "GROUP") return (groups.find(g => g.id === sel.groupId)?.channels || []).map(c => c.id);
-  if (sel.mode === "MULTI") return sel.channelIds.filter(id => channels.some(c => c.id === id));
-  return sel.channelId ? [sel.channelId] : [];
+  return sel.channelIds.filter(id => channels.some(c => c.id === id));
 }
 
 /** Request fields for the selection. */
 export function targetPayload(sel: TargetSelection): { channel_id?: string; channel_ids?: string[]; channel_group_id?: string } {
   if (sel.mode === "GROUP") return { channel_group_id: sel.groupId || undefined };
-  if (sel.mode === "MULTI") return { channel_ids: sel.channelIds };
-  return { channel_id: sel.channelId || undefined };
+  return { channel_ids: sel.channelIds };
 }
 
 /**
  * Re-validates a selection against freshly loaded channels/groups. Returns the SAME object when nothing
- * changed so effects keyed on the selection do not re-run. preferMulti picks "many Fanpages" the first time
- * channels arrive when more than one exists (bulk composer).
+ * changed so effects keyed on the selection do not re-run. With preselect, the first Fanpage is chosen when
+ * nothing is (the composer passes false: no Fanpage means "only save to the library").
  */
-export function reconcileTarget(prev: TargetSelection, channels: Channel[], groups: ChannelGroup[], preferMulti = false): TargetSelection {
-  const firstLoad = !prev.channelId && prev.channelIds.length === 0 && channels.length > 0;
+export function reconcileTarget(prev: TargetSelection, channels: Channel[], groups: ChannelGroup[], preselect = true): TargetSelection {
   const groupId = groups.some(g => g.id === prev.groupId) ? prev.groupId : groups[0]?.id || "";
-  if (firstLoad && preferMulti && channels.length > 1) {
-    return { ...prev, mode: "MULTI", channelId: channels[0].id, channelIds: [channels[0].id], groupId };
-  }
-  const channelId = channels.some(c => c.id === prev.channelId) ? prev.channelId : channels[0]?.id || "";
-  const channelIds = prev.channelIds.filter(id => channels.some(c => c.id === id));
-  const same = channelId === prev.channelId && groupId === prev.groupId && channelIds.length === prev.channelIds.length && channelIds.every((id, i) => id === prev.channelIds[i]);
-  return same ? prev : { ...prev, channelId, groupId, channelIds };
+  let channelIds = prev.channelIds.filter(id => channels.some(c => c.id === id));
+  if (preselect && prev.channelIds.length === 0 && channels.length > 0) channelIds = [channels[0].id];
+  const same = groupId === prev.groupId && channelIds.length === prev.channelIds.length && channelIds.every((id, i) => id === prev.channelIds[i]);
+  return same ? prev : { ...prev, groupId, channelIds };
 }
 
 export function targetIsComplete(sel: TargetSelection): boolean {
   if (sel.mode === "GROUP") return Boolean(sel.groupId);
-  if (sel.mode === "MULTI") return sel.channelIds.length > 0;
-  return Boolean(sel.channelId);
+  return sel.channelIds.length > 0;
 }
 
 export function targetLabel(sel: TargetSelection, channels: Channel[], groups: ChannelGroup[]): string {
   if (sel.mode === "GROUP") return groups.find(g => g.id === sel.groupId)?.name || "Nhóm Fanpage";
-  if (sel.mode === "MULTI") {
-    const names = channels.filter(c => sel.channelIds.includes(c.id)).map(c => c.name);
-    return names.length ? (names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2}` : names.join(", ")) : "Chọn Fanpage";
-  }
-  return channels.find(c => c.id === sel.channelId)?.name || "Chọn Fanpage";
+  const names = channels.filter(c => sel.channelIds.includes(c.id)).map(c => c.name);
+  return names.length ? (names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2}` : names.join(", ")) : "Chọn Fanpage";
 }
 
 interface TargetPickerProps { channels: Channel[]; channelGroups: ChannelGroup[]; value: TargetSelection; onChange: (next: TargetSelection) => void; idPrefix: string }
 
 export function TargetPicker({ channels, channelGroups, value, onChange, idPrefix }: TargetPickerProps) {
-  const modes: { id: TargetMode; label: string }[] = [{ id: "CHANNEL", label: "Một Fanpage" }, { id: "MULTI", label: "Nhiều Fanpage" }, { id: "GROUP", label: `Nhóm (${channelGroups.length})` }];
+  const modes: { id: TargetMode; label: string }[] = [{ id: "MULTI", label: "Fanpage" }, { id: "GROUP", label: `Nhóm (${channelGroups.length})` }];
   const group = channelGroups.find(g => g.id === value.groupId);
   const toggleChannel = (id: string) => {
     const ids = value.channelIds.includes(id) ? value.channelIds.filter(x => x !== id) : [...value.channelIds, id];
@@ -69,8 +59,6 @@ export function TargetPicker({ channels, channelGroups, value, onChange, idPrefi
     <div className="composer-row-head"><span className="composer-label" id={`${idPrefix}-target-label`}>Đăng lên</span>
       <div className="chip-row" role="group" aria-labelledby={`${idPrefix}-target-label`}>{modes.map(mode => <button key={mode.id} type="button" className="chip" aria-pressed={value.mode === mode.id} onClick={() => onChange({ ...value, mode: mode.id })}>{mode.label}</button>)}</div>
     </div>
-    {value.mode === "CHANNEL" && (channels.length === 0 ? <p className="dispatch-note warning">Chưa có Fanpage nào được kết nối. Thêm Fanpage trong tab Fanpage trước.</p> :
-      <label className="dispatch-field"><span className="sr-only">Fanpage</span><select id={`${idPrefix}-channel`} value={value.channelId} onChange={e => onChange({ ...value, channelId: e.target.value })}>{channels.map(c => <option key={c.id} value={c.id}>{c.name} · {c.token_status === "ACTIVE" ? "sẵn sàng" : c.token_status}</option>)}</select></label>)}
     {value.mode === "MULTI" && (channels.length === 0 ? <p className="dispatch-note warning">Chưa có Fanpage nào được kết nối.</p> :
       <div className="check-list" role="group" aria-label="Chọn nhiều Fanpage">
         {channels.map(c => <label key={c.id} className="check-item"><input type="checkbox" checked={value.channelIds.includes(c.id)} onChange={() => toggleChannel(c.id)} /><span>{c.name}</span><small>{c.token_status === "ACTIVE" ? "sẵn sàng" : c.token_status}</small></label>)}

@@ -8,7 +8,7 @@ import { useOrg } from "@/context/OrgContext";
 import { Modal } from "./Modal";
 import { useDialog } from "@/context/DialogContext";
 
-export type NavigationTab = "studio" | "bulk" | "library" | "approvals" | "pages" | "team" | "history";
+export type NavigationTab = "studio" | "library" | "approvals" | "pages" | "team" | "history";
 interface SidebarProps {
   health: SystemHealth | null;
   pendingApprovalsCount?: number;
@@ -40,8 +40,8 @@ export function Sidebar({ health, pendingApprovalsCount = 0, loading, autoRefres
     { id: "history", name: "Lịch đăng", icon: CalendarDays }, { id: "library", name: "Kho nội dung", icon: FileText },
     { id: "approvals", name: "Phê duyệt", icon: CheckCircle2 }, { id: "pages", name: "Fanpage", icon: Flag }, { id: "team", name: "Đội nhóm", icon: Users },
   ];
-  const composing = activeTab === "studio" || activeTab === "bulk";
-  const createButton = <button className="dispatch-button primary dispatch-create" aria-current={composing ? "page" : undefined} onClick={() => go(activeTab === "bulk" ? "bulk" : "studio")}><Plus size={16} aria-hidden="true" />Tạo bài</button>;
+  const composing = activeTab === "studio";
+  const createButton = <button className="dispatch-button primary dispatch-create" aria-current={composing ? "page" : undefined} onClick={() => go("studio")}><Plus size={16} aria-hidden="true" />Tạo bài</button>;
   const roleLabel: Record<string, string> = { OWNER: "Chủ sở hữu", ADMIN: "Quản trị viên", MEMBER: "Thành viên" };
   return <>
     <div className="dispatch-topbar">
