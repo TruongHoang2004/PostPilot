@@ -625,7 +625,9 @@ export const api = {
             const errData = JSON.parse(xhr.responseText);
             reject(new Error(errData.error || `Upload thất bại (HTTP ${xhr.status})`));
           } catch {
-            reject(new Error(`Upload thất bại (HTTP ${xhr.status}): ${xhr.responseText}`));
+            const gateway = [502, 503, 504].includes(xhr.status);
+            const text = /<\s*(html|!doctype)/i.test(xhr.responseText) ? "" : xhr.responseText.trim().slice(0, 200);
+            reject(new Error(gateway ? `Máy chủ tạm thời không phản hồi (HTTP ${xhr.status}). Vui lòng thử lại sau ít phút.` : `Upload thất bại (HTTP ${xhr.status})${text ? `: ${text}` : ""}`));
           }
         }
       };

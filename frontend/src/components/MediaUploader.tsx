@@ -26,6 +26,7 @@ export function MediaUploader({ mediaType, onMediaTypeChange, urls, onUrlsChange
   const [progress, setProgress] = useState("");
   const [dragOver, setDragOver] = useState(false);
   const [urlText, setUrlText] = useState("");
+  const [active, setActive] = useState(0);
   // Uploads resolve asynchronously; read the latest list instead of the closure captured at drop time.
   const latestUrls = useRef(urls);
   useEffect(() => { latestUrls.current = urls; }, [urls]);
@@ -54,8 +55,11 @@ export function MediaUploader({ mediaType, onMediaTypeChange, urls, onUrlsChange
     onUrlsChange(mediaType === "LINK" ? [parts[0]] : [...urls, ...parts]);
     setUrlText("");
   };
-  const removeUrl = (index: number) => onUrlsChange(urls.filter((_, i) => i !== index));
+  const removeUrl = (index: number) => { onUrlsChange(urls.filter((_, i) => i !== index)); setActive(0); };
+  const isVideoUrl = (url: string) => ["VIDEO", "REEL"].includes(mediaType) || /\.(mp4|mov|webm|m4v)(\?|$)/i.test(url);
   const isLink = mediaType === "LINK";
+  const hasFiles = !isLink && urls.length > 0;
+  const current = urls[Math.min(active, urls.length - 1)];
   const needsMedia = ["IMAGE", "ALBUM", "VIDEO", "REEL"].includes(mediaType);
 
   return <div className={`media-uploader${compact ? " compact" : ""}`}>
@@ -63,27 +67,28 @@ export function MediaUploader({ mediaType, onMediaTypeChange, urls, onUrlsChange
       <div className="chip-row" role="group" aria-labelledby={`${idPrefix}-format-label`}>{mediaTypeOptions.map(opt => { const Icon = opt.icon; return <button key={opt.type} type="button" className="chip" aria-pressed={mediaType === opt.type} onClick={() => onMediaTypeChange(opt.type)}><Icon size={14} aria-hidden="true" />{opt.label}</button>; })}</div>
     </div>
     {mediaType !== "NONE" && <>
-      {!isLink && <div className={`dropzone${dragOver ? " active" : ""}${uploading ? " busy" : ""}`} role="button" tabIndex={0} aria-label="Tải ảnh hoặc video lên" aria-disabled={uploading} aria-busy={uploading}
+      {hasFiles && <figure className={`media-stage${mediaType === "REEL" ? " portrait" : ""}`}>
+        {isVideoUrl(current) ? <video key={current} src={current} controls preload="metadata" playsInline /> : <img key={current} src={current} alt="Tệp đính kèm" onError={e => { e.currentTarget.classList.add("broken"); }} />}
+        <button type="button" className="media-remove" aria-label="Bỏ tệp này" onClick={() => removeUrl(Math.min(active, urls.length - 1))}><X size={16} /></button>
+      </figure>}
+      {!isLink && <div className={`dropzone${hasFiles ? " slim" : ""}${dragOver ? " active" : ""}${uploading ? " busy" : ""}`} role="button" tabIndex={0} aria-label="Tải ảnh hoặc video lên" aria-disabled={uploading} aria-busy={uploading}
         onClick={() => { if (!uploading) fileInput.current?.click(); }} onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (!uploading) fileInput.current?.click(); } }}
         onDragEnter={e => { e.preventDefault(); setDragOver(true); }} onDragOver={e => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)}
         onDrop={e => { e.preventDefault(); setDragOver(false); const file = e.dataTransfer.files?.[0]; if (file) handleFile(file); }}>
         <input ref={fileInput} type="file" className="hidden" accept="video/*,image/*" onChange={e => { const file = e.target.files?.[0]; if (file) handleFile(file); }} />
         <Upload size={18} aria-hidden="true" />
-        <span>{uploading ? progress : compact ? "Kéo thả hoặc nhấn để chọn tệp" : "Kéo thả ảnh/video vào đây hoặc nhấn để chọn tệp"}</span>
-        {!compact && <small>PNG, JPG, WebP, GIF hoặc MP4, MOV, WebM (video tới 500MB)</small>}
+        <span>{uploading ? progress : hasFiles ? "Thay hoặc thêm tệp khác" : compact ? "Kéo thả hoặc nhấn để chọn tệp" : "Kéo thả ảnh/video vào đây hoặc nhấn để chọn tệp"}</span>
+        {!compact && !hasFiles && <small>PNG, JPG, WebP, GIF hoặc MP4, MOV, WebM (video tới 500MB)</small>}
       </div>}
       <div className="url-entry">
         <label className="dispatch-field"><span className="sr-only">{isLink ? "Đường dẫn trang web" : "Đường dẫn ảnh hoặc video"}</span>
           <input id={`${idPrefix}-url`} type="url" inputMode="url" value={urlText} placeholder={isLink ? "https://trang-web.vn/bai-viet" : "https://cdn.example.com/anh.jpg"} onChange={e => setUrlText(e.target.value)} onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); addUrls(); } }} /></label>
         <button type="button" className="dispatch-button" onClick={addUrls} disabled={!urlText.trim()}>{isLink ? "Dùng liên kết" : "Thêm đường dẫn"}</button>
       </div>
-      {urls.length > 0 && <ul className="media-grid" aria-label="Tệp đính kèm">{urls.map((url, i) => {
-        const video = ["VIDEO", "REEL"].includes(mediaType) || /\.(mp4|mov|webm|m4v)(\?|$)/i.test(url);
-        return <li key={`${url}-${i}`} className="media-thumb">
-          {isLink ? <span className="media-link"><LinkIcon size={14} aria-hidden="true" />{url}</span> : video ? <video src={url} preload="metadata" muted /> : <img src={url} alt={`Tệp ${i + 1}`} loading="lazy" onError={e => { e.currentTarget.classList.add("broken"); }} />}
-          <button type="button" className="media-remove" aria-label={`Bỏ tệp ${i + 1}`} onClick={() => removeUrl(i)}><X size={14} /></button>
-        </li>;
-      })}</ul>}
+      {isLink && urls.length > 0 && <p className="media-link-row"><LinkIcon size={14} aria-hidden="true" />{urls[0]}<button type="button" className="media-remove inline" aria-label="Bỏ liên kết" onClick={() => removeUrl(0)}><X size={14} /></button></p>}
+      {hasFiles && urls.length > 1 && <ul className="media-grid" aria-label="Các tệp đính kèm">{urls.map((url, i) => <li key={`${url}-${i}`} className="media-thumb" aria-current={i === Math.min(active, urls.length - 1) ? "true" : undefined}>
+        <button type="button" className="media-thumb-pick" aria-label={`Xem tệp ${i + 1}`} onClick={() => setActive(i)}>{isVideoUrl(url) ? <video src={url} preload="metadata" muted /> : <img src={url} alt="" loading="lazy" />}</button>
+      </li>)}</ul>}
       {needsMedia && urls.length === 0 && !uploading && <p className="dispatch-note warning">Định dạng này cần ít nhất một tệp ảnh/video.</p>}
       {isLink && urls.length === 0 && <p className="dispatch-note warning">Dán đường dẫn trang web cần chia sẻ.</p>}
     </>}

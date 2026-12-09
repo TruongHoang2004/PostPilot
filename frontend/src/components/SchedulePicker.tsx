@@ -51,7 +51,7 @@ export function SchedulePicker({ id, value, onChange, posts, channelIds, prefs, 
       <div className="chip-row" role="group" aria-label="Giờ trống gợi ý">{suggestions.map(d => <button key={d.getTime()} type="button" className="chip accent" aria-pressed={selected?.getTime() === d.getTime()} onClick={() => pick(d)}>{formatDateTimeShort(d)}</button>)}</div></div>}
     {selected && isPast && <p className="dispatch-note warning"><AlertTriangle size={14} aria-hidden="true" />{pastNote || "Thời gian đã qua: bài sẽ được đăng ngay ở lượt quét tiếp theo."}</p>}
     {selected && !isPast && conflict && <p className="dispatch-note warning"><AlertTriangle size={14} aria-hidden="true" />Cách bài “{(conflict.content || "không có văn bản").slice(0, 40)}” dưới {prefs.minGapMinutes} phút trên cùng Fanpage.</p>}
-    {!compact && !selected && allowEmpty && <p className="dispatch-note">{emptyHint || "Chưa hẹn giờ: “Lên lịch” sẽ dùng thời điểm hiện tại, “Đăng ngay” đưa bài vào hàng đợi lập tức."}</p>}
+    {!compact && !selected && allowEmpty && <p className="dispatch-note">{emptyHint || "Chưa hẹn giờ."}</p>}
     {!compact && onPrefsChange && <details className="picker-prefs"><summary>Khung giờ ưa thích ({prefs.timeSlots.join(", ")})</summary>
       <TimeSlotEditor idPrefix={id} prefs={prefs} onChange={onPrefsChange} />
     </details>}

@@ -4,12 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, CalendarDays, ChevronLeft, ChevronRight, FileText, List, Search } from "lucide-react";
 import { Channel, Post } from "@/lib/types";
 import { api } from "@/lib/api";
-import { dateFromKey, formatDayLong, formatTime, groupPostsByDay, localDateKey, MAX_POST_QUERY_LIMIT, mediaLabels, postDate, postStatusLabels, rangeBounds, ScheduleRange, selectSchedulePosts, shiftMonth, STATUS_QUICK_FILTERS, willDeleteAfterPublish } from "@/lib/schedule";
+import { dateFromKey, formatDayLong, formatTime, groupPostsByDay, localDateKey, MAX_POST_QUERY_LIMIT, mediaLabels, postDate, postStatusLabels, rangeBounds, ScheduleRange, selectSchedulePosts, shiftMonth, willDeleteAfterPublish } from "@/lib/schedule";
 import { useOrg } from "@/context/OrgContext";
 import { PostDetailModal } from "./PostDetailModal";
 import { PostStatusBadge } from "./PostStatusBadge";
 import { ScheduleBoard } from "./ScheduleBoard";
 import { LibrarySchedulerDialog } from "./LibrarySchedulerDialog";
+import { Select } from "./Select";
 
 const PAGE = 200;
 interface ScheduleViewProps { channels: Channel[]; refreshToken: number; onRefresh: () => void; onCompose: () => void; onOpenLibrary: () => void }
@@ -104,7 +105,6 @@ export function ScheduleView({ channels, refreshToken, onRefresh, onCompose, onO
   const bounds = rangeBounds(date, range);
   const last = new Date(bounds.end); last.setDate(last.getDate() - 1);
   const title = range === "all" ? "Tất cả bài đã tải" : range === "month" ? dateFromKey(date).toLocaleDateString("vi-VN", { month: "long", year: "numeric" }) : range === "day" ? dateFromKey(date).toLocaleDateString("vi-VN", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : `${bounds.start.toLocaleDateString("vi-VN")} — ${last.toLocaleDateString("vi-VN")}`;
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const showBoard = range !== "all" && view === "grid";
   const refreshAfterSchedule = () => { setScheduleDay(null); onRefresh(); void load("background"); };
 
@@ -112,21 +112,20 @@ export function ScheduleView({ channels, refreshToken, onRefresh, onCompose, onO
     <div className="schedule-toolbar">
       <div className="schedule-range" role="group" aria-label="Phạm vi lịch">{([{ id: "day", label: "Ngày" }, { id: "week", label: "Tuần" }, { id: "month", label: "Tháng" }, { id: "all", label: "Tất cả" }] as const).map(item => <button key={item.id} aria-pressed={range === item.id} onClick={() => setRange(item.id)}>{item.label}</button>)}</div>
       {range !== "all" && <div className="schedule-date-controls"><button className="dispatch-icon-button" onClick={() => moveDate(-1)} aria-label={range === "month" ? "Tháng trước" : range === "week" ? "Tuần trước" : "Ngày trước"}><ChevronLeft size={18} /></button><label className="sr-only" htmlFor="schedule-date">Chọn ngày</label><input id="schedule-date" type="date" value={date} onChange={event => { if (event.target.value) setDate(event.target.value); }} /><button className="dispatch-icon-button" onClick={() => moveDate(1)} aria-label={range === "month" ? "Tháng sau" : range === "week" ? "Tuần sau" : "Ngày sau"}><ChevronRight size={18} /></button><button className="schedule-today" onClick={() => setDate(localDateKey(new Date()))}>Hôm nay</button></div>}
+      <h2 className="schedule-title" aria-live="polite">{title}</h2>
       {range !== "all" && <div className="schedule-range" role="group" aria-label="Kiểu hiển thị"><button aria-pressed={view === "grid"} onClick={() => setView("grid")} aria-label="Lưới lịch"><CalendarDays size={15} /></button><button aria-pressed={view === "list"} onClick={() => setView("list")} aria-label="Danh sách"><List size={15} /></button></div>}
-      <span className="dispatch-muted text-xs schedule-timezone">{timezone}</span>
-      {canCreatePost && <button className="dispatch-button primary" onClick={() => setScheduleDay(localDateKey(new Date()))}><CalendarClock size={16} aria-hidden="true" />Lên lịch bài trong kho</button>}
+      
+      {canCreatePost && <button className="dispatch-button primary schedule-primary" onClick={() => setScheduleDay(localDateKey(new Date()))}><CalendarClock size={16} aria-hidden="true" />Lên lịch bài trong kho</button>}
     </div>
-    <div className="schedule-quick-status" role="group" aria-label="Lọc nhanh theo trạng thái">{STATUS_QUICK_FILTERS.map(item => <button key={item.value || "all"} type="button" className="chip" aria-pressed={status === item.value} onClick={() => setStatus(item.value)}>{item.label}</button>)}</div>
     <div className="schedule-filters">
-      <label className="dispatch-field">Fanpage<select aria-label="Fanpage" value={channel} onChange={event => setChannel(event.target.value)}><option value="">Tất cả Fanpage</option>{channels.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-      <label className="dispatch-field">Trạng thái<select aria-label="Trạng thái" value={status} onChange={event => setStatus(event.target.value)}><option value="">Tất cả trạng thái</option>{Object.entries(postStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-      <label className="dispatch-field schedule-search">Tìm bài viết<div><Search size={16} aria-hidden="true" /><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Nội dung, Fanpage, lô bài hoặc mã bài…" /></div></label>
+      <Select aria-label="Fanpage" value={channel} onChange={setChannel}><option value="">Tất cả Fanpage</option>{channels.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</Select>
+      <Select aria-label="Trạng thái" value={status} onChange={setStatus}><option value="">Tất cả trạng thái</option>{Object.entries(postStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</Select>
+      <div className="schedule-search"><Search size={15} aria-hidden="true" /><input type="search" aria-label="Tìm bài viết" value={query} onChange={event => setQuery(event.target.value)} placeholder="Tìm nội dung, Fanpage, lô bài…" /></div>
     </div>
-    <div className="schedule-results-heading"><h2>{title}</h2><span className="dispatch-muted text-xs" role="status">{loading ? "Đang cập nhật…" : `${filtered.length} bài phù hợp`}</span></div>
     {error && <div className="dispatch-error" role="alert">{error}<button onClick={() => load("user")}>Thử lại</button></div>}
     {loading && posts.length === 0 ? <div className="schedule-empty" role="status">Đang tải lịch đăng…</div>
       : showBoard ? <ScheduleBoard mode={range as "day" | "week" | "month"} dateKey={date} posts={filtered} channels={channels} channelFilter={channel} refreshToken={refreshToken} onOpenPost={setSelectedId} onOpenDay={day => { setDate(day); setRange("day"); }} onChanged={() => { onRefresh(); void load("background"); }} />
-      : groups.length === 0 ? <div className="schedule-empty"><FileText size={27} aria-hidden="true" /><h3>Chưa có bài phù hợp.</h3><p>Thử đổi ngày hoặc bộ lọc, hoặc tạo bài viết mới.</p><button className="dispatch-button" onClick={onCompose}>Tạo bài<ArrowRight size={16} /></button></div>
+      : groups.length === 0 ? <div className="schedule-empty"><FileText size={27} aria-hidden="true" /><h3>Chưa có bài phù hợp.</h3><button className="dispatch-button" onClick={onCompose}>Tạo bài<ArrowRight size={16} /></button></div>
       : groups.map(([key, items]) => <section key={key} className="schedule-day" aria-label={key === "unknown" ? "Chưa có thời gian" : key}>
         <div className="schedule-day-title"><h3>{key === "unknown" ? "Chưa có thời gian" : formatDayLong(dateFromKey(key))}</h3><span>{items.length} bài</span></div>
         <div className="schedule-table-heading" aria-hidden="true"><span>Thời gian</span><span>Nội dung</span><span>Fanpage</span><span>Trạng thái</span><span /></div>
@@ -134,7 +133,7 @@ export function ScheduleView({ channels, refreshToken, onRefresh, onCompose, onO
           const at = postDate(post);
           const preview = ["IMAGE", "ALBUM"].includes(post.media_type) ? post.media_urls?.[0] : undefined;
           return <article className="schedule-post" key={post.id}>
-            <div className="schedule-post-time"><time dateTime={Number.isNaN(at.getTime()) ? undefined : at.toISOString()}>{Number.isNaN(at.getTime()) ? "—" : formatTime(at)}</time><small>{post.status === "PUBLISHED" ? "Đã đăng" : "Giờ dự kiến"}</small></div>
+            <div className="schedule-post-time"><time dateTime={Number.isNaN(at.getTime()) ? undefined : at.toISOString()}>{Number.isNaN(at.getTime()) ? "—" : formatTime(at)}</time></div>
             <div className="schedule-post-content">{preview ? <img src={preview} alt="" loading="lazy" className="schedule-thumbnail" onError={event => { event.currentTarget.style.display = "none"; }} /> : <span className="schedule-thumbnail placeholder"><FileText size={18} aria-hidden="true" /></span>}<div><button className="schedule-post-title" onClick={() => setSelectedId(post.id)}>{post.content || mediaLabels[post.media_type] || "Bài viết không có văn bản"}</button><small>{mediaLabels[post.media_type] || post.media_type}{post.media_urls && post.media_urls.length > 1 ? ` · ${post.media_urls.length} tệp` : ""}{post.batch_name ? ` · Lô: ${post.batch_name}` : ""}{willDeleteAfterPublish(post) ? " · sẽ xoá mềm khỏi kho sau khi đăng" : ""}</small>{post.status === "FAILED" && <p className="schedule-failure">Đăng thất bại. Mở chi tiết để xem nguyên nhân.</p>}</div></div>
             <span className="schedule-channel">{post.channel_name || channels.find(item => item.id === post.channel_id)?.name || "Fanpage"}</span>
             <div className="schedule-post-status"><PostStatusBadge status={post.status} /></div>
@@ -143,7 +142,7 @@ export function ScheduleView({ channels, refreshToken, onRefresh, onCompose, onO
         })}
       </section>)}
     {range === "all" && hasMore && <div className="schedule-more"><button className="dispatch-button" onClick={() => load("append")} disabled={loading || appending} aria-busy={appending}>{appending ? "Đang tải…" : "Tải thêm bài cũ hơn"}</button></div>}
-    <p className="schedule-result-note">{range === "all" ? `Đã tải ${posts.length} bài, mới nhất trước.${posts.length > MAX_POST_QUERY_LIMIT ? ` Tự cập nhật chỉ làm mới ${MAX_POST_QUERY_LIMIT} bài mới nhất.` : ""}` : `Hiển thị các bài có lịch trong khoảng đã chọn, theo múi giờ trình duyệt.${truncated ? ` Khoảng này có hơn ${MAX_POST_QUERY_LIMIT} bài; thu hẹp phạm vi hoặc lọc theo Fanpage để xem đủ.` : ""}`}</p>
+    <p className="schedule-result-note">{truncated ? `Có hơn ${MAX_POST_QUERY_LIMIT} bài trong khoảng này; hãy thu hẹp phạm vi hoặc lọc theo Fanpage.` : ""}</p>
     {scheduleDay && <LibrarySchedulerDialog key={scheduleDay} dateKey={scheduleDay} channels={channels} posts={posts} onClose={() => setScheduleDay(null)} onDone={refreshAfterSchedule} onOpenLibrary={() => { setScheduleDay(null); onOpenLibrary(); }} />}
     {selectedId && <div className="dispatch-legacy"><PostDetailModal key={selectedId} postId={selectedId} posts={posts} onClose={() => setSelectedId(null)} onRefresh={() => { onRefresh(); void load("background"); }} /></div>}
   </section>;

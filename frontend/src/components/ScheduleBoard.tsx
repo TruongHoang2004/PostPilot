@@ -202,16 +202,9 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   const hours = boardHours(columns.flatMap(day => byDay.get(day) || []), prefs.timeSlots);
 
   return <div className="board">
-    {canCreatePost && <aside className="board-tray" aria-label="Bản nháp" onDragOver={allow} onDrop={drop(unschedule)}>
-      <h3>Bản nháp · {drafts.length}{moreDrafts ? "+" : ""}</h3>
-      <p className="dispatch-note">Kéo vào lịch để lên lịch. Kéo từ lịch về đây để gỡ lịch.</p>
-      {draftError && <p role="alert" className="dispatch-note warning">{draftError}</p>}
-      <div className="board-tray-list">{drafts.map(d => card({ kind: "draft", id: d.id }, draftContent(d), mediaLabels[d.media_type] || d.media_type, "neutral", true, "tall"))}</div>
-      {clipboard && <button type="button" className="board-place" disabled={busy} onClick={pasteDraft}>Dán thành bản nháp mới</button>}
-    </aside>}
     <div className="board-main">
-      <div className="board-toolbar" role="status">
-        <span>{selected ? "Đã chọn một bài. Bấm vào một ô để chuyển đến đó." : clipboard ? `Đang sao chép “${label(clipboard).slice(0, 40)}”.` : canCreatePost ? "Kéo để di chuyển. Bấm để chọn, bấm đúp để xem chi tiết. Ctrl/⌘ C, V để sao chép, dán." : "Bấm vào một bài để xem chi tiết."}</span>
+      {(selected || clipboard) && <div className="board-toolbar" role="status">
+        <span>{selected ? "Đã chọn một bài. Bấm vào một ô để chuyển đến đó." : clipboard ? `Đang sao chép “${label(clipboard).slice(0, 40)}”.` : ""}</span>
         {selected && <div className="board-actions">
           {selectedPost && <button type="button" className="dispatch-button" onClick={() => onOpenPost(selectedPost.id)}><ExternalLink size={14} aria-hidden="true" />Chi tiết</button>}
           <button type="button" className="dispatch-button" onClick={() => copy(selected)}><Copy size={14} aria-hidden="true" />Sao chép</button>
@@ -219,7 +212,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
           <button type="button" className="dispatch-button" onClick={() => void remove(selected)}><Trash2 size={14} aria-hidden="true" />Xoá</button>
         </div>}
         {clipboard && !selected && <button type="button" className="dispatch-button" onClick={() => setClipboard(null)}>Bỏ sao chép</button>}
-      </div>
+      </div>}
 
       {mode === "month" ? <div className="board-scroll"><div className="board-month">
         {[1, 2, 3, 4, 5, 6, 0].map(i => <span key={i} className="board-head">{weekdayShort[i]}</span>)}
@@ -244,6 +237,13 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
         ])}
       </div></div>}
     </div>
+
+    {canCreatePost && <aside className="board-tray" aria-label="Bản nháp" onDragOver={allow} onDrop={drop(unschedule)}>
+      <h3>Bản nháp · {drafts.length}{moreDrafts ? "+" : ""}</h3>
+      {draftError && <p role="alert" className="dispatch-note warning">{draftError}</p>}
+      <div className="board-tray-list">{drafts.map(d => card({ kind: "draft", id: d.id }, draftContent(d), mediaLabels[d.media_type] || d.media_type, "neutral", true, "tall"))}</div>
+      {clipboard && <button type="button" className="board-place" disabled={busy} onClick={pasteDraft}>Dán thành bản nháp mới</button>}
+    </aside>}
 
     {hover && mode !== "day" && <div className="board-preview" aria-hidden="true">
       <Thumbnail item={hover.item} />
