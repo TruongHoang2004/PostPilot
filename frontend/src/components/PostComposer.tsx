@@ -124,7 +124,7 @@ export function PostComposer({ channels, posts, onSuccess, libraryDraft, onLibra
       {!libraryDraft && <aside className="dispatch-panel composer-form composer-config" aria-labelledby="compose-route-heading">
         <div className="dispatch-section-heading"><h2 id="compose-route-heading">Cấu hình đăng bài</h2></div>
         <TargetPicker channels={channels} channelGroups={channelGroups} value={target} onChange={setTarget} idPrefix="compose" />
-        {libraryOnly ? <p className="dispatch-note"><BookmarkPlus size={14} aria-hidden="true" />Chưa chọn Fanpage: bấm Lưu để lưu bài vào Kho nội dung. Chọn Fanpage để đăng hoặc lên lịch.</p> : <>
+        {libraryOnly ? <p className="dispatch-note"><BookmarkPlus size={14} aria-hidden="true" />Chưa chọn Fanpage: bài sẽ được lưu vào Kho nội dung.</p> : <>
           <div aria-label="Thời gian">
             <SchedulePicker compact label="Giờ đăng (tuỳ chọn)" id="compose-schedule" value={scheduledAt} onChange={setScheduledAt} posts={posts} channelIds={channelIds} prefs={prefs} />
           </div>

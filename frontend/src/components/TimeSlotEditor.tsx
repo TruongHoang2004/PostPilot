@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Plus, X } from "lucide-react";
 import { GAP_OPTIONS, MAX_TIME_SLOTS, TIME_SLOT_PATTERN } from "@/lib/schedule";
 import { SchedulePrefs } from "@/lib/preferences";
+import { Select } from "./Select";
 
 interface TimeSlotEditorProps { prefs: SchedulePrefs; onChange: (prefs: SchedulePrefs) => void; idPrefix: string; showGap?: boolean }
 
@@ -28,10 +29,10 @@ export function TimeSlotEditor({ prefs, onChange, idPrefix, showGap = true }: Ti
 export function GapSelect({ prefs, onChange, label, className = "dispatch-field" }: { prefs: SchedulePrefs; onChange: (prefs: SchedulePrefs) => void; label: string; className?: string }) {
   const options = GAP_OPTIONS.includes(prefs.minGapMinutes) ? GAP_OPTIONS : [...GAP_OPTIONS, prefs.minGapMinutes].sort((a, b) => a - b);
   const text = (m: number) => m < 60 ? `${m} phút` : m % 60 === 0 ? `${m / 60} giờ` : `${Math.floor(m / 60)} giờ ${m % 60} phút`;
-  return <label className={className}>{label}<select value={prefs.minGapMinutes} onChange={e => onChange({ ...prefs, minGapMinutes: Number(e.target.value) })}>{options.map(m => <option key={m} value={m}>{text(m)}</option>)}</select></label>;
+  return <label className={className}>{label}<Select value={prefs.minGapMinutes} onChange={v => onChange({ ...prefs, minGapMinutes: Number(v) })}>{options.map(m => <option key={m} value={m}>{text(m)}</option>)}</Select></label>;
 }
 
 /** Retry budget selector shared by the composers. */
 export function RetrySelect({ value, onChange }: { value: number; onChange: (value: number) => void }) {
-  return <label className="dispatch-field composer-retries">Thử lại khi lỗi<select value={value} onChange={e => onChange(Number(e.target.value))}><option value={1}>1 lần</option><option value={3}>3 lần (khuyên dùng)</option><option value={5}>5 lần</option></select></label>;
+  return <label className="dispatch-field composer-retries">Thử lại khi lỗi<Select value={value} onChange={v => onChange(Number(v))}><option value={1}>1 lần</option><option value={3}>3 lần (khuyên dùng)</option><option value={5}>5 lần</option></Select></label>;
 }

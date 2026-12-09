@@ -6,6 +6,7 @@ import { MediaType } from "@/lib/types";
 import { api } from "@/lib/api";
 import { useDialog } from "@/context/DialogContext";
 import { MediaUploader } from "./MediaUploader";
+import { Select } from "./Select";
 
 const toneOptions = [
   { label: "Chuyên nghiệp", value: "chuyên nghiệp, lôi cuốn, tạo tương tác cao" },
@@ -42,15 +43,15 @@ export function PostContentFields({ idPrefix, content, onContentChange, mediaTyp
   };
 
   return <>
+    <MediaUploader idPrefix={idPrefix} mediaType={mediaType} onMediaTypeChange={onMediaTypeChange} urls={urls} onUrlsChange={onUrlsChange} onUploadingChange={onUploadingChange} />
     <section className="composer-section" aria-label="Soạn nội dung">
       <div className="composer-row-head"><label className="composer-label" htmlFor={`${idPrefix}-content`}>Nội dung</label><span className="dispatch-muted text-xs">{content.length} ký tự</span></div>
       <textarea id={`${idPrefix}-content`} rows={rows} value={content} onChange={e => onContentChange(e.target.value)} placeholder="Viết nội dung, thêm link, lời kêu gọi hành động và hashtag…" />
       <div className="ai-row">
         <input type="text" aria-label="Chủ đề để AI gợi ý" placeholder="Chủ đề để AI viết nháp, ví dụ: ra mắt bộ sưu tập thu đông" value={aiTopic} onChange={e => setAiTopic(e.target.value)} onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); handleGenerateAI(); } }} />
-        <select aria-label="Giọng văn" value={aiTone} onChange={e => setAiTone(e.target.value)}>{toneOptions.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}</select>
+        <Select aria-label="Giọng văn" value={aiTone} onChange={setAiTone}>{toneOptions.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}</Select>
         <button type="button" className="dispatch-button" onClick={handleGenerateAI} disabled={generating}><Sparkles size={15} className={generating ? "animate-spin" : ""} />{generating ? "Đang viết…" : "AI viết nháp"}</button>
       </div>
     </section>
-    <MediaUploader idPrefix={idPrefix} mediaType={mediaType} onMediaTypeChange={onMediaTypeChange} urls={urls} onUrlsChange={onUrlsChange} onUploadingChange={onUploadingChange} />
   </>;
 }

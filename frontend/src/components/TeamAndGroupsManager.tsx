@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
+import { Select } from "./Select";
 import {
   Channel,
   ChannelGroup,
@@ -8,7 +9,6 @@ import {
   GroupRole,
   OrganizationMember,
   OrgRole,
-  AuditLog,
 } from "@/lib/types";
 import { api } from "@/lib/api";
 import { useOrg } from "@/context/OrgContext";
@@ -27,7 +27,6 @@ import {
   FolderTree,
   Sliders,
   X,
-  History,
   Check,
 } from "lucide-react";
 
@@ -55,9 +54,6 @@ export function TeamAndGroupsManager() {
   const [channels, setChannels] = useState<Channel[]>([]);
   const [loadingChannels, setLoadingChannels] = useState<boolean>(true);
 
-  // Audit Logs state
-  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
-  const [loadingLogs, setLoadingLogs] = useState<boolean>(false);
 
   // Create Group Modal
   const [showCreateGroupModal, setShowCreateGroupModal] = useState<boolean>(false);
@@ -105,24 +101,11 @@ export function TeamAndGroupsManager() {
     }
   }, []);
 
-  // 3. Fetch Audit Logs
-  const fetchAuditLogs = useCallback(async () => {
-    setLoadingLogs(true);
-    try {
-      const logs = await api.getAuditLogs(15);
-      setAuditLogs(logs);
-    } catch (err) {
-      console.warn("Lỗi tải audit logs:", err);
-    } finally {
-      setLoadingLogs(false);
-    }
-  }, []);
 
   useEffect(() => {
     fetchMembers();
     fetchChannels();
-    fetchAuditLogs();
-  }, [fetchMembers, fetchChannels, fetchAuditLogs]);
+  }, [fetchMembers, fetchChannels]);
 
   // Handle Add Member
   const handleAddMember = async (e: React.FormEvent) => {
@@ -145,7 +128,6 @@ export function TeamAndGroupsManager() {
       }
       setNewMemberEmail("");
       fetchMembers();
-      fetchAuditLogs();
     } catch (err: any) {
       toast(err.message || "Lỗi khi thêm thành viên", "danger");
     } finally {
@@ -168,7 +150,6 @@ export function TeamAndGroupsManager() {
       await api.removeOrgMember(currentOrg.id, memberId);
       toast("Đã xóa thành viên khỏi tổ chức", "success");
       fetchMembers();
-      fetchAuditLogs();
     } catch (err: any) {
       toast(err.message || "Lỗi khi xóa thành viên", "danger");
     }
@@ -196,7 +177,6 @@ export function TeamAndGroupsManager() {
       setNewGroupDesc("");
       setNewGroupRequireApproval(false);
       refreshGroups();
-      fetchAuditLogs();
     } catch (err: any) {
       toast(err.message || "Lỗi khi tạo cụm kênh", "danger");
     } finally {
@@ -218,7 +198,6 @@ export function TeamAndGroupsManager() {
       await api.deleteChannelGroup(groupId);
       toast("Đã xóa cụm kênh", "success");
       refreshGroups();
-      fetchAuditLogs();
     } catch (err: any) {
       toast(err.message || "Lỗi xóa cụm kênh", "danger");
     }
@@ -248,7 +227,6 @@ export function TeamAndGroupsManager() {
       await api.setChannelGroupChannels(configGroup.id, selectedGroupChannelIds);
       toast("✅ Đã cập nhật danh sách kênh trong cụm!", "success");
       refreshGroups();
-      fetchAuditLogs();
     } catch (err: any) {
       toast(err.message || "Lỗi cập nhật kênh trong cụm", "danger");
     } finally {
@@ -278,7 +256,6 @@ export function TeamAndGroupsManager() {
       const perms = await api.getChannelGroupPermissions(configGroup.id);
       setGroupPermissions(perms);
       setAssignUserId("");
-      fetchAuditLogs();
     } catch (err: any) {
       toast(err.message || "Lỗi gán quyền cụm kênh", "danger");
     } finally {
@@ -293,7 +270,6 @@ export function TeamAndGroupsManager() {
       await api.deleteChannelGroupPermission(configGroup.id, memberId);
       toast("Đã thu hồi quyền cụm kênh", "success");
       setGroupPermissions((prev) => prev.filter((p) => p.user_id !== memberId && p.id !== memberId));
-      fetchAuditLogs();
     } catch (err: any) {
       toast(err.message || "Lỗi thu hồi quyền", "danger");
     }
@@ -345,7 +321,7 @@ export function TeamAndGroupsManager() {
                 <span>Quản Lý Đội Ngũ & Cụm Kênh (Team & Channel Groups)</span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Không gian làm việc: <span className="font-semibold text-slate-700 dark:text-slate-300">{currentOrg?.name}</span> ({currentOrg?.slug})
+                Workspace: <span className="font-semibold text-slate-700 dark:text-slate-300">{currentOrg?.name}</span> ({currentOrg?.slug})
               </p>
             </div>
           </div>
@@ -484,52 +460,6 @@ export function TeamAndGroupsManager() {
                     ))}
                   </tbody>
                 </table>
-              </div>
-            )}
-          </div>
-
-          {/* Audit Logs Section */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/60 backdrop-blur-sm p-5 sm:p-6 shadow-sm dark:shadow-xl space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <History className="h-4 w-4 text-slate-500" />
-                <span>Nhật Ký Hoạt Động & Bảo Mật (Audit Logs)</span>
-              </h3>
-              <button
-                type="button"
-                onClick={fetchAuditLogs}
-                disabled={loadingLogs}
-                className="text-xs text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
-              >
-                <RefreshCw className={`h-3 w-3 ${loadingLogs ? "animate-spin" : ""}`} />
-                Làm mới nhật ký
-              </button>
-            </div>
-
-            {loadingLogs ? (
-              <p className="text-xs text-slate-500 py-4 text-center">Đang tải nhật ký...</p>
-            ) : auditLogs.length === 0 ? (
-              <p className="text-xs text-slate-500 py-4 text-center">Chưa có bản ghi hoạt động nào.</p>
-            ) : (
-              <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                {auditLogs.map((log) => (
-                  <div
-                    key={log.id}
-                    className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 text-xs"
-                  >
-                    <div className="flex items-center gap-2 truncate">
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-900 font-mono">
-                        {log.action}
-                      </span>
-                      <span className="text-slate-700 dark:text-slate-300 truncate">
-                        {log.entity_type} {log.entity_id ? `(#${log.entity_id.slice(0, 8)})` : ""}
-                      </span>
-                    </div>
-                    <span className="text-[10px] text-slate-500 shrink-0">
-                      {log.created_at ? new Date(log.created_at).toLocaleString("vi-VN") : ""}
-                    </span>
-                  </div>
-                ))}
               </div>
             )}
           </div>
@@ -708,15 +638,14 @@ export function TeamAndGroupsManager() {
                   <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Vai trò trong Tổ chức (Org Role)
                   </label>
-                  <select
+                  <Select
                     value={newMemberRole}
-                    onChange={(e) => setNewMemberRole(e.target.value as OrgRole)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500"
+                    onChange={(v) => setNewMemberRole(v as OrgRole)}
                   >
                     <option value="MEMBER">MEMBER (Thành viên - Quyền hạn theo Cụm kênh)</option>
                     <option value="ADMIN">ADMIN (Quản trị viên - Toàn quyền nhóm và duyệt)</option>
                     <option value="OWNER">OWNER (Đồng sở hữu tổ chức)</option>
-                  </select>
+                  </Select>
                 </div>
 
                 <div className="flex items-center justify-end gap-2 pt-2">
@@ -888,10 +817,10 @@ export function TeamAndGroupsManager() {
 
               {canManageOrg && (
                 <div className="flex flex-col sm:flex-row gap-2 items-center bg-slate-50 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-                  <select
+                  <Select
                     value={assignUserId}
-                    onChange={(e) => setAssignUserId(e.target.value)}
-                    className="flex-1 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200"
+                    onChange={setAssignUserId}
+                    className="flex-1"
                   >
                     <option value="">-- Chọn thành viên để gán quyền --</option>
                     {members.map((m) => (
@@ -899,18 +828,17 @@ export function TeamAndGroupsManager() {
                         {m.user_full_name || m.user_email} ({m.org_role})
                       </option>
                     ))}
-                  </select>
+                  </Select>
 
-                  <select
+                  <Select
                     value={assignGroupRole}
-                    onChange={(e) => setAssignGroupRole(e.target.value as GroupRole)}
-                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200"
+                    onChange={(v) => setAssignGroupRole(v as GroupRole)}
                   >
                     <option value="MANAGER">MANAGER (Toàn quyền quản lý kênh & duyệt)</option>
                     <option value="APPROVER">APPROVER (Có quyền Phê duyệt bài đăng)</option>
                     <option value="EDITOR">EDITOR (Soạn thảo, gửi chờ duyệt nếu bật)</option>
                     <option value="VIEWER">VIEWER (Chỉ xem thống kê, không được tạo bài)</option>
-                  </select>
+                  </Select>
 
                   <button
                     type="button"

@@ -2,6 +2,7 @@
 
 import { Channel, ChannelGroup } from "@/lib/types";
 import { Layers, Users } from "lucide-react";
+import { Select } from "./Select";
 
 export type TargetMode = "MULTI" | "GROUP";
 export interface TargetSelection { mode: TargetMode; channelIds: string[]; groupId: string }
@@ -65,7 +66,7 @@ export function TargetPicker({ channels, channelGroups, value, onChange, idPrefi
         <div className="check-actions"><button type="button" onClick={() => onChange({ ...value, channelIds: channels.map(c => c.id) })}>Chọn tất cả</button><button type="button" onClick={() => onChange({ ...value, channelIds: [] })}>Bỏ chọn</button></div>
       </div>)}
     {value.mode === "GROUP" && (channelGroups.length === 0 ? <p className="dispatch-note warning">Chưa có nhóm Fanpage. Tạo nhóm trong tab Đội nhóm.</p> : <>
-      <label className="dispatch-field"><span className="sr-only">Nhóm Fanpage</span><select id={`${idPrefix}-group`} value={value.groupId} onChange={e => onChange({ ...value, groupId: e.target.value })}>{channelGroups.map(g => <option key={g.id} value={g.id}>{g.name} ({g.channel_count ?? g.channels?.length ?? 0} Fanpage){g.require_approval ? " · cần duyệt" : ""}</option>)}</select></label>
+      <label className="dispatch-field"><span className="sr-only">Nhóm Fanpage</span><Select id={`${idPrefix}-group`} value={value.groupId} onChange={groupId => onChange({ ...value, groupId })}>{channelGroups.map(g => <option key={g.id} value={g.id}>{g.name} ({g.channel_count ?? g.channels?.length ?? 0} Fanpage){g.require_approval ? " · cần duyệt" : ""}</option>)}</Select></label>
       {group && <p className="dispatch-note"><Users size={14} aria-hidden="true" />Đăng cùng lúc lên {group.channel_count ?? group.channels?.length ?? 0} Fanpage. {group.require_approval ? "Nhóm này yêu cầu phê duyệt trước khi đăng." : "Nhóm này cho phép đăng trực tiếp."}</p>}
     </>)}
     {value.mode === "MULTI" && value.channelIds.length > 1 && <p className="dispatch-note"><Layers size={14} aria-hidden="true" />Mỗi bài sẽ được tạo riêng cho {value.channelIds.length} Fanpage.</p>}
