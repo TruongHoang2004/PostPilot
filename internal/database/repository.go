@@ -38,6 +38,11 @@ type Store interface {
 	// Channel Management
 	UpsertChannel(ctx context.Context, channel *domain.Channel) (*domain.Channel, error)
 	ListChannels(ctx context.Context) ([]domain.Channel, error)
+	// FindChannelOrganization returns the workspace a Page is connected to ("" when it is free); it spans all workspaces.
+	FindChannelOrganization(ctx context.Context, platform domain.PlatformType, externalID string) (string, error)
+	// UpsertConnection records the platform account a workspace connected Pages with; ListConnections adds per-account Page health.
+	UpsertConnection(ctx context.Context, c *domain.ChannelConnection) (*domain.ChannelConnection, error)
+	ListConnections(ctx context.Context) ([]domain.ChannelConnection, error)
 	GetChannelByID(ctx context.Context, id string) (*domain.Channel, error)
 	DeleteChannel(ctx context.Context, id string) error
 	UpdateChannelTokenStatus(ctx context.Context, id string, status string, checkedAt time.Time) error
@@ -133,14 +138,16 @@ func (s *PostgresStore) UpsertChannel(ctx context.Context, c *domain.Channel) (*
 
 	query := `
 	INSERT INTO channels (
-		organization_id, platform, external_id, name, category, encrypted_access_token, token_status, is_active, updated_at
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+		organization_id, platform, external_id, name, category, encrypted_access_token, token_status, is_active,
+		connection_id, updated_at
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
 	ON CONFLICT (organization_id, platform, external_id) DO UPDATE SET
 		name = EXCLUDED.name,
 		category = EXCLUDED.category,
 		encrypted_access_token = EXCLUDED.encrypted_access_token,
 		token_status = EXCLUDED.token_status,
 		is_active = EXCLUDED.is_active,
+		connection_id = COALESCE(EXCLUDED.connection_id, channels.connection_id),
 		updated_at = NOW()
 	RETURNING id, organization_id::text, created_at::text, updated_at::text;`
 
@@ -148,6 +155,7 @@ func (s *PostgresStore) UpsertChannel(ctx context.Context, c *domain.Channel) (*
 	err := s.db.QueryRowContext(
 		ctx, query,
 		c.OrganizationID, string(c.Platform), c.ExternalID, c.Name, c.Category, c.EncryptedAccessToken, c.TokenStatus, c.IsActive,
+		nullableUUID(c.ConnectionID),
 	).Scan(&c.ID, &orgIDStr, &createdAtStr, &updatedAtStr)
 	if err != nil {
 		return nil, err
@@ -158,6 +166,93 @@ func (s *PostgresStore) UpsertChannel(ctx context.Context, c *domain.Channel) (*
 	return c, nil
 }
 
+// nullableUUID maps "" to NULL so an unset connection never overwrites an existing one.
+func nullableUUID(id string) any {
+	if id == "" {
+		return nil
+	}
+	return id
+}
+
+func (s *PostgresStore) UpsertConnection(ctx context.Context, c *domain.ChannelConnection) (*domain.ChannelConnection, error) {
+	if err := requireOrganization(ctx); err != nil {
+		return nil, err
+	}
+	orgID := TenantFromContext(ctx).OrganizationID
+	if c.OrganizationID != "" && c.OrganizationID != orgID {
+		return nil, errors.New("organization mismatch")
+	}
+	c.OrganizationID = orgID
+	c.Platform = domain.NormalizePlatform(c.Platform)
+	var createdStr, updatedStr string
+	err := s.db.QueryRowContext(ctx, `
+	INSERT INTO channel_connections (organization_id, platform, account_id, account_name, connected_by_user_id, updated_at)
+	VALUES ($1, $2, $3, $4, $5, NOW())
+	ON CONFLICT (organization_id, platform, account_id) DO UPDATE SET
+		account_name = EXCLUDED.account_name,
+		connected_by_user_id = EXCLUDED.connected_by_user_id,
+		updated_at = NOW()
+	RETURNING id, created_at::text, updated_at::text`,
+		orgID, string(c.Platform), c.AccountID, c.AccountName, c.ConnectedByUserID).Scan(&c.ID, &createdStr, &updatedStr)
+	if err != nil {
+		return nil, err
+	}
+	c.CreatedAt, c.UpdatedAt = parsePGTime(createdStr), parsePGTime(updatedStr)
+	return c, nil
+}
+
+func (s *PostgresStore) ListConnections(ctx context.Context) ([]domain.ChannelConnection, error) {
+	if err := requireOrganization(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+	SELECT cc.id, cc.organization_id::text, cc.platform, cc.account_id, cc.account_name, cc.connected_by_user_id,
+	       COALESCE(u.full_name, ''), cc.created_at::text, cc.updated_at::text,
+	       COUNT(c.id)::text,
+	       COUNT(c.id) FILTER (WHERE c.token_status = 'ACTIVE' AND c.is_active)::text,
+	       COUNT(c.id) FILTER (WHERE c.token_status = 'EXPIRED')::text,
+	       COALESCE(array_to_string(array_agg(c.name ORDER BY c.name) FILTER (WHERE c.id IS NOT NULL), E'\n'), '')
+	FROM channel_connections cc
+	LEFT JOIN channels c ON c.connection_id = cc.id
+	LEFT JOIN users u ON u.id::text = cc.connected_by_user_id
+	WHERE cc.organization_id = $1
+	GROUP BY cc.id, u.full_name
+	ORDER BY cc.created_at DESC`, TenantFromContext(ctx).OrganizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.ChannelConnection
+	for rows.Next() {
+		var c domain.ChannelConnection
+		var platform, created, updated, total, active, expired, names string
+		if err := rows.Scan(&c.ID, &c.OrganizationID, &platform, &c.AccountID, &c.AccountName, &c.ConnectedByUserID, &c.ConnectedByName, &created, &updated, &total, &active, &expired, &names); err != nil {
+			return nil, err
+		}
+		c.Platform = domain.NormalizePlatform(domain.PlatformType(platform))
+		c.CreatedAt, c.UpdatedAt = parsePGTime(created), parsePGTime(updated)
+		c.PageCount, _ = strconv.Atoi(total)
+		c.ActivePageCount, _ = strconv.Atoi(active)
+		c.ExpiredPageCount, _ = strconv.Atoi(expired)
+		c.PageNames = []string{}
+		if names != "" {
+			c.PageNames = strings.Split(names, "\n")
+		}
+		c.Status = domain.ConnectionStatus(c.PageCount, c.ExpiredPageCount)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) FindChannelOrganization(ctx context.Context, platform domain.PlatformType, externalID string) (string, error) {
+	var org string
+	err := s.db.QueryRowContext(ctx, `SELECT organization_id::text FROM channels WHERE platform = $1 AND external_id = $2 LIMIT 1`, string(domain.NormalizePlatform(platform)), externalID).Scan(&org)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return org, err
+}
+
 func (s *PostgresStore) ListChannels(ctx context.Context) ([]domain.Channel, error) {
 	if err := requireOrganization(ctx); err != nil {
 		return nil, err
@@ -166,13 +261,15 @@ func (s *PostgresStore) ListChannels(ctx context.Context) ([]domain.Channel, err
 	orgID := TenantFromContext(ctx).OrganizationID
 
 	query := `
-	SELECT id, organization_id::text, platform, external_id, name, category, encrypted_access_token, token_status,
-	       COALESCE(last_checked_at::text, ''),
-	       rate_limit_call_count::text, rate_limit_total_time::text, rate_limit_total_cputime::text,
-	       is_active::text, created_at::text, updated_at::text
-	FROM channels
-	WHERE organization_id = $1
-	ORDER BY created_at DESC;`
+	SELECT c.id, c.organization_id::text, c.platform, c.external_id, c.name, c.category, c.encrypted_access_token, c.token_status,
+	       COALESCE(c.last_checked_at::text, ''),
+	       c.rate_limit_call_count::text, c.rate_limit_total_time::text, c.rate_limit_total_cputime::text,
+	       c.is_active::text, c.created_at::text, c.updated_at::text,
+	       COALESCE(c.connection_id::text, ''), COALESCE(cc.account_id, ''), COALESCE(cc.account_name, ''), COALESCE(cc.connected_by_user_id, '')
+	FROM channels c
+	LEFT JOIN channel_connections cc ON cc.id = c.connection_id
+	WHERE c.organization_id = $1
+	ORDER BY c.created_at DESC;`
 
 	rows, err := s.db.QueryContext(ctx, query, orgID)
 	if err != nil {
@@ -187,6 +284,7 @@ func (s *PostgresStore) ListChannels(ctx context.Context) ([]domain.Channel, err
 		if err := rows.Scan(
 			&c.ID, &orgIDStr, &platformStr, &c.ExternalID, &c.Name, &c.Category, &c.EncryptedAccessToken, &c.TokenStatus,
 			&lastCheckedStr, &callStr, &timeStr, &cpuStr, &activeStr, &createdStr, &updatedStr,
+			&c.ConnectionID, &c.ConnectedAccountID, &c.ConnectedAccountName, &c.ConnectedByUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -1539,6 +1637,7 @@ type InMemoryStore struct {
 	channelGroupItems       map[string][]string                       // group.ID -> []channel.ID
 	channelGroupPermissions map[string]*domain.ChannelGroupPermission // perm.ID -> perm
 	channels                map[string]*domain.Channel
+	connections             map[string]*domain.ChannelConnection
 	posts                   map[string]*domain.Post
 	batches                 map[string]*domain.PostBatch
 	library                 map[string]*domain.LibraryItem
@@ -1620,6 +1719,9 @@ func newUUID() string {
 }
 
 func (m *InMemoryStore) enrichChannelGroups(c *domain.Channel) {
+	if conn := m.connections[c.ConnectionID]; conn != nil {
+		c.ConnectedAccountID, c.ConnectedAccountName, c.ConnectedByUserID = conn.AccountID, conn.AccountName, conn.ConnectedByUserID
+	}
 	c.GroupIDs = nil
 	c.GroupNames = nil
 	for groupID, channelIDs := range m.channelGroupItems {
@@ -1661,6 +1763,9 @@ func (m *InMemoryStore) UpsertChannel(ctx context.Context, channel *domain.Chann
 			existing.EncryptedAccessToken = channel.EncryptedAccessToken
 			existing.TokenStatus = channel.TokenStatus
 			existing.IsActive = channel.IsActive
+			if channel.ConnectionID != "" {
+				existing.ConnectionID = channel.ConnectionID
+			}
 			existing.UpdatedAt = time.Now().UTC()
 			cp := *existing
 			m.enrichChannelGroups(&cp)
@@ -1684,6 +1789,76 @@ func (m *InMemoryStore) UpsertChannel(ctx context.Context, channel *domain.Chann
 	m.channels[cp.ID] = &cp
 	m.enrichChannelGroups(&cp)
 	return &cp, nil
+}
+
+func (m *InMemoryStore) UpsertConnection(ctx context.Context, c *domain.ChannelConnection) (*domain.ChannelConnection, error) {
+	if err := requireOrganization(ctx); err != nil {
+		return nil, err
+	}
+	orgID := TenantFromContext(ctx).OrganizationID
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.connections == nil {
+		m.connections = map[string]*domain.ChannelConnection{}
+	}
+	c.Platform = domain.NormalizePlatform(c.Platform)
+	for _, existing := range m.connections {
+		if existing.OrganizationID == orgID && existing.Platform == c.Platform && existing.AccountID == c.AccountID {
+			existing.AccountName, existing.ConnectedByUserID, existing.UpdatedAt = c.AccountName, c.ConnectedByUserID, time.Now().UTC()
+			cp := *existing
+			return &cp, nil
+		}
+	}
+	now := time.Now().UTC()
+	cp := *c
+	cp.ID, cp.OrganizationID, cp.CreatedAt, cp.UpdatedAt = newUUID(), orgID, now, now
+	m.connections[cp.ID] = &cp
+	out := cp
+	return &out, nil
+}
+
+func (m *InMemoryStore) ListConnections(ctx context.Context) ([]domain.ChannelConnection, error) {
+	if err := requireOrganization(ctx); err != nil {
+		return nil, err
+	}
+	orgID := TenantFromContext(ctx).OrganizationID
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []domain.ChannelConnection
+	for _, conn := range m.connections {
+		if conn.OrganizationID != orgID {
+			continue
+		}
+		cp := *conn
+		cp.PageNames = []string{}
+		for _, ch := range m.channels {
+			if ch.ConnectionID != conn.ID {
+				continue
+			}
+			cp.PageCount++
+			cp.PageNames = append(cp.PageNames, ch.Name)
+			if ch.TokenStatus == domain.TokenStatusActive && ch.IsActive {
+				cp.ActivePageCount++
+			}
+			if ch.TokenStatus == domain.TokenStatusExpired {
+				cp.ExpiredPageCount++
+			}
+		}
+		cp.Status = domain.ConnectionStatus(cp.PageCount, cp.ExpiredPageCount)
+		out = append(out, cp)
+	}
+	return out, nil
+}
+
+func (m *InMemoryStore) FindChannelOrganization(ctx context.Context, platform domain.PlatformType, externalID string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, ch := range m.channels {
+		if ch.Platform == domain.NormalizePlatform(platform) && ch.ExternalID == externalID {
+			return ch.OrganizationID, nil
+		}
+	}
+	return "", nil
 }
 
 func (m *InMemoryStore) ListChannels(ctx context.Context) ([]domain.Channel, error) {

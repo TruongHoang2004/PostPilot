@@ -159,3 +159,17 @@ func (c *Client) DebugToken(ctx context.Context, targetToken, appAccessToken str
 	}
 	return info, nil
 }
+
+// FetchAccount returns the Facebook user a User Access Token belongs to (`/me`).
+func (c *Client) FetchAccount(ctx context.Context, userToken string) (id, name string, err error) {
+	q := url.Values{}
+	q.Set("fields", "id,name")
+	q.Set("access_token", userToken)
+	res, _, err := c.Get(ctx, "me", q)
+	if err != nil {
+		return "", "", err
+	}
+	id, _ = res["id"].(string)
+	name, _ = res["name"].(string)
+	return id, name, nil
+}
