@@ -5,8 +5,7 @@ import Link from "next/link";
 import { AuthGate } from "@/components/AuthGate";
 import { Sidebar, NavigationTab } from "@/components/Sidebar";
 import { StatsCards } from "@/components/StatsCards";
-import { PostComposer } from "@/components/PostComposer";
-import { BulkComposer } from "@/components/BulkComposer";
+import { LibraryDraft, PostComposer } from "@/components/PostComposer";
 import { ScheduleView } from "@/components/ScheduleView";
 import { LibraryManager } from "@/components/LibraryManager";
 import { PageManager } from "@/components/PageManager";
@@ -27,7 +26,9 @@ export default function Home() {
 function Studio() {
   const { alert, toast } = useDialog();
   const { currentOrg } = useOrg();
-  const [activeTab, setActiveTab] = useState<NavigationTab>("history");
+  const [activeTab, setActiveTabRaw] = useState<NavigationTab>("history");
+  const [libraryDraft, setLibraryDraft] = useState<LibraryDraft | null>(null);   // set while the composer writes a library post
+  const setActiveTab = (tab: NavigationTab) => { setLibraryDraft(null); setActiveTabRaw(tab); };
   const [health, setHealth] = useState<SystemHealth | null>(null);
   const [stats, setStats] = useState<SystemStats | null>(null);
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -107,7 +108,6 @@ function Studio() {
     history: { title: "Lịch đăng của bạn.", description: "Kéo bản nháp vào lịch để lên lịch, kéo bài sang ngày khác để đổi giờ, hoặc bấm vào ngày để xem chi tiết." },
     library: { title: "Kho nội dung.", description: "Soạn trước nội dung dùng lại được. Bài đặt “xoá sau khi đăng” sẽ chuyển sang mục Đã đăng để bạn quyết định giữ hay xoá." },
     studio: { title: "Tạo bài viết.", description: "Soạn nội dung, thêm hình ảnh và chọn thời điểm đăng." },
-    bulk: { title: "Tạo bài viết.", description: "Soạn nhiều bài, chọn Fanpage và để hệ thống phân bổ khung giờ hợp lý." },
     approvals: { title: "Sẵn sàng để duyệt.", description: "Xem nội dung và quyết định trước khi bài được đăng." },
     pages: { title: "Kết nối với độc giả.", description: "Quản lý Fanpage và kiểm tra quyền truy cập Facebook." },
     team: { title: "Cùng nhau làm nội dung.", description: "Quản lý thành viên, nhóm Fanpage và quyền làm việc." },
@@ -119,18 +119,14 @@ function Studio() {
         activeTab={activeTab} onTabChange={setActiveTab} />
       <div className="dispatch-content">
       <main className="dispatch-main">
-        <p className="dispatch-eyebrow">{currentOrg?.name} / {activeTab === "studio" || activeTab === "bulk" ? "Tạo nội dung" : "Không gian làm việc"}</p>
+        <p className="dispatch-eyebrow">{currentOrg?.name} / {activeTab === "studio" ? "Tạo nội dung" : "Không gian làm việc"}</p>
         <div className="dispatch-page-heading"><div><h1>{headings[activeTab].title}</h1><p>{headings[activeTab].description}</p></div>
-          {(activeTab === "studio" || activeTab === "bulk") && <div className="schedule-range" role="group" aria-label="Số lượng bài">
-            <button aria-pressed={activeTab === "studio"} onClick={() => setActiveTab("studio")}>Một bài</button>
-            <button aria-pressed={activeTab === "bulk"} onClick={() => setActiveTab("bulk")}>Nhiều bài</button>
-          </div>}
         </div>
         {dataError && <div className="dispatch-error" role="alert">{dataError}<button onClick={fetchAllData}>Thử lại</button></div>}
         {activeTab === "history" && <><StatsCards stats={stats} onNavigate={setActiveTab} /><ScheduleView channels={channels} refreshToken={refreshToken} onRefresh={fetchAllData} onCompose={() => setActiveTab("studio")} onOpenLibrary={() => setActiveTab("library")} /></>}
-        {activeTab === "library" && <LibraryManager channels={channels} posts={upcoming} refreshToken={refreshToken} onChanged={fetchAllData} />}
-        <section hidden={activeTab !== "studio"} aria-label="Soạn bài viết"><PostComposer channels={channels} posts={upcoming} onSuccess={fetchAllData} /></section>
-        <section hidden={activeTab !== "bulk"} aria-label="Soạn hàng loạt"><BulkComposer channels={channels} onSuccess={() => { fetchAllData(); setActiveTab("history"); }} /></section>
+        {activeTab === "library" && <LibraryManager channels={channels} posts={upcoming} refreshToken={refreshToken} onChanged={fetchAllData} onEdit={item => { setLibraryDraft({ item }); setActiveTabRaw("studio"); }} />}
+        {libraryDraft && activeTab === "studio" && <section aria-label="Soạn bài cho kho"><PostComposer key={libraryDraft.item?.id ?? "new"} channels={channels} posts={upcoming} onSuccess={fetchAllData} libraryDraft={libraryDraft} onLibraryClose={saved => { setLibraryDraft(null); setActiveTabRaw("library"); if (saved) fetchAllData(); }} /></section>}
+        <section hidden={activeTab !== "studio" || !!libraryDraft} aria-label="Soạn bài viết"><PostComposer channels={channels} posts={upcoming} onSuccess={fetchAllData} /></section>
         <div className="dispatch-legacy">
           {activeTab === "approvals" && <ApprovalInbox />}
           {activeTab === "pages" && <PageManager channels={channels} loading={loading} onRefresh={fetchAllData} />}

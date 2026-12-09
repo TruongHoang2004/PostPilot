@@ -28,7 +28,7 @@ export function BulkComposer({ channels, onSuccess }: BulkComposerProps) {
   const { channelGroups, canCreatePost, currentOrg } = useOrg();
   const orgId = currentOrg?.id || "";
   const [name, setName] = useState("");
-  const [target, setTarget] = useState<TargetSelection>(() => reconcileTarget(defaultTarget([], channelGroups), channels, channelGroups, true));
+  const [target, setTarget] = useState<TargetSelection>(() => reconcileTarget(defaultTarget([], channelGroups), channels, channelGroups));
   const [items, setItems] = useState<BulkItem[]>(() => [newItem(), newItem()]);
   const [prefs, setPrefs] = useState<SchedulePrefs>(() => loadSchedulePrefs(orgId));
   const [startDate, setStartDate] = useState(() => { const d = new Date(); d.setDate(d.getDate() + 1); return localDateKey(d); });
@@ -42,7 +42,7 @@ export function BulkComposer({ channels, onSuccess }: BulkComposerProps) {
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   useEffect(() => { setPrefs(loadSchedulePrefs(orgId)); }, [orgId]);
-  useEffect(() => { setTarget(prev => reconcileTarget(prev, channels, channelGroups, true)); }, [channels, channelGroups]);
+  useEffect(() => { setTarget(prev => reconcileTarget(prev, channels, channelGroups)); }, [channels, channelGroups]);
   const updatePrefs = (next: SchedulePrefs) => { setPrefs(next); saveSchedulePrefs(orgId, next); };
   const channelIds = useMemo(() => targetChannelIds(target, channels, channelGroups), [target, channels, channelGroups]);
   const setUploading = (key: string, up: boolean) => setUploadingKeys(prev => { const next = new Set(prev); if (up) next.add(key); else next.delete(key); return next; });
