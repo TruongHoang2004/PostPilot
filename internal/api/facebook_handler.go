@@ -422,3 +422,28 @@ func (s *Server) completeFBLink(w http.ResponseWriter, r *http.Request, code, us
 	}
 	http.Redirect(w, r, targetHost+"/?oauth=linked", http.StatusTemporaryRedirect)
 }
+
+// handleFBUnlink removes the Facebook sign-in from the current user. It refuses when the account has no
+// password, because unlinking would leave no way to sign in.
+func (s *Server) handleFBUnlink(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	tc := domain.TenantFromContext(ctx)
+	if tc == nil || tc.UserID == "" {
+		writeJSON(w, 401, map[string]any{"error": "authentication required"})
+		return
+	}
+	user, err := s.store.GetUserByID(ctx, tc.UserID)
+	if err != nil || user == nil {
+		writeJSON(w, 401, map[string]any{"error": "account unavailable"})
+		return
+	}
+	if user.PasswordHash == "" {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "set a password before unlinking Facebook, or you could not sign in again"})
+		return
+	}
+	if err := s.store.UnlinkIdentity(ctx, user.ID, "facebook"); err != nil {
+		writeJSON(w, 503, map[string]any{"error": "cannot unlink Facebook; please retry"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"facebook_linked": false})
+}

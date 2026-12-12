@@ -272,3 +272,50 @@ func TestFacebookLinkRejectsSecondDifferentAccount(t *testing.T) {
 		}
 	}
 }
+
+func TestFacebookUnlinkKeepsPasswordLoginAndBlocksLockout(t *testing.T) {
+	s, h, store := setupTestServer(t)
+	graph := fakeGraph(t, "fb-30", "X", "")
+	defer graph.Close()
+	s.fbClient = facebook.NewClient(graph.URL, "v20.0")
+	token, uid := registerPasswordUser(t, h, "unlink@real.test")
+	state, cookie := startLink(t, s, h, token)
+	callbackFB(h, state, cookie)
+
+	del := httptest.NewRequest("DELETE", "/api/v1/auth/facebook/link", nil)
+	del.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, del)
+	if rec.Code != 200 {
+		t.Fatalf("unlink: %d %s", rec.Code, rec.Body.String())
+	}
+	if has, _ := store.UserHasIdentity(t.Context(), uid, "facebook"); has {
+		t.Fatal("identity still linked")
+	}
+	// The freed Facebook account can be linked again, and password login still works.
+	state, cookie = startLink(t, s, h, token)
+	if !strings.Contains(callbackFB(h, state, cookie).Header().Get("Location"), "oauth=linked") {
+		t.Fatal("could not relink after unlink")
+	}
+	login := httptest.NewRecorder()
+	h.ServeHTTP(login, httptest.NewRequest("POST", "/api/v1/auth/login", strings.NewReader(`{"email":"unlink@real.test","password":"LongRealPassword123"}`)))
+	if login.Code != 200 {
+		t.Fatalf("password login broke: %d", login.Code)
+	}
+
+	// A Facebook-only account (no password) must not be able to lock itself out.
+	fbGraph := fakeGraph(t, "fb-31", "Only", "")
+	defer fbGraph.Close()
+	s.fbClient = facebook.NewClient(fbGraph.URL, "v20.0")
+	state, cookie = startSignIn(t, s, h)
+	loc := callbackFB(h, state, cookie).Header().Get("Location")
+	tok := strings.TrimPrefix(strings.SplitN(loc, "&org=", 2)[0], strings.SplitN(loc, "#", 2)[0]+"#fb_token=")
+	tok, _ = url.QueryUnescape(tok)
+	req := httptest.NewRequest("DELETE", "/api/v1/auth/facebook/link", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	blocked := httptest.NewRecorder()
+	h.ServeHTTP(blocked, req)
+	if blocked.Code != 409 {
+		t.Fatalf("passwordless unlink allowed: %d %s", blocked.Code, blocked.Body.String())
+	}
+}
