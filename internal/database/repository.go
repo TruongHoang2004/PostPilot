@@ -37,6 +37,7 @@ type Store interface {
 	// ErrIdentityTaken when the identity belongs to another user or the user already has one for the provider.
 	LinkIdentity(ctx context.Context, userID, provider, providerUserID string) error
 	UserHasIdentity(ctx context.Context, userID, provider string) (bool, error)
+	UnlinkIdentity(ctx context.Context, userID, provider string) error
 	CreateOAuthState(ctx context.Context, hash string, expires time.Time) error
 	ConsumeOAuthState(ctx context.Context, hash string) error
 	Ping(ctx context.Context) error
@@ -2897,6 +2898,11 @@ func (s *PostgresStore) LinkIdentity(ctx context.Context, userID, provider, prov
 	return tx.Commit()
 }
 
+func (s *PostgresStore) UnlinkIdentity(ctx context.Context, userID, provider string) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM user_identities WHERE user_id=$1 AND provider=$2", userID, provider)
+	return err
+}
+
 func (s *PostgresStore) UserHasIdentity(ctx context.Context, userID, provider string) (bool, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM user_identities WHERE user_id=$1 AND provider=$2", userID, provider).Scan(&n)
@@ -2964,6 +2970,17 @@ func (m *InMemoryStore) LinkIdentity(ctx context.Context, userID, provider, prov
 		}
 	}
 	m.identities[provider+"\x00"+providerUserID] = userID
+	return nil
+}
+
+func (m *InMemoryStore) UnlinkIdentity(ctx context.Context, userID, provider string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, owner := range m.identities {
+		if owner == userID && strings.HasPrefix(key, provider+"\x00") {
+			delete(m.identities, key)
+		}
+	}
 	return nil
 }
 

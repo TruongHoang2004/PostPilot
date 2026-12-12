@@ -395,6 +395,14 @@ export const api = {
     return data.oauth_login_url;
   },
 
+  async unlinkFacebook(): Promise<void> {
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/auth/facebook/link`, {
+      method: "DELETE",
+      headers: getHeaders(),
+    });
+    await handleResponse(res);
+  },
+
   async getFBOAuthLoginUrl(): Promise<string> {
     const res = await fetchWithIdentity(`${API_BASE}/api/v1/auth/facebook/login`, {
       cache: "no-store",

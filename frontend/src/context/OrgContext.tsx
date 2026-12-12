@@ -20,6 +20,7 @@ interface OrgContextType {
   loading: boolean;
   error: string | null;
   facebookLinked: boolean;
+  setFacebookLinked: (linked: boolean) => void;
   switchOrg: (org: Organization) => void;
   createOrg: (name: string, slug?: string) => Promise<Organization>;
   refreshOrgs: () => Promise<void>;
@@ -98,6 +99,6 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   const canApprovePost = canManageOrg || roles.some(r => ["MANAGER", "APPROVER"].includes(r));
   return <OrgContext.Provider value={{ currentOrg, organizations, currentUser, currentMember, channelGroups, channelRoles,
     currentRole: actualRole, actualRole, canManageOrg, canCreatePost, canPublishDirectly: canApprovePost,
-    canApprovePost, loading, error, facebookLinked, switchOrg, createOrg, refreshOrgs, refreshGroups, logout }}>{children}</OrgContext.Provider>;
+    canApprovePost, loading, error, facebookLinked, setFacebookLinked, switchOrg, createOrg, refreshOrgs, refreshGroups, logout }}>{children}</OrgContext.Provider>;
 }
 export function useOrg() { const context = useContext(OrgContext); if (!context) throw new Error("useOrg requires OrgProvider"); return context; }
