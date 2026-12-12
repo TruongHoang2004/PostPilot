@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { SystemHealth } from "@/lib/types";
+import { api } from "@/lib/api";
 import { ArrowUpRight, CalendarDays, Check, CheckCircle2, ChevronUp, FileText, Flag, History, LogOut, Menu, Moon, Plus, RefreshCw, Sun, Users, X, type LucideIcon } from "lucide-react";
 import { useTheme } from "@/context/ThemeContext";
 import { useOrg } from "@/context/OrgContext";
@@ -23,7 +24,7 @@ interface SidebarProps {
 
 export function Sidebar({ health, pendingApprovalsCount = 0, loading, autoRefresh, onToggleAutoRefresh, onManualRefresh, activeTab, onTabChange }: SidebarProps) {
   const { theme, toggleTheme } = useTheme();
-  const { currentOrg, currentUser, organizations, switchOrg, createOrg, currentRole, logout } = useOrg();
+  const { currentOrg, currentUser, organizations, switchOrg, createOrg, currentRole, logout, facebookLinked } = useOrg();
   const { toast } = useDialog();
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
@@ -77,6 +78,7 @@ export function Sidebar({ health, pendingApprovalsCount = 0, loading, autoRefres
             <button onClick={toggleTheme}>{theme === "light" ? <Moon size={16} /> : <Sun size={16} />}Giao diện {theme === "light" ? "tối" : "sáng"}</button>
             <button onClick={onToggleAutoRefresh} aria-pressed={autoRefresh}><Check aria-hidden="true" size={16} style={{ opacity: autoRefresh ? 1 : 0 }} />Tự cập nhật mỗi 5 giây</button>
             <button onClick={() => { setCreateError(""); setCreating(true); }}><Plus size={16} />Tạo workspace mới</button>
+            {facebookLinked ? <p className="dispatch-muted text-sm px-2 py-1"><Check aria-hidden="true" size={14} className="inline mr-1" />Đã liên kết Facebook</p> : <button onClick={async () => { try { window.location.href = await api.getFBLinkUrl(); } catch (e) { toast(e instanceof Error ? e.message : "Không thể liên kết Facebook", "danger"); } }}>Liên kết Facebook để đăng nhập nhanh</button>}
             <button onClick={logout}><LogOut size={16} />Đăng xuất</button>
           </div>
         </details>

@@ -83,6 +83,9 @@ function Studio() {
       toast(`🎉 Đăng nhập Facebook thành công! Đã tự động kết nối và đồng bộ ${count} Fanpage vào hệ thống.`, "success");
       fetchAllData();
       window.history.replaceState({}, "", window.location.pathname);
+    } else if (oauthStatus === "linked") {
+      toast("Đã liên kết Facebook. Từ nay bạn có thể đăng nhập bằng Facebook.", "success");
+      window.history.replaceState({}, "", window.location.pathname);
     } else if (oauthStatus === "error") {
       const msg = params.get("message") || "Không thể xác thực Facebook";
       alert({

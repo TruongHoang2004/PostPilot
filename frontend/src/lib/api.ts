@@ -180,12 +180,12 @@ export const api = {
     return data;
   },
 
-  async getMe(): Promise<{ user: User; organization: Organization; member?: OrganizationMember; channel_roles?: Record<string, GroupRole> }> {
+  async getMe(): Promise<{ user: User; organization: Organization; member?: OrganizationMember; channel_roles?: Record<string, GroupRole>; facebook_linked?: boolean }> {
     const res = await fetchWithIdentity(`${API_BASE}/api/v1/auth/me`, {
       cache: "no-store",
       headers: getHeaders(),
     });
-    return handleResponse<{ user: User; organization: Organization; member?: OrganizationMember; channel_roles?: Record<string, GroupRole> }>(res);
+    return handleResponse<{ user: User; organization: Organization; member?: OrganizationMember; channel_roles?: Record<string, GroupRole>; facebook_linked?: boolean }>(res);
   },
 
   async acceptInvitation(token: string): Promise<void> {
@@ -380,6 +380,16 @@ export const api = {
   async getFBSignInUrl(): Promise<string> {
     const res = await fetchWithIdentity(`${API_BASE}/api/v1/auth/facebook/signin`, {
       cache: "no-store",
+    });
+    const data = await handleResponse<{ oauth_login_url: string }>(res);
+    return data.oauth_login_url;
+  },
+
+  /** Authenticated: starts linking a Facebook account to the signed-in user. */
+  async getFBLinkUrl(): Promise<string> {
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/auth/facebook/link`, {
+      cache: "no-store",
+      headers: getHeaders(),
     });
     const data = await handleResponse<{ oauth_login_url: string }>(res);
     return data.oauth_login_url;

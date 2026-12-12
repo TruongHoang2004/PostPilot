@@ -19,6 +19,7 @@ interface OrgContextType {
   canApprovePost: boolean;
   loading: boolean;
   error: string | null;
+  facebookLinked: boolean;
   switchOrg: (org: Organization) => void;
   createOrg: (name: string, slug?: string) => Promise<Organization>;
   refreshOrgs: () => Promise<void>;
@@ -36,6 +37,7 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   const [channelRoles, setChannelRoles] = useState<Record<string, GroupRole>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [facebookLinked, setFacebookLinked] = useState(false);
   const generation = useRef(0);
   const reset = useCallback(() => {
     generation.current++;
@@ -66,7 +68,7 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       const groups = await api.getChannelGroups();
       if (epoch !== generation.current) return;
       if (!me.member || me.organization.id !== active.id) throw new Error("Không xác minh được quyền trong workspace.");
-      setCurrentUser(me.user); setCurrentMember(me.member); setCurrentOrg(active);
+      setCurrentUser(me.user); setFacebookLinked(!!me.facebook_linked); setCurrentMember(me.member); setCurrentOrg(active);
       setChannelRoles(me.channel_roles || {}); setChannelGroups(groups);
     } catch (e) {
       if (epoch === generation.current) setError(e instanceof Error ? e.message : "Không tải được workspace");
@@ -96,6 +98,6 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   const canApprovePost = canManageOrg || roles.some(r => ["MANAGER", "APPROVER"].includes(r));
   return <OrgContext.Provider value={{ currentOrg, organizations, currentUser, currentMember, channelGroups, channelRoles,
     currentRole: actualRole, actualRole, canManageOrg, canCreatePost, canPublishDirectly: canApprovePost,
-    canApprovePost, loading, error, switchOrg, createOrg, refreshOrgs, refreshGroups, logout }}>{children}</OrgContext.Provider>;
+    canApprovePost, loading, error, facebookLinked, switchOrg, createOrg, refreshOrgs, refreshGroups, logout }}>{children}</OrgContext.Provider>;
 }
 export function useOrg() { const context = useContext(OrgContext); if (!context) throw new Error("useOrg requires OrgProvider"); return context; }

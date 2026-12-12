@@ -150,3 +150,125 @@ func TestPasswordRegisterRejectsReservedFacebookDomain(t *testing.T) {
 		t.Fatalf("reserved domain accepted: %d", rec.Code)
 	}
 }
+
+func registerPasswordUser(t *testing.T, h http.Handler, email string) (token, userID string) {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/api/v1/auth/register", strings.NewReader(`{"email":"`+email+`","password":"LongRealPassword123","full_name":"P"}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 201 {
+		t.Fatal(rec.Body.String())
+	}
+	var out struct {
+		Token string      `json:"token"`
+		User  domain.User `json:"user"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return out.Token, out.User.ID
+}
+
+func startLink(t *testing.T, s *Server, h http.Handler, token string) (string, *http.Cookie) {
+	t.Helper()
+	s.cfg.FBAppID, s.cfg.FBAppSecret = "app", "secret"
+	s.cfg.FrontendURL = "https://postpilot.example.com"
+	s.cfg.FBRedirectURI = s.cfg.FrontendURL + "/api/v1/auth/facebook/callback"
+	req := httptest.NewRequest("GET", "/api/v1/auth/facebook/link", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("link start: %d %s", rec.Code, rec.Body.String())
+	}
+	var data map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &data)
+	login, _ := url.Parse(data["oauth_login_url"])
+	return login.Query().Get("state"), rec.Result().Cookies()[0]
+}
+
+func TestFacebookLinkAttachesIdentityToPasswordAccount(t *testing.T) {
+	s, h, store := setupTestServer(t)
+	graph := fakeGraph(t, "fb-10", "Lan", "other@fb.test")
+	defer graph.Close()
+	s.fbClient = facebook.NewClient(graph.URL, "v20.0")
+	token, uid := registerPasswordUser(t, h, "pw@real.test")
+
+	state, cookie := startLink(t, s, h, token)
+	rec := callbackFB(h, state, cookie)
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "oauth=linked") {
+		t.Fatalf("expected linked redirect, got %s", loc)
+	}
+	u, err := store.GetUserByIdentity(t.Context(), "facebook", "fb-10")
+	if err != nil || u.ID != uid {
+		t.Fatalf("identity not linked to the password account: %v", err)
+	}
+
+	// /auth/me reports it, and Facebook sign-in now lands in the same account.
+	req := httptest.NewRequest("GET", "/api/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	me := httptest.NewRecorder()
+	h.ServeHTTP(me, req)
+	if !strings.Contains(me.Body.String(), `"facebook_linked":true`) {
+		t.Fatalf("me must report linked: %s", me.Body.String())
+	}
+	state, cookie = startSignIn(t, s, h)
+	rec = callbackFB(h, state, cookie)
+	if !strings.Contains(rec.Header().Get("Location"), "#fb_token=") {
+		t.Fatal("linked identity could not sign in")
+	}
+	if again, _ := store.GetUserByIdentity(t.Context(), "facebook", "fb-10"); again.ID != uid {
+		t.Fatal("sign-in created a separate account")
+	}
+}
+
+func TestFacebookLinkRefusesIdentityOwnedByAnotherUser(t *testing.T) {
+	s, h, store := setupTestServer(t)
+	graph := fakeGraph(t, "fb-11", "X", "x@fb.test")
+	defer graph.Close()
+	s.fbClient = facebook.NewClient(graph.URL, "v20.0")
+	// fb-11 already owns a Facebook-created account.
+	state, cookie := startSignIn(t, s, h)
+	callbackFB(h, state, cookie)
+	owner, _ := store.GetUserByIdentity(t.Context(), "facebook", "fb-11")
+
+	token, uid := registerPasswordUser(t, h, "victim@real.test")
+	state, cookie = startLink(t, s, h, token)
+	rec := callbackFB(h, state, cookie)
+	if !strings.Contains(rec.Header().Get("Location"), "oauth=error") {
+		t.Fatal("stole an identity owned by another user")
+	}
+	if u, _ := store.GetUserByIdentity(t.Context(), "facebook", "fb-11"); u.ID != owner.ID || u.ID == uid {
+		t.Fatal("identity moved")
+	}
+}
+
+func TestFacebookLinkRequiresLoginAndBrowserBinding(t *testing.T) {
+	s, h, _ := setupTestServer(t)
+	graph := fakeGraph(t, "fb-12", "X", "x@fb.test")
+	defer graph.Close()
+	s.fbClient = facebook.NewClient(graph.URL, "v20.0")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/auth/facebook/link", nil))
+	if rec.Code != 401 {
+		t.Fatalf("unauthenticated link start allowed: %d", rec.Code)
+	}
+	token, _ := registerPasswordUser(t, h, "bind@real.test")
+	state, _ := startLink(t, s, h, token)
+	if rec := callbackFB(h, state, nil); rec.Code != 403 {
+		t.Fatalf("unbound link callback accepted: %d", rec.Code)
+	}
+}
+
+func TestFacebookLinkRejectsSecondDifferentAccount(t *testing.T) {
+	s, h, _ := setupTestServer(t)
+	token, _ := registerPasswordUser(t, h, "two@real.test")
+	for i, id := range []string{"fb-20", "fb-21"} {
+		graph := fakeGraph(t, id, "X", "")
+		s.fbClient = facebook.NewClient(graph.URL, "v20.0")
+		state, cookie := startLink(t, s, h, token)
+		loc := callbackFB(h, state, cookie).Header().Get("Location")
+		graph.Close()
+		if i == 0 && !strings.Contains(loc, "oauth=linked") || i == 1 && !strings.Contains(loc, "oauth=error") {
+			t.Fatalf("attempt %d unexpected: %s", i, loc)
+		}
+	}
+}

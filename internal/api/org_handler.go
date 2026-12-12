@@ -205,11 +205,13 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	linked, _ := s.store.UserHasIdentity(ctx, user.ID, "facebook")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":          user,
-		"organization":  org,
-		"member":        member,
-		"channel_roles": channelRoles,
+		"user":            user,
+		"organization":    org,
+		"member":          member,
+		"channel_roles":   channelRoles,
+		"facebook_linked": linked,
 	})
 }
 

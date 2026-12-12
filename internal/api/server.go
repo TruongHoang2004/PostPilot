@@ -150,6 +150,7 @@ func (s *Server) Handler() http.Handler {
 
 	// 8. Facebook Platform Adapter Module: OAuth2 & Webhooks (facebook_handler.go)
 	mux.HandleFunc("GET /api/v1/auth/facebook/signin", s.handleFBSignIn)
+	mux.HandleFunc("GET /api/v1/auth/facebook/link", s.handleFBLink)
 	mux.HandleFunc("GET /api/v1/auth/facebook/login", s.orgAdmin(s.handleFBOAuthLogin))
 	mux.HandleFunc("GET /api/v1/auth/facebook/callback", s.handleFBOAuthCallback)
 	mux.HandleFunc("POST /api/v1/auth/facebook/exchange-token", s.orgAdmin(s.handleFBExchangeUserToken))
