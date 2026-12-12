@@ -135,6 +135,7 @@ func (s *Server) Handler() http.Handler {
 
 	// 5. Channel (Publishing Target) Module (channel_handler.go)
 	mux.HandleFunc("GET /api/v1/channels", s.handleListChannels)
+	mux.HandleFunc("GET /api/v1/connections", s.handleListConnections)
 	mux.HandleFunc("POST /api/v1/channels", s.orgAdmin(s.handleUpsertChannel))
 	mux.HandleFunc("DELETE /api/v1/channels/{id}", s.handleDeleteChannel)
 	mux.HandleFunc("POST /api/v1/channels/{id}/verify-token", s.handleVerifyChannelToken)

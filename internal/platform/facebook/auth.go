@@ -195,3 +195,17 @@ func (c *Client) FetchUserProfile(ctx context.Context, userToken string) (*UserP
 	email, _ := res["email"].(string)
 	return &UserProfile{ID: id, Name: name, Email: email}, nil
 }
+
+// FetchAccount returns the Facebook user a User Access Token belongs to (`/me`).
+func (c *Client) FetchAccount(ctx context.Context, userToken string) (id, name string, err error) {
+	q := url.Values{}
+	q.Set("fields", "id,name")
+	q.Set("access_token", userToken)
+	res, _, err := c.Get(ctx, "me", q)
+	if err != nil {
+		return "", "", err
+	}
+	id, _ = res["id"].(string)
+	name, _ = res["name"].(string)
+	return id, name, nil
+}

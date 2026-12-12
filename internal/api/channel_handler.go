@@ -14,6 +14,19 @@ import (
 )
 
 // handleListChannels returns connected publishing channels along with their rate limit usage.
+// handleListConnections lists the platform accounts the workspace connected Pages with, with per-account Page health.
+func (s *Server) handleListConnections(w http.ResponseWriter, r *http.Request) {
+	connections, err := s.store.ListConnections(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "cannot load connections"})
+		return
+	}
+	if connections == nil {
+		connections = []domain.ChannelConnection{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"connections": connections})
+}
+
 func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	channels, err := s.store.ListChannels(ctx)
@@ -97,6 +110,15 @@ func (s *Server) handleUpsertChannel(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.verifyPageIdentity(r.Context(), finalToken, req.ExternalID); err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
+
+	// A Page belongs to one workspace only.
+	if owner, err := s.store.FindChannelOrganization(r.Context(), platform, req.ExternalID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "cannot check whether the Page is already connected"})
+		return
+	} else if owner != "" && owner != domain.TenantFromContext(r.Context()).OrganizationID {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "Fanpage này đã được liên kết với một workspace khác"})
 		return
 	}
 

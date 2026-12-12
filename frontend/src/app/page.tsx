@@ -80,7 +80,9 @@ function Studio() {
     const oauthStatus = params.get("oauth");
     if (oauthStatus === "success") {
       const count = params.get("count") || "các";
+      const skipped = params.get("skipped");
       toast(`🎉 Đăng nhập Facebook thành công! Đã tự động kết nối và đồng bộ ${count} Fanpage vào hệ thống.`, "success");
+      if (skipped) alert({ title: "Một số Fanpage chưa được kết nối", message: `Các Fanpage sau đã được liên kết với một workspace khác nên bị bỏ qua: ${skipped}`, variant: "warning" });
       fetchAllData();
       window.history.replaceState({}, "", window.location.pathname);
     } else if (oauthStatus === "linked") {

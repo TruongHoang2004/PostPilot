@@ -27,6 +27,20 @@ export type TokenStatus = 'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'RATE_LIMITED' | 'W
 
 export type PlatformType = 'FACEBOOK' | 'LINKEDIN' | 'TWITTER' | 'TIKTOK';
 
+export interface ChannelConnection {
+  id: string;
+  platform: PlatformType;
+  account_id: string;
+  account_name: string;
+  connected_by_name?: string;        // PostPilot user who connected it
+  page_count: number;
+  active_page_count: number;
+  expired_page_count: number;
+  page_names: string[];
+  status: "HEALTHY" | "DEGRADED" | "EXPIRED" | "NO_PAGES";
+  updated_at: string;
+}
+
 export interface Channel {
   id: string;
   platform: PlatformType;
@@ -34,6 +48,10 @@ export interface Channel {
   name: string;
   category?: string;
   masked_token?: string;
+  connection_id?: string;
+  connected_account_id?: string;     // Facebook account that connected the Page
+  connected_account_name?: string;
+  connected_by_user_id?: string;     // PostPilot user who connected it
   token_status: TokenStatus;
   token_expires_at?: string;
   is_active: boolean;
