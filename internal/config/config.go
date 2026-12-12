@@ -26,11 +26,14 @@ type Config struct {
 	APIAdminKey        string
 
 	// Meta / Facebook Graph API
-	FBGraphVersion       string
-	FBGraphBaseURL       string
-	FBAppID              string
-	FBAppSecret          string
-	FBRedirectURI        string
+	FBGraphVersion string
+	FBGraphBaseURL string
+	FBAppID        string
+	FBAppSecret    string
+	FBRedirectURI  string
+	// FBLoginConfigID is a Facebook Login for Business configuration (user access token) holding
+	// public_profile and email. Business-type apps reject `scope`, so sign-in/link send this instead.
+	FBLoginConfigID      string
 	FBWebhookVerifyToken string
 	FrontendURL          string
 
@@ -90,6 +93,7 @@ func Load() *Config {
 		FBAppID:              getEnv("FB_APP_ID", ""),
 		FBAppSecret:          getEnv("FB_APP_SECRET", ""),
 		FBRedirectURI:        getEnv("FB_REDIRECT_URI", "http://localhost:8080/api/v1/auth/facebook/callback"),
+		FBLoginConfigID:      getEnv("FB_LOGIN_CONFIG_ID", ""),
 		FBWebhookVerifyToken: getEnv("FB_WEBHOOK_VERIFY_TOKEN", "my_secure_webhook_verify_token"),
 		FrontendURL:          strings.TrimRight(getEnv("FRONTEND_URL", "http://localhost:3000"), "/"),
 

@@ -168,13 +168,20 @@ type UserProfile struct {
 }
 
 // BuildSignInURL constructs the Facebook login dialog for account sign-in (identity only, no Page scopes).
-func (c *Client) BuildSignInURL(appID, redirectURI, state string) string {
+// Facebook Login for Business apps reject `scope`; pass their configuration id as configID and the
+// permissions come from that configuration instead.
+func (c *Client) BuildSignInURL(appID, redirectURI, state, configID string) string {
 	q := url.Values{}
 	q.Set("client_id", appID)
 	q.Set("redirect_uri", redirectURI)
 	q.Set("state", state)
-	q.Set("scope", "public_profile,email")
 	q.Set("response_type", "code")
+	if configID != "" {
+		q.Set("config_id", configID)
+		q.Set("override_default_response_type", "true")
+	} else {
+		q.Set("scope", "public_profile,email")
+	}
 	return fmt.Sprintf("https://www.facebook.com/%s/dialog/oauth?%s", c.version, q.Encode())
 }
 

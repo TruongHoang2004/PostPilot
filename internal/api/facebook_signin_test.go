@@ -45,7 +45,7 @@ func startSignIn(t *testing.T, s *Server, h http.Handler) (state string, cookie 
 	var data map[string]string
 	_ = json.Unmarshal(rec.Body.Bytes(), &data)
 	login, _ := url.Parse(data["oauth_login_url"])
-	if got := login.Query().Get("scope"); got != "public_profile,email" {
+	if got := login.Query().Get("scope"); got != "public_profile,email" || login.Query().Has("config_id") {
 		t.Fatalf("sign-in must request identity scopes only, got %q", got)
 	}
 	cookies := rec.Result().Cookies()
@@ -317,5 +317,21 @@ func TestFacebookUnlinkKeepsPasswordLoginAndBlocksLockout(t *testing.T) {
 	h.ServeHTTP(blocked, req)
 	if blocked.Code != 409 {
 		t.Fatalf("passwordless unlink allowed: %d %s", blocked.Code, blocked.Body.String())
+	}
+}
+
+func TestFacebookSignInUsesConfigIDInsteadOfScopeForBusinessApps(t *testing.T) {
+	s, h, _ := setupTestServer(t)
+	s.cfg.FBLoginConfigID = "cfg-123"
+	s.cfg.FBAppID, s.cfg.FrontendURL = "app", "https://postpilot.example.com"
+	s.cfg.FBRedirectURI = s.cfg.FrontendURL + "/api/v1/auth/facebook/callback"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/auth/facebook/signin", nil))
+	var data map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &data)
+	login, _ := url.Parse(data["oauth_login_url"])
+	q := login.Query()
+	if q.Get("config_id") != "cfg-123" || q.Get("override_default_response_type") != "true" || q.Has("scope") {
+		t.Fatalf("business app URL must use config_id and no scope: %s", login.RawQuery)
 	}
 }
