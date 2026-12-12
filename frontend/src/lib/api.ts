@@ -16,6 +16,7 @@ import {
   PostPatch,
   PostQuery,
   Channel,
+  ChannelConnection,
   ChannelGroup,
   ChannelGroupPermission,
   GroupRole,
@@ -330,6 +331,15 @@ export const api = {
     });
     const data = await handleResponse<{ channels: Channel[] }>(res);
     return data.channels || [];
+  },
+
+  async getConnections(): Promise<ChannelConnection[]> {
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/connections`, {
+      cache: "no-store",
+      headers: getHeaders(),
+    });
+    const data = await handleResponse<{ connections: ChannelConnection[] }>(res);
+    return data.connections || [];
   },
 
   async createChannel(channel: {
