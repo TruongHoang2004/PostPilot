@@ -33,6 +33,10 @@ type Store interface {
 	// RegisterAccountWithIdentity provisions user + workspace and links an external identity atomically.
 	RegisterAccountWithIdentity(ctx context.Context, user *domain.User, orgName, provider, providerUserID string) (*domain.User, *domain.Organization, error)
 	GetUserByIdentity(ctx context.Context, provider, providerUserID string) (*domain.User, error)
+	// LinkIdentity attaches an external identity to an existing user. Idempotent for the same user;
+	// ErrIdentityTaken when the identity belongs to another user or the user already has one for the provider.
+	LinkIdentity(ctx context.Context, userID, provider, providerUserID string) error
+	UserHasIdentity(ctx context.Context, userID, provider string) (bool, error)
 	CreateOAuthState(ctx context.Context, hash string, expires time.Time) error
 	ConsumeOAuthState(ctx context.Context, hash string) error
 	Ping(ctx context.Context) error
@@ -3034,6 +3038,46 @@ func (s *PostgresStore) RegisterAccount(ctx context.Context, user *domain.User, 
 	return s.RegisterAccountWithIdentity(ctx, user, orgName, "", "")
 }
 
+// ErrIdentityTaken means the external account is already linked to a different user, or the user already has
+// a different account linked for that provider.
+var ErrIdentityTaken = errors.New("identity already linked to another account")
+
+func (s *PostgresStore) LinkIdentity(ctx context.Context, userID, provider, providerUserID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var owner string
+	err = tx.QueryRowContext(ctx, "SELECT user_id FROM user_identities WHERE provider=$1 AND provider_user_id=$2", provider, providerUserID).Scan(&owner)
+	if err == nil {
+		if owner == userID {
+			return nil
+		}
+		return ErrIdentityTaken
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var existing int
+	if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM user_identities WHERE user_id=$1 AND provider=$2", userID, provider).Scan(&existing); err != nil {
+		return err
+	}
+	if existing > 0 {
+		return ErrIdentityTaken
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO user_identities(provider,provider_user_id,user_id) VALUES($1,$2,$3)", provider, providerUserID, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *PostgresStore) UserHasIdentity(ctx context.Context, userID, provider string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM user_identities WHERE user_id=$1 AND provider=$2", userID, provider).Scan(&n)
+	return n > 0, err
+}
+
 func (s *PostgresStore) GetUserByIdentity(ctx context.Context, provider, providerUserID string) (*domain.User, error) {
 	var id string
 	if err := s.db.QueryRowContext(ctx, "SELECT user_id FROM user_identities WHERE provider=$1 AND provider_user_id=$2", provider, providerUserID).Scan(&id); err != nil {
@@ -3075,6 +3119,38 @@ func (s *PostgresStore) RegisterAccountWithIdentity(ctx context.Context, user *d
 }
 func (m *InMemoryStore) RegisterAccount(ctx context.Context, user *domain.User, orgName string) (*domain.User, *domain.Organization, error) {
 	return m.RegisterAccountWithIdentity(ctx, user, orgName, "", "")
+}
+
+func (m *InMemoryStore) LinkIdentity(ctx context.Context, userID, provider, providerUserID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.users[userID]; !ok {
+		return errors.New("user not found")
+	}
+	if owner, ok := m.identities[provider+"\x00"+providerUserID]; ok {
+		if owner == userID {
+			return nil
+		}
+		return ErrIdentityTaken
+	}
+	for key, owner := range m.identities {
+		if owner == userID && strings.HasPrefix(key, provider+"\x00") {
+			return ErrIdentityTaken
+		}
+	}
+	m.identities[provider+"\x00"+providerUserID] = userID
+	return nil
+}
+
+func (m *InMemoryStore) UserHasIdentity(ctx context.Context, userID, provider string) (bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for key, owner := range m.identities {
+		if owner == userID && strings.HasPrefix(key, provider+"\x00") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (m *InMemoryStore) GetUserByIdentity(ctx context.Context, provider, providerUserID string) (*domain.User, error) {

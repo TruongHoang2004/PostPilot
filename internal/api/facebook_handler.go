@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TruongHoang2004/PostPilot/internal/crypto"
+	"github.com/TruongHoang2004/PostPilot/internal/database"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 )
 
@@ -93,6 +94,10 @@ func (s *Server) handleFBOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	orgID, userID, err := crypto.VerifyOAuthState(state, s.cfg.APIAdminKey)
 	if err != nil {
 		http.Redirect(w, r, targetHost+"/?oauth=error&message="+url.QueryEscape("invalid or expired oauth state: "+err.Error()), http.StatusTemporaryRedirect)
+		return
+	}
+	if orgID == fbLinkMarker {
+		s.completeFBLink(w, r, code, userID, targetHost)
 		return
 	}
 	if orgID == "" && userID == fbSignInMarker {
@@ -282,23 +287,7 @@ const fbSignInMarker = "signin:facebook"
 
 // handleFBSignIn starts "Continue with Facebook". It is public and requests identity scopes only.
 func (s *Server) handleFBSignIn(w http.ResponseWriter, r *http.Request) {
-	if s.fbClient == nil || s.cfg.FBAppID == "" || s.cfg.FBAppID == "your_facebook_app_id" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "facebook sign-in is not configured"})
-		return
-	}
-	front, frontErr := url.Parse(s.cfg.FrontendURL)
-	callback, callbackErr := url.Parse(s.cfg.FBRedirectURI)
-	if frontErr != nil || callbackErr != nil || front.Host == "" || callback.Host != front.Host || callback.Scheme != front.Scheme {
-		writeJSON(w, 400, map[string]any{"error": "FB_REDIRECT_URI must use the frontend origin and /api/v1/auth/facebook/callback so the browser can bind OAuth securely"})
-		return
-	}
-	state := crypto.SignOAuthState("", fbSignInMarker, s.cfg.APIAdminKey)
-	if state == "" {
-		writeJSON(w, 503, map[string]any{"error": "cannot start secure sign-in session"})
-		return
-	}
-	http.SetCookie(w, &http.Cookie{Name: oauthCookieName(s.cfg.FrontendURL), Value: state, Path: "/", MaxAge: 600, HttpOnly: true, Secure: front.Scheme == "https", SameSite: http.SameSiteLaxMode})
-	writeJSON(w, http.StatusOK, map[string]any{"oauth_login_url": s.fbClient.BuildSignInURL(s.cfg.FBAppID, s.cfg.FBRedirectURI, state)})
+	s.startFBIdentityFlow(w, fbSignInMarker, "")
 }
 
 // completeFBSignIn finishes a sign-in callback. The browser-bound cookie and signed state were already verified.
@@ -356,4 +345,80 @@ func (s *Server) completeFBSignIn(w http.ResponseWriter, r *http.Request, code, 
 	}
 	// Token goes in the URL fragment so it is never sent to servers or logged in access logs.
 	http.Redirect(w, r, targetHost+"/#fb_token="+url.QueryEscape(token)+"&org="+url.QueryEscape(orgs[0].ID), http.StatusTemporaryRedirect)
+}
+
+// fbLinkMarker tags a signed OAuth state as "link Facebook to the signed-in user"; the state's user is the linker.
+const fbLinkMarker = "link:facebook"
+
+// handleFBLink starts linking a Facebook account to the already authenticated user (any workspace role).
+func (s *Server) handleFBLink(w http.ResponseWriter, r *http.Request) {
+	tc := domain.TenantFromContext(r.Context())
+	if tc == nil || tc.UserID == "" {
+		writeJSON(w, 401, map[string]any{"error": "authentication required"})
+		return
+	}
+	s.startFBIdentityFlow(w, fbLinkMarker, tc.UserID)
+}
+
+// startFBIdentityFlow signs a state, binds it to this browser by cookie, and returns the identity-scope dialog URL.
+func (s *Server) startFBIdentityFlow(w http.ResponseWriter, marker, userID string) {
+	if s.fbClient == nil || s.cfg.FBAppID == "" || s.cfg.FBAppID == "your_facebook_app_id" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "facebook sign-in is not configured"})
+		return
+	}
+	front, frontErr := url.Parse(s.cfg.FrontendURL)
+	callback, callbackErr := url.Parse(s.cfg.FBRedirectURI)
+	if frontErr != nil || callbackErr != nil || front.Host == "" || callback.Host != front.Host || callback.Scheme != front.Scheme {
+		writeJSON(w, 400, map[string]any{"error": "FB_REDIRECT_URI must use the frontend origin and /api/v1/auth/facebook/callback so the browser can bind OAuth securely"})
+		return
+	}
+	var state string
+	if marker == fbSignInMarker {
+		state = crypto.SignOAuthState("", fbSignInMarker, s.cfg.APIAdminKey)
+	} else {
+		state = crypto.SignOAuthState(marker, userID, s.cfg.APIAdminKey)
+	}
+	if state == "" {
+		writeJSON(w, 503, map[string]any{"error": "cannot start secure session"})
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: oauthCookieName(s.cfg.FrontendURL), Value: state, Path: "/", MaxAge: 600, HttpOnly: true, Secure: front.Scheme == "https", SameSite: http.SameSiteLaxMode})
+	writeJSON(w, http.StatusOK, map[string]any{"oauth_login_url": s.fbClient.BuildSignInURL(s.cfg.FBAppID, s.cfg.FBRedirectURI, state)})
+}
+
+// completeFBLink attaches the Facebook account to the user who started the flow. The user is taken from the
+// signed state and the browser-bound cookie (already verified), so no password or JWT is needed on the callback.
+func (s *Server) completeFBLink(w http.ResponseWriter, r *http.Request, code, userID, targetHost string) {
+	ctx := r.Context()
+	fail := func(msg string) {
+		http.Redirect(w, r, targetHost+"/?oauth=error&message="+url.QueryEscape(msg), http.StatusTemporaryRedirect)
+	}
+	user, err := s.store.GetUserByID(ctx, userID)
+	if err != nil || user == nil || !user.IsActive {
+		fail("account unavailable")
+		return
+	}
+	if code == "" {
+		fail("missing oauth code parameter")
+		return
+	}
+	userToken, err := s.fbClient.ExchangeCodeForUserToken(ctx, s.cfg.FBAppID, s.cfg.FBAppSecret, s.cfg.FBRedirectURI, code)
+	if err != nil {
+		fail("Facebook token exchange failed; please try again")
+		return
+	}
+	profile, err := s.fbClient.FetchUserProfile(ctx, userToken)
+	if err != nil {
+		fail("cannot read your Facebook profile; please try again")
+		return
+	}
+	if err := s.store.LinkIdentity(ctx, userID, "facebook", profile.ID); err != nil {
+		if errors.Is(err, database.ErrIdentityTaken) {
+			fail("This Facebook account is already linked to another PostPilot account, or you already linked a different one.")
+			return
+		}
+		fail("cannot link Facebook; please retry")
+		return
+	}
+	http.Redirect(w, r, targetHost+"/?oauth=linked", http.StatusTemporaryRedirect)
 }

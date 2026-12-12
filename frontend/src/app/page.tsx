@@ -85,6 +85,9 @@ function Studio() {
       if (skipped) alert({ title: "Một số Fanpage chưa được kết nối", message: `Các Fanpage sau đã được liên kết với một workspace khác nên bị bỏ qua: ${skipped}`, variant: "warning" });
       fetchAllData();
       window.history.replaceState({}, "", window.location.pathname);
+    } else if (oauthStatus === "linked") {
+      toast("Đã liên kết Facebook. Từ nay bạn có thể đăng nhập bằng Facebook.", "success");
+      window.history.replaceState({}, "", window.location.pathname);
     } else if (oauthStatus === "error") {
       const msg = params.get("message") || "Không thể xác thực Facebook";
       alert({
