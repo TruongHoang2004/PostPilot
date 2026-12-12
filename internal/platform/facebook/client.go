@@ -20,6 +20,8 @@ type Client struct {
 	baseURL    string
 	version    string
 	httpClient *http.Client
+	// assetClient downloads user-supplied cover images; nil means the SSRF-safe default.
+	assetClient *http.Client
 }
 
 // CallMetrics records details of a single API call to Meta to persist in publish_logs.
