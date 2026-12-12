@@ -236,6 +236,9 @@ html.dark .calendar-post.danger .dot { background: #f08a7e; }
 .media-thumb { position: relative; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; background: var(--subtle); aspect-ratio: 1; display: grid; place-items: center; }
 .media-thumb img, .media-thumb video { width: 100%; height: 100%; object-fit: cover; }
 .media-thumb img.broken { opacity: .3; }
+.media-cover-badge { position: absolute; left: 4px; top: 4px; background: var(--ink, #111); color: #fff; padding: 1px 6px; border-radius: 4px; font-size: 11px; }
+.media-cover-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.media-cover-preview { width: 96px; height: 54px; object-fit: cover; border: 1px solid var(--line); border-radius: 5px; }
 .media-thumb .media-link { font-size: 11px; padding: 10px; overflow-wrap: anywhere; display: flex; gap: 6px; align-items: flex-start; }
 .media-remove { position: absolute; top: 4px; right: 4px; background: #07111ccc; color: white; border-radius: 4px; padding: 3px; display: inline-flex; min-height: 0 !important; }
 .schedule-picker { display: flex; flex-direction: column; gap: 10px; }

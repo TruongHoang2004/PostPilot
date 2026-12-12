@@ -53,7 +53,13 @@ func (c *Client) PublishPost(ctx context.Context, pageID, token string, post *do
 	case domain.MediaTypeAlbum:
 		return c.PublishPhotoAlbum(ctx, pageID, token, post.Content, post.MediaURLs)
 	case domain.MediaTypeVideo:
-		return c.PublishVideoByURL(ctx, pageID, token, post.Content, post.MediaURLs[0])
+		// MediaURLs[0] is the video; an optional MediaURLs[1] is the cover image.
+		outcome, err := c.PublishVideoByURL(ctx, pageID, token, post.Content, post.MediaURLs[0])
+		if err == nil && len(post.MediaURLs) > 1 && outcome.FBPostID != "" {
+			// Best effort: the video is already live, so a cover failure must not fail (and re-publish) the post.
+			outcome.Steps = append(outcome.Steps, c.SetVideoThumbnail(ctx, token, outcome.FBPostID, post.MediaURLs[1]))
+		}
+		return outcome, err
 	case domain.MediaTypeReel:
 		return c.PublishReelByURL(ctx, pageID, token, post.Content, post.MediaURLs[0])
 	default:

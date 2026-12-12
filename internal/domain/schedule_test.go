@@ -364,3 +364,12 @@ func TestApplyPatchContentOnlyFailedAndReview(t *testing.T) {
 		t.Fatal("ChangesContent wrong")
 	}
 }
+
+func TestNormalizeDraftVideoAllowsOneCoverOnly(t *testing.T) {
+	if _, _, _, urls, err := NormalizeDraft("x", "", MediaTypeVideo, []string{"https://c/v.mp4", "https://c/cover.jpg"}); err != nil || len(urls) != 2 {
+		t.Fatalf("video + cover rejected: %v", err)
+	}
+	if _, _, _, _, err := NormalizeDraft("x", "", MediaTypeVideo, []string{"https://c/v.mp4", "https://c/a.jpg", "https://c/b.jpg"}); err == nil {
+		t.Fatal("video with two covers accepted")
+	}
+}

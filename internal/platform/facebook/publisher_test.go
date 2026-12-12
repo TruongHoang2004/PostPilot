@@ -237,3 +237,68 @@ func TestReelRejectsUntrustedUploadHost(t *testing.T) {
 		t.Fatal("must reject upload host without sending token")
 	}
 }
+
+func TestPublishVideoSetsPreferredCoverAndToleratesCoverFailure(t *testing.T) {
+	var thumbCalls int32
+	var preferred, gotFile string
+	graph := newMockClient(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/123456/videos"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "vid_1"})
+		case strings.HasSuffix(r.URL.Path, "/vid_1/thumbnails"):
+			atomic.AddInt32(&thumbCalls, 1)
+			_ = r.ParseMultipartForm(1 << 20)
+			preferred = r.FormValue("is_preferred")
+			if f, _, err := r.FormFile("source"); err == nil {
+				b := make([]byte, 16)
+				n, _ := f.Read(b)
+				gotFile = string(b[:n])
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	cover := func(status int, ctype string) *http.Client {
+		return &http.Client{Transport: handlerRoundTripper{handler: func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", ctype)
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte("IMGBYTES"))
+		}}}
+	}
+	post := &domain.Post{MediaType: domain.MediaTypeVideo, Content: "hi", MediaURLs: []string{"https://cdn.example.com/v.mp4", "https://cdn.example.com/cover.jpg"}}
+
+	graph.WithAssetClient(cover(200, "image/jpeg"))
+	outcome, err := graph.PublishPost(context.Background(), "123456", "tok", post)
+	if err != nil || outcome.FBPostID != "vid_1" {
+		t.Fatalf("publish: %v %+v", err, outcome)
+	}
+	if thumbCalls != 1 || preferred != "true" || gotFile != "IMGBYTES" {
+		t.Fatalf("cover not uploaded as preferred thumbnail: calls=%d preferred=%q file=%q", thumbCalls, preferred, gotFile)
+	}
+
+	// A broken cover must not fail the publish (the video is already live; a retry would duplicate it).
+	graph.WithAssetClient(cover(404, "text/html"))
+	outcome, err = graph.PublishPost(context.Background(), "123456", "tok", post)
+	last := outcome.Steps[len(outcome.Steps)-1]
+	if err != nil || outcome.FBPostID != "vid_1" || last.Action != "SET_VIDEO_THUMBNAIL" || last.Error == nil {
+		t.Fatalf("cover failure must be non-fatal and logged: err=%v step=%+v", err, last)
+	}
+
+	// No cover -> no thumbnail call.
+	before := atomic.LoadInt32(&thumbCalls)
+	post.MediaURLs = post.MediaURLs[:1]
+	if _, err := graph.PublishPost(context.Background(), "123456", "tok", post); err != nil || atomic.LoadInt32(&thumbCalls) != before {
+		t.Fatalf("thumbnail called without a cover: %v", err)
+	}
+}
+
+func TestCoverFetchRejectsNonPublicHosts(t *testing.T) {
+	c := NewClient("", "")
+	for _, raw := range []string{"http://cdn.example.com/c.jpg", "https://127.0.0.1/c.jpg", "https://10.0.0.5/c.jpg", "https://169.254.169.254/latest"} {
+		if _, _, err := c.fetchCover(context.Background(), raw); err == nil {
+			t.Fatalf("fetched %s", raw)
+		}
+	}
+}

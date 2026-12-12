@@ -398,6 +398,9 @@ func NormalizeDraft(content, linkURL, mediaType string, mediaURLs []string) (str
 	if len(urls) > MaxMediaURLs {
 		return "", "", "", nil, fmt.Errorf("media_urls supports at most %d entries", MaxMediaURLs)
 	}
+	if mediaType == MediaTypeVideo && len(urls) > 2 {
+		return "", "", "", nil, errors.New("a video post takes one video and at most one cover image")
+	}
 	if len(linkURL) > 2048 {
 		return "", "", "", nil, errors.New("link_url is too long")
 	}
