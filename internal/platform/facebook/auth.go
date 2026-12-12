@@ -159,3 +159,39 @@ func (c *Client) DebugToken(ctx context.Context, targetToken, appAccessToken str
 	}
 	return info, nil
 }
+
+// UserProfile is the identity returned by `/me` for Facebook sign-in.
+type UserProfile struct {
+	ID    string
+	Name  string
+	Email string // empty when the user declined or has no confirmed email
+}
+
+// BuildSignInURL constructs the Facebook login dialog for account sign-in (identity only, no Page scopes).
+func (c *Client) BuildSignInURL(appID, redirectURI, state string) string {
+	q := url.Values{}
+	q.Set("client_id", appID)
+	q.Set("redirect_uri", redirectURI)
+	q.Set("state", state)
+	q.Set("scope", "public_profile,email")
+	q.Set("response_type", "code")
+	return fmt.Sprintf("https://www.facebook.com/%s/dialog/oauth?%s", c.version, q.Encode())
+}
+
+// FetchUserProfile reads the signed-in user's id, name and email from `/me`.
+func (c *Client) FetchUserProfile(ctx context.Context, userToken string) (*UserProfile, error) {
+	q := url.Values{}
+	q.Set("fields", "id,name,email")
+	q.Set("access_token", userToken)
+	res, _, err := c.Get(ctx, "me", q)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res["id"].(string)
+	if id == "" {
+		return nil, fmt.Errorf("missing id in /me response")
+	}
+	name, _ := res["name"].(string)
+	email, _ := res["email"].(string)
+	return &UserProfile{ID: id, Name: name, Email: email}, nil
+}

@@ -95,6 +95,10 @@ func (s *Server) handleFBOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, targetHost+"/?oauth=error&message="+url.QueryEscape("invalid or expired oauth state: "+err.Error()), http.StatusTemporaryRedirect)
 		return
 	}
+	if orgID == "" && userID == fbSignInMarker {
+		s.completeFBSignIn(w, r, code, targetHost)
+		return
+	}
 
 	ctx = domain.WithTenantContext(ctx, &domain.TenantContext{OrganizationID: orgID, UserID: userID})
 	if err := s.store.ConsumeOAuthState(ctx, oauthStateHash(state)); err != nil {
@@ -234,4 +238,85 @@ func oauthCookieName(frontendURL string) string {
 		return "__Host-postpilot-oauth-state"
 	}
 	return "postpilot_oauth_state"
+}
+
+// fbSignInMarker tags a signed OAuth state as an account sign-in (no user or workspace exists yet).
+const fbSignInMarker = "signin:facebook"
+
+// handleFBSignIn starts "Continue with Facebook". It is public and requests identity scopes only.
+func (s *Server) handleFBSignIn(w http.ResponseWriter, r *http.Request) {
+	if s.fbClient == nil || s.cfg.FBAppID == "" || s.cfg.FBAppID == "your_facebook_app_id" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "facebook sign-in is not configured"})
+		return
+	}
+	front, frontErr := url.Parse(s.cfg.FrontendURL)
+	callback, callbackErr := url.Parse(s.cfg.FBRedirectURI)
+	if frontErr != nil || callbackErr != nil || front.Host == "" || callback.Host != front.Host || callback.Scheme != front.Scheme {
+		writeJSON(w, 400, map[string]any{"error": "FB_REDIRECT_URI must use the frontend origin and /api/v1/auth/facebook/callback so the browser can bind OAuth securely"})
+		return
+	}
+	state := crypto.SignOAuthState("", fbSignInMarker, s.cfg.APIAdminKey)
+	if state == "" {
+		writeJSON(w, 503, map[string]any{"error": "cannot start secure sign-in session"})
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: oauthCookieName(s.cfg.FrontendURL), Value: state, Path: "/", MaxAge: 600, HttpOnly: true, Secure: front.Scheme == "https", SameSite: http.SameSiteLaxMode})
+	writeJSON(w, http.StatusOK, map[string]any{"oauth_login_url": s.fbClient.BuildSignInURL(s.cfg.FBAppID, s.cfg.FBRedirectURI, state)})
+}
+
+// completeFBSignIn finishes a sign-in callback. The browser-bound cookie and signed state were already verified.
+// An existing identity signs in; otherwise a user and workspace are created. A Facebook email that matches an
+// existing password account is never auto-merged, to prevent account takeover.
+func (s *Server) completeFBSignIn(w http.ResponseWriter, r *http.Request, code, targetHost string) {
+	ctx := r.Context()
+	fail := func(msg string) {
+		http.Redirect(w, r, targetHost+"/?oauth=error&message="+url.QueryEscape(msg), http.StatusTemporaryRedirect)
+	}
+	if code == "" {
+		fail("missing oauth code parameter")
+		return
+	}
+	userToken, err := s.fbClient.ExchangeCodeForUserToken(ctx, s.cfg.FBAppID, s.cfg.FBAppSecret, s.cfg.FBRedirectURI, code)
+	if err != nil {
+		fail("Facebook token exchange failed; please try again")
+		return
+	}
+	profile, err := s.fbClient.FetchUserProfile(ctx, userToken)
+	if err != nil {
+		fail("cannot read your Facebook profile; please try again")
+		return
+	}
+
+	user, _ := s.store.GetUserByIdentity(ctx, "facebook", profile.ID)
+	if user == nil {
+		email := strings.ToLower(strings.TrimSpace(profile.Email))
+		if email == "" {
+			email = "fb_" + profile.ID + "@facebook.invalid"
+		}
+		if existing, _ := s.store.GetUserByEmail(ctx, email); existing != nil {
+			fail("An account with this email already exists. Sign in with your password instead.")
+			return
+		}
+		name := strings.TrimSpace(profile.Name)
+		orgName := "My Workspace"
+		if name != "" {
+			orgName = name + "'s Team"
+		}
+		user, _, err = s.store.RegisterAccountWithIdentity(ctx, &domain.User{Email: email, FullName: name, IsActive: true}, orgName, "facebook", profile.ID)
+		if err != nil {
+			fail("cannot provision account; please retry")
+			return
+		}
+	}
+	if !user.IsActive {
+		fail("account is disabled")
+		return
+	}
+	token, orgs, _, msg := s.issueSession(ctx, user)
+	if msg != "" {
+		fail(msg)
+		return
+	}
+	// Token goes in the URL fragment so it is never sent to servers or logged in access logs.
+	http.Redirect(w, r, targetHost+"/#fb_token="+url.QueryEscape(token)+"&org="+url.QueryEscape(orgs[0].ID), http.StatusTemporaryRedirect)
 }

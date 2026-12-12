@@ -30,6 +30,9 @@ func TenantFromContext(ctx context.Context) *domain.TenantContext {
 // Store defines the storage Output Port interface for the entire system.
 type Store interface {
 	RegisterAccount(ctx context.Context, user *domain.User, orgName string) (*domain.User, *domain.Organization, error)
+	// RegisterAccountWithIdentity provisions user + workspace and links an external identity atomically.
+	RegisterAccountWithIdentity(ctx context.Context, user *domain.User, orgName, provider, providerUserID string) (*domain.User, *domain.Organization, error)
+	GetUserByIdentity(ctx context.Context, provider, providerUserID string) (*domain.User, error)
 	CreateOAuthState(ctx context.Context, hash string, expires time.Time) error
 	ConsumeOAuthState(ctx context.Context, hash string) error
 	Ping(ctx context.Context) error
@@ -1532,6 +1535,7 @@ type InMemoryStore struct {
 	mu                      sync.RWMutex
 	users                   map[string]*domain.User
 	usersByEmail            map[string]string // email -> user.ID
+	identities              map[string]string // provider\x00providerUserID -> user.ID
 	organizations           map[string]*domain.Organization
 	members                 map[string]*domain.OrganizationMember     // member.ID -> member
 	invitations             map[string]*domain.OrganizationInvitation // token_hash -> invitation
@@ -1553,6 +1557,7 @@ func NewInMemoryStore() *InMemoryStore {
 	s := &InMemoryStore{
 		users:                   make(map[string]*domain.User),
 		usersByEmail:            make(map[string]string),
+		identities:              make(map[string]string),
 		organizations:           make(map[string]*domain.Organization),
 		members:                 make(map[string]*domain.OrganizationMember),
 		invitations:             make(map[string]*domain.OrganizationInvitation),
@@ -2851,6 +2856,18 @@ func (m *InMemoryStore) ClaimLegacyWorkspace(ctx context.Context, userID string)
 }
 
 func (s *PostgresStore) RegisterAccount(ctx context.Context, user *domain.User, orgName string) (*domain.User, *domain.Organization, error) {
+	return s.RegisterAccountWithIdentity(ctx, user, orgName, "", "")
+}
+
+func (s *PostgresStore) GetUserByIdentity(ctx context.Context, provider, providerUserID string) (*domain.User, error) {
+	var id string
+	if err := s.db.QueryRowContext(ctx, "SELECT user_id FROM user_identities WHERE provider=$1 AND provider_user_id=$2", provider, providerUserID).Scan(&id); err != nil {
+		return nil, err
+	}
+	return s.GetUserByID(ctx, id)
+}
+
+func (s *PostgresStore) RegisterAccountWithIdentity(ctx context.Context, user *domain.User, orgName, provider, providerUserID string) (*domain.User, *domain.Organization, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, err
@@ -2871,17 +2888,42 @@ func (s *PostgresStore) RegisterAccount(ctx context.Context, user *domain.User, 
 	if _, err = tx.ExecContext(ctx, "INSERT INTO organization_members(organization_id,user_id,org_role) VALUES($1,$2,'OWNER')", org.ID, user.ID); err != nil {
 		return nil, nil, err
 	}
+	if provider != "" {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO user_identities(provider,provider_user_id,user_id) VALUES($1,$2,$3)", provider, providerUserID, user.ID); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, nil, err
 	}
 	return user, org, nil
 }
 func (m *InMemoryStore) RegisterAccount(ctx context.Context, user *domain.User, orgName string) (*domain.User, *domain.Organization, error) {
+	return m.RegisterAccountWithIdentity(ctx, user, orgName, "", "")
+}
+
+func (m *InMemoryStore) GetUserByIdentity(ctx context.Context, provider, providerUserID string) (*domain.User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	id, ok := m.identities[provider+"\x00"+providerUserID]
+	if !ok {
+		return nil, errors.New("identity not found")
+	}
+	cp := *m.users[id]
+	return &cp, nil
+}
+
+func (m *InMemoryStore) RegisterAccountWithIdentity(ctx context.Context, user *domain.User, orgName, provider, providerUserID string) (*domain.User, *domain.Organization, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	email := strings.ToLower(user.Email)
 	if _, exists := m.usersByEmail[email]; exists {
 		return nil, nil, errors.New("email already registered")
+	}
+	if provider != "" {
+		if _, exists := m.identities[provider+"\x00"+providerUserID]; exists {
+			return nil, nil, errors.New("identity already linked")
+		}
 	}
 	now := time.Now().UTC()
 	user.ID = newUUID()
@@ -2896,6 +2938,9 @@ func (m *InMemoryStore) RegisterAccount(ctx context.Context, user *domain.User, 
 	m.usersByEmail[email] = user.ID
 	m.organizations[org.ID] = &copyOrg
 	m.members[member.ID] = member
+	if provider != "" {
+		m.identities[provider+"\x00"+providerUserID] = user.ID
+	}
 	return user, org, nil
 }
 func (s *PostgresStore) CreateOAuthState(ctx context.Context, hash string, expires time.Time) error {

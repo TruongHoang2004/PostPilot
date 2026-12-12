@@ -31,6 +31,10 @@ func (s *Server) handleAuthRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+	if strings.HasSuffix(req.Email, "@facebook.invalid") {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "this email domain is reserved"})
+		return
+	}
 	if req.Email == "" || !strings.Contains(req.Email, "@") || len(req.Password) < 12 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "valid email and password of at least 12 characters are required"})
 		return
@@ -110,12 +114,25 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	orgs, err := s.store.ListUserOrganizations(ctx, user.ID)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to list organizations"})
+	token, orgs, status, msg := s.issueSession(ctx, user)
+	if msg != "" {
+		writeJSON(w, status, map[string]any{"error": msg})
 		return
 	}
 
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token":         token,
+		"user":          user,
+		"organizations": orgs,
+	})
+}
+
+// issueSession signs a JWT scoped to the user's primary workspace. On failure it returns an HTTP status and message.
+func (s *Server) issueSession(ctx context.Context, user *domain.User) (token string, orgs []domain.Organization, status int, msg string) {
+	orgs, err := s.store.ListUserOrganizations(ctx, user.ID)
+	if err != nil {
+		return "", nil, http.StatusInternalServerError, "failed to list organizations"
+	}
 	primaryOrgID := ""
 	primaryRole := domain.OrgRoleMember
 	if len(orgs) > 0 {
@@ -128,32 +145,21 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-
 	if primaryOrgID == "" {
-		writeJSON(w, 403, map[string]any{"error": "account has no workspace; contact administrator"})
-		return
+		return "", nil, 403, "account has no workspace; contact administrator"
 	}
-
-	claims := crypto.JWTClaims{
+	token, err = crypto.SignJWT(crypto.JWTClaims{
 		UserID:         user.ID,
 		Email:          user.Email,
 		OrganizationID: primaryOrgID,
 		OrgRole:        string(primaryRole),
 		Exp:            time.Now().Add(7 * 24 * time.Hour).Unix(),
 		Iat:            time.Now().Unix(),
-	}
-
-	token, err := crypto.SignJWT(claims, s.cfg.APIAdminKey)
+	}, s.cfg.APIAdminKey)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to sign jwt token"})
-		return
+		return "", nil, http.StatusInternalServerError, "failed to sign jwt token"
 	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"token":         token,
-		"user":          user,
-		"organizations": orgs,
-	})
+	return token, orgs, 0, ""
 }
 
 // handleAuthMe returns current authenticated identity, scoped organization, and member details.
