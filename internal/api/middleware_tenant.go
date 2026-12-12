@@ -15,7 +15,7 @@ import (
 // tenantMiddleware requires an authenticated, active user and current organization membership.
 func (s *Server) tenantMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		public := r.Method == http.MethodOptions || (r.Method == http.MethodPost && (r.URL.Path == "/api/v1/auth/login" || r.URL.Path == "/api/v1/auth/register")) || (r.Method == http.MethodGet && (r.URL.Path == "/healthz" || r.URL.Path == "/api/v1/auth/facebook/callback")) || r.URL.Path == "/api/v1/webhooks/facebook"
+		public := r.Method == http.MethodOptions || (r.Method == http.MethodPost && (r.URL.Path == "/api/v1/auth/login" || r.URL.Path == "/api/v1/auth/register")) || (r.Method == http.MethodGet && (r.URL.Path == "/healthz" || r.URL.Path == "/api/v1/auth/facebook/callback" || r.URL.Path == "/api/v1/auth/facebook/signin")) || r.URL.Path == "/api/v1/webhooks/facebook"
 		if public {
 			next.ServeHTTP(w, r)
 			return

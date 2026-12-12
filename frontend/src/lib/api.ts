@@ -386,6 +386,15 @@ export const api = {
     return handleResponse(res);
   },
 
+  /** Public: starts "Continue with Facebook" (identity only). Returns the Meta dialog URL. */
+  async getFBSignInUrl(): Promise<string> {
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/auth/facebook/signin`, {
+      cache: "no-store",
+    });
+    const data = await handleResponse<{ oauth_login_url: string }>(res);
+    return data.oauth_login_url;
+  },
+
   async getFBOAuthLoginUrl(): Promise<string> {
     const res = await fetchWithIdentity(`${API_BASE}/api/v1/auth/facebook/login`, {
       cache: "no-store",

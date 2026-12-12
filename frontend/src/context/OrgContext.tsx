@@ -73,6 +73,13 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
     } finally { if (epoch === generation.current) setLoading(false); }
   }, [reset]);
   useEffect(() => {
+    // Facebook sign-in returns the session in the URL fragment (never sent to servers); consume and clear it.
+    if (typeof window !== "undefined" && window.location.hash.includes("fb_token=")) {
+      const hash = new URLSearchParams(window.location.hash.slice(1));
+      const token = hash.get("fb_token"), org = hash.get("org");
+      window.history.replaceState({}, "", window.location.pathname + window.location.search);
+      if (token) { api.setToken(token); if (org) api.setActiveOrgId(org); }
+    }
     refreshOrgs();
     const expired = () => { reset(); setLoading(false); };
     window.addEventListener("postpilot-session-expired", expired);
