@@ -383,7 +383,7 @@ func (s *Server) startFBIdentityFlow(w http.ResponseWriter, marker, userID strin
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: oauthCookieName(s.cfg.FrontendURL), Value: state, Path: "/", MaxAge: 600, HttpOnly: true, Secure: front.Scheme == "https", SameSite: http.SameSiteLaxMode})
-	writeJSON(w, http.StatusOK, map[string]any{"oauth_login_url": s.fbClient.BuildSignInURL(s.cfg.FBAppID, s.cfg.FBRedirectURI, state)})
+	writeJSON(w, http.StatusOK, map[string]any{"oauth_login_url": s.fbClient.BuildSignInURL(s.cfg.FBAppID, s.cfg.FBRedirectURI, state, s.cfg.FBLoginConfigID)})
 }
 
 // completeFBLink attaches the Facebook account to the user who started the flow. The user is taken from the
