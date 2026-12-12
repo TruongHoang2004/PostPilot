@@ -133,13 +133,21 @@ func (s *Server) handleFBOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	savedChannels, err := s.exchangeAndSaveFacebookChannels(ctx, shortUserToken, orgID)
+	savedChannels, taken, err := s.exchangeAndSaveFacebookChannels(ctx, shortUserToken, orgID, userID)
 	if err != nil {
 		http.Redirect(w, r, targetHost+"/?oauth=error&message="+url.QueryEscape(err.Error()), http.StatusTemporaryRedirect)
 		return
 	}
+	if len(savedChannels) == 0 && len(taken) > 0 {
+		http.Redirect(w, r, targetHost+"/?oauth=error&message="+url.QueryEscape(takenMessage(taken)), http.StatusTemporaryRedirect)
+		return
+	}
 
-	http.Redirect(w, r, fmt.Sprintf("%s/?oauth=success&count=%d", targetHost, len(savedChannels)), http.StatusTemporaryRedirect)
+	redirect := fmt.Sprintf("%s/?oauth=success&count=%d", targetHost, len(savedChannels))
+	if len(taken) > 0 {
+		redirect += "&skipped=" + url.QueryEscape(strings.Join(taken, ", "))
+	}
+	http.Redirect(w, r, redirect, http.StatusTemporaryRedirect)
 }
 
 // handleFBExchangeUserToken receives `short_lived_user_token` and exchanges it for Permanent Page Access Tokens,
@@ -154,7 +162,7 @@ func (s *Server) handleFBExchangeUserToken(w http.ResponseWriter, r *http.Reques
 	}
 
 	tc := domain.TenantFromContext(r.Context())
-	savedChannels, err := s.exchangeAndSaveFacebookChannels(r.Context(), strings.TrimSpace(body.ShortLivedUserToken), tc.OrganizationID)
+	savedChannels, taken, err := s.exchangeAndSaveFacebookChannels(r.Context(), strings.TrimSpace(body.ShortLivedUserToken), tc.OrganizationID, tc.UserID)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
@@ -164,38 +172,66 @@ func (s *Server) handleFBExchangeUserToken(w http.ResponseWriter, r *http.Reques
 		"message":        "Permanent Channel Access Tokens synchronized and encrypted successfully",
 		"imported_count": len(savedChannels),
 		"channels":       savedChannels,
+		"skipped_pages":  taken,
 	})
 }
 
-func (s *Server) exchangeAndSaveFacebookChannels(ctx context.Context, shortUserToken, orgID string) ([]*domain.Channel, error) {
+// takenMessage explains that Pages already belong to another workspace.
+func takenMessage(names []string) string {
+	return "Các Fanpage sau đã được liên kết với một workspace khác nên không thể kết nối lại: " + strings.Join(names, ", ")
+}
+
+// exchangeAndSaveFacebookChannels connects every Page the Facebook user manages to the workspace and records
+// which Facebook account and PostPilot user did it. Pages already connected to another workspace are skipped
+// and returned by name (a Page belongs to one workspace only).
+func (s *Server) exchangeAndSaveFacebookChannels(ctx context.Context, shortUserToken, orgID, connectedByUserID string) (saved []*domain.Channel, taken []string, err error) {
 	if s.fbClient == nil {
-		return nil, errors.New("facebook client is not configured")
+		return nil, nil, errors.New("facebook client is not configured")
 	}
 	if orgID == "" {
-		return nil, errors.New("organization is required")
+		return nil, nil, errors.New("organization is required")
 	}
 	longUserToken := shortUserToken
 
 	if s.cfg.FBAppID != "" && s.cfg.FBAppSecret != "" && s.cfg.FBAppID != "your_facebook_app_id" {
 		exchanged, err := s.fbClient.ExchangeShortToLongLivedUserToken(ctx, s.cfg.FBAppID, s.cfg.FBAppSecret, shortUserToken)
 		if err != nil {
-			return nil, errors.New("Facebook token exchange failed; verify the app configuration and reconnect")
+			return nil, nil, errors.New("Facebook token exchange failed; verify the app configuration and reconnect")
 		}
 		longUserToken = exchanged
 	}
 
-	managedPages, err := s.fbClient.FetchManagedPages(ctx, longUserToken)
-	if err != nil {
-		return nil, errors.New("cannot load Facebook Pages; reconnect and verify Page permissions")
+	// Best effort: a failure here must not block connecting the Pages (they then keep any earlier connection).
+	connectionID := ""
+	if accountID, accountName, accErr := s.fbClient.FetchAccount(ctx, longUserToken); accErr == nil && accountID != "" {
+		conn, err := s.store.UpsertConnection(ctx, &domain.ChannelConnection{
+			Platform: domain.PlatformFacebook, AccountID: accountID, AccountName: accountName, ConnectedByUserID: connectedByUserID,
+		})
+		if err != nil {
+			return nil, nil, errors.New("cannot record the Facebook connection; retry after storage is available")
+		}
+		connectionID = conn.ID
 	}
 
-	var savedChannels []*domain.Channel
+	managedPages, err := s.fbClient.FetchManagedPages(ctx, longUserToken)
+	if err != nil {
+		return nil, nil, errors.New("cannot load Facebook Pages; reconnect and verify Page permissions")
+	}
+
 	for _, mp := range managedPages {
+		owner, err := s.store.FindChannelOrganization(ctx, domain.PlatformFacebook, mp.PageID)
+		if err != nil {
+			return saved, taken, fmt.Errorf("connected %d Pages; cannot check Page %s; retry after storage is available", len(saved), mp.PageID)
+		}
+		if owner != "" && owner != orgID {
+			taken = append(taken, mp.PageName)
+			continue
+		}
 		encToken, err := s.cipher.Encrypt(mp.AccessToken)
 		if err != nil {
-			return savedChannels, fmt.Errorf("connected %d Pages; cannot encrypt credential for Page %s", len(savedChannels), mp.PageID)
+			return saved, taken, fmt.Errorf("connected %d Pages; cannot encrypt credential for Page %s", len(saved), mp.PageID)
 		}
-		saved, err := s.store.UpsertChannel(ctx, &domain.Channel{
+		ch, err := s.store.UpsertChannel(ctx, &domain.Channel{
 			OrganizationID:       orgID,
 			Platform:             domain.PlatformFacebook,
 			ExternalID:           mp.PageID,
@@ -204,14 +240,15 @@ func (s *Server) exchangeAndSaveFacebookChannels(ctx context.Context, shortUserT
 			EncryptedAccessToken: encToken,
 			TokenStatus:          domain.TokenStatusActive,
 			IsActive:             true,
+			ConnectionID:         connectionID,
 		})
 		if err != nil {
-			return savedChannels, fmt.Errorf("connected %d Pages; could not save Page %s; retry after storage is available", len(savedChannels), mp.PageID)
+			return saved, taken, fmt.Errorf("connected %d Pages; could not save Page %s; retry after storage is available", len(saved), mp.PageID)
 		}
-		saved.MaskedToken = crypto.MaskToken(mp.AccessToken)
-		savedChannels = append(savedChannels, saved)
+		ch.MaskedToken = crypto.MaskToken(mp.AccessToken)
+		saved = append(saved, ch)
 	}
-	return savedChannels, nil
+	return saved, taken, nil
 }
 
 // handleFBWebhookVerify verifies Meta Webhook challenge (`hub.challenge`).
