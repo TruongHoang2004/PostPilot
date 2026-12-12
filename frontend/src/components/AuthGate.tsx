@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { FACEBOOK_SIGNIN_ENABLED } from "@/lib/features";
 import { useOrg } from "@/context/OrgContext";
 
 export function AuthGate() {
@@ -39,12 +40,14 @@ export function AuthGate() {
         <label className="dispatch-field block text-sm">Mật khẩu<input type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete={register ? "new-password" : "current-password"} minLength={register ? 12 : undefined} required className="mt-1 w-full rounded-md border p-3" /></label>
         {register && <p className="text-xs text-slate-500">Ít nhất 12 ký tự. Tài khoản mới có workspace riêng; dữ liệu cũ không tự chuyển sang.</p>}
         <button disabled={busy} className="dispatch-button primary w-full bg-blue-600 p-3 rounded-md font-medium text-white">{busy ? "Đang xử lý…" : register ? "Tạo tài khoản" : "Đăng nhập"}</button>
+        {FACEBOOK_SIGNIN_ENABLED && <>
         <div className="flex items-center gap-3 text-xs text-slate-500"><span className="h-px flex-1 bg-slate-200" />hoặc<span className="h-px flex-1 bg-slate-200" /></div>
         <button type="button" disabled={busy} onClick={async () => {
           setBusy(true); setError("");
           try { window.location.href = await api.getFBSignInUrl(); }
           catch (e) { setError(e instanceof Error ? e.message : "Không thể bắt đầu đăng nhập Facebook"); setBusy(false); }
         }} className="w-full rounded-md border p-3 font-medium">Tiếp tục với Facebook</button>
+        </>}
         <button type="button" onClick={() => { setRegister(!register); setError(""); }} className="w-full text-sm text-blue-600">{register ? "Đã có tài khoản? Đăng nhập" : "Chưa có tài khoản? Đăng ký"}</button>
       </form>}
       <nav className="mt-8 flex flex-wrap gap-x-4 gap-y-2 text-xs dispatch-muted"><Link href="/privacy">Quyền riêng tư</Link><Link href="/terms">Điều khoản</Link><Link href="/data-deletion">Xóa dữ liệu</Link></nav>
