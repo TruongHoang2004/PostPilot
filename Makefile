@@ -1,4 +1,4 @@
-.PHONY: build test migrate-up migrate-down migrate-status run-api run-worker docker-up docker-down
+.PHONY: build test migrate-up migrate-down migrate-status run-api run-worker run-mcp docker-up docker-down
 
 # Build tất cả các binary Golang vào thư mục ./bin
 build:
@@ -6,6 +6,7 @@ build:
 	go build -o bin/fb-api ./cmd/api
 	go build -o bin/fb-worker ./cmd/worker
 	go build -o bin/fb-migrate ./cmd/migrate
+	go build -o bin/fb-mcp ./cmd/mcp
 
 # Chạy toàn bộ Unit Test & End-to-End Test
 test:
@@ -30,6 +31,10 @@ run-api:
 # Chạy Background Worker & Scheduler ở local
 run-worker:
 	go run ./cmd/worker
+
+# Chạy MCP server (stdio) cho AI client; cần POSTPILOT_EMAIL / POSTPILOT_PASSWORD, xem docs/MCP_SERVER.md
+run-mcp:
+	go run ./cmd/mcp
 
 # Chạy Next.js Studio Frontend ở chế độ dev (Port 3000)
 frontend-dev:

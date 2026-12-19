@@ -14,7 +14,8 @@ COPY cmd ./cmd
 # Build 3 static binaries tối ưu dung lượng
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/fb-api ./cmd/api && \
     CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/fb-worker ./cmd/worker && \
-    CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/fb-migrate ./cmd/migrate
+    CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/fb-migrate ./cmd/migrate && \
+    CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/fb-mcp ./cmd/mcp
 
 # ============================================================================
 # Stage 2: Minimal Production Runtime Image
@@ -28,6 +29,7 @@ WORKDIR /app
 COPY --from=builder /out/fb-api /app/fb-api
 COPY --from=builder /out/fb-worker /app/fb-worker
 COPY --from=builder /out/fb-migrate /app/fb-migrate
+COPY --from=builder /out/fb-mcp /app/fb-mcp
 
 EXPOSE 8080
 
