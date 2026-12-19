@@ -25,6 +25,7 @@ Hệ thống **PostPilot** chuẩn Production được xây dựng theo kiến t
 3. **[Hướng dẫn Triển khai VPS 2-Stack (`docs/DEPLOY_VPS.md`)](docs/DEPLOY_VPS.md)**: Kiến trúc triển khai tách biệt Stack Hạ tầng dùng chung (`/opt/infra`) và Stack Ứng dụng (`/opt/postpilot`), cấu hình Nginx Gateway và cấp chứng chỉ SSL Let's Encrypt.
 4. **[Hướng dẫn Setup Meta App & Lấy Token Vĩnh Viễn (`docs/META_SETUP_GUIDE.md`)](docs/META_SETUP_GUIDE.md)**: Từng bước cấu hình trên `developers.facebook.com` và cách dùng API của hệ thống để đổi sang **Permanent Page Access Token** (không bao giờ hết hạn).
 5. **[Sổ tay Vận hành & Đưa lên Cloud (`docs/OPERATIONS_RUNBOOK.md`)](docs/OPERATIONS_RUNBOOK.md)**: Hướng dẫn vận hành, cách scale nhiều Worker, bảng tra cứu mã lỗi và cảnh báo Telegram.
+6. **[MCP Server cho AI client (`docs/MCP_SERVER.md`)](docs/MCP_SERVER.md)**: Chạy `bin/fb-mcp` (stdio) để Claude Code / Claude Desktop quản lý kênh, lên lịch, duyệt và theo dõi bài đăng; có chế độ chỉ đọc và cổng xác nhận cho `publish_now`.
 
 ---
 

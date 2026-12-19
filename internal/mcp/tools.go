@@ -1,0 +1,260 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// Tool is one MCP tool backed by a single PostPilot REST endpoint.
+type Tool struct {
+	Name        string
+	Description string
+	Write       bool // mutating: hidden in read-only mode
+
+	method   string
+	path     string   // may contain {id}
+	pathArgs []string // arguments substituted into path (URL-escaped)
+	query    []string // arguments sent as query parameters
+	body     []string // arguments sent in the JSON body
+	bodyAll  bool     // send every non-path, non-query argument as the body
+	confirm  bool     // requires "confirm": true
+
+	props    map[string]any
+	required []string
+}
+
+func (t Tool) schema() map[string]any {
+	props := map[string]any{}
+	for k, v := range t.props {
+		props[k] = v
+	}
+	required := append([]string{}, t.required...)
+	if t.confirm {
+		props["confirm"] = boolean("Must be true to proceed. This action has a public, hard-to-undo effect.")
+		required = append(required, "confirm")
+	}
+	s := map[string]any{"type": "object", "properties": props}
+	if len(required) > 0 {
+		s["required"] = required
+	}
+	return s
+}
+
+func (t Tool) run(ctx context.Context, c *Client, args map[string]any) (string, error) {
+	for _, k := range t.required {
+		if v, ok := args[k]; !ok || v == nil || v == "" {
+			return "", fmt.Errorf("missing required argument %q", k)
+		}
+	}
+	if t.confirm {
+		if ok, _ := args["confirm"].(bool); !ok {
+			return "", fmt.Errorf("refused: set confirm=true to run %s (this has a public, hard-to-undo effect)", t.Name)
+		}
+	}
+	path := t.path
+	used := map[string]bool{"confirm": true}
+	for _, k := range t.pathArgs {
+		v := argString(args[k])
+		if v == "" {
+			return "", fmt.Errorf("missing required argument %q", k)
+		}
+		path = strings.ReplaceAll(path, "{"+k+"}", url.PathEscape(v))
+		used[k] = true
+	}
+	q := url.Values{}
+	for _, k := range t.query {
+		used[k] = true
+		if v := argString(args[k]); v != "" {
+			q.Set(k, v)
+		}
+	}
+	var body any
+	if t.bodyAll || len(t.body) > 0 {
+		m := map[string]any{}
+		if t.bodyAll {
+			for k, v := range args {
+				if !used[k] {
+					m[k] = v
+				}
+			}
+		} else {
+			for _, k := range t.body {
+				if v, ok := args[k]; ok {
+					m[k] = v
+				}
+			}
+		}
+		// Publishing immediately is only possible through the gated publish_now tool.
+		delete(m, "publish_now")
+		body = m
+	}
+	status, data, err := c.Do(ctx, t.method, path, q, body)
+	if err != nil {
+		return "", err
+	}
+	text := strings.TrimSpace(string(data))
+	if status >= http.StatusBadRequest {
+		return "", fmt.Errorf("PostPilot API returned HTTP %d: %s", status, text)
+	}
+	if text == "" {
+		text = `{"ok":true}`
+	}
+	return text, nil
+}
+
+func argString(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case bool:
+		return strconv.FormatBool(x)
+	default:
+		b, _ := json.Marshal(x)
+		return string(b)
+	}
+}
+
+// Schema helpers.
+func str(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
+func integer(desc string) map[string]any {
+	return map[string]any{"type": "integer", "description": desc}
+}
+func boolean(desc string) map[string]any {
+	return map[string]any{"type": "boolean", "description": desc}
+}
+func strList(desc string) map[string]any {
+	return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": desc}
+}
+func object(desc string) map[string]any { return map[string]any{"type": "object", "description": desc} }
+
+const mediaTypes = "media_type: NONE (text), LINK (needs link_url), IMAGE (1 url), ALBUM (several image urls), VIDEO, REEL (video url)."
+
+func postFields() map[string]any {
+	return map[string]any{
+		"channel_id":          str("Target channel (Facebook Page) id. Use list_channels to find ids."),
+		"channel_ids":         strList("Several target channels; creates one post per channel (fan-out batch)."),
+		"channel_group_id":    str("Target a whole channel group (fan-out)."),
+		"content":             str("Post text (max 63206 characters)."),
+		"link_url":            str("Link to attach when media_type is LINK."),
+		"media_type":          str("One of NONE, LINK, IMAGE, ALBUM, VIDEO, REEL."),
+		"media_urls":          strList("Public media URLs matching media_type (max 10)."),
+		"scheduled_at":        str("RFC3339 time, e.g. 2026-12-24T09:00:00+07:00. Omit to save a draft."),
+		"max_retries":         integer("Publish retry budget (default server-side)."),
+		"submit_for_approval": boolean("Send into the approval queue instead of scheduling directly."),
+	}
+}
+
+func allTools() []Tool {
+	idProp := func(what string) map[string]any { return map[string]any{"id": str(what)} }
+	return []Tool{
+		// ---- read-only ----
+		{Name: "list_channels", Description: "List connected channels (Facebook Pages) in the current workspace, with token status. Channel ids are needed to create posts.",
+			method: http.MethodGet, path: "/api/v1/channels"},
+		{Name: "list_channel_groups", Description: "List channel groups (named sets of channels) in the workspace.",
+			method: http.MethodGet, path: "/api/v1/channel-groups"},
+		{Name: "get_stats", Description: "Workspace publishing statistics (counts by status).",
+			method: http.MethodGet, path: "/api/v1/stats"},
+		{Name: "list_posts", Description: "List posts. Filter by status (DRAFT, SCHEDULED, PENDING_APPROVAL, REJECTED, FAILED, PUBLISHED, CANCELLED or ALL), channel, batch and a [from, to) window on scheduled_at (RFC3339). Limit default 50, max 500.",
+			method: http.MethodGet, path: "/api/v1/posts",
+			query: []string{"status", "channel_id", "batch_id", "from", "to", "limit", "offset"},
+			props: map[string]any{
+				"status": str("Post status filter, or ALL."), "channel_id": str("Only this channel."),
+				"batch_id": str("Only this batch."), "from": str("RFC3339 inclusive lower bound on scheduled_at."),
+				"to": str("RFC3339 exclusive upper bound on scheduled_at."), "limit": integer("Page size (max 500)."),
+				"offset": integer("Page offset."),
+			}},
+		{Name: "get_post", Description: "Get one post with its full publish_logs history (HTTP status, error codes, durations).",
+			method: http.MethodGet, path: "/api/v1/posts/{id}", pathArgs: []string{"id"},
+			props: idProp("Post id."), required: []string{"id"}},
+		{Name: "get_batch", Description: "Get a bulk/fan-out batch and the posts that belong to it.",
+			method: http.MethodGet, path: "/api/v1/posts/batches/{id}", pathArgs: []string{"id"},
+			props: idProp("Batch id."), required: []string{"id"}},
+		{Name: "list_library", Description: "List reusable ready-made posts in the content library (archived=true shows already-published items).",
+			method: http.MethodGet, path: "/api/v1/library",
+			query: []string{"archived", "unscheduled", "channel_id", "q", "limit", "offset"},
+			props: map[string]any{
+				"archived": boolean("Show the published archive instead."), "unscheduled": boolean("Only items not yet scheduled."),
+				"channel_id": str("Only this channel."), "q": str("Search text."), "limit": integer("Page size (max 100)."),
+				"offset": integer("Page offset."),
+			}},
+
+		// ---- write ----
+		{Name: "create_post", Write: true,
+			Description: "Create a post on one or more channels. With scheduled_at it is scheduled; without it a draft is saved. It cannot publish immediately (use publish_now on the created post). " + mediaTypes + " Editors on approval-required groups land in PENDING_APPROVAL automatically.",
+			method:      http.MethodPost, path: "/api/v1/posts", body: []string{"channel_id", "channel_ids", "channel_group_id", "content", "link_url", "media_type", "media_urls", "scheduled_at", "max_retries", "submit_for_approval"},
+			props: postFields()},
+		{Name: "update_post", Write: true,
+			Description: "Edit a DRAFT, SCHEDULED, PENDING_APPROVAL or FAILED post (content, link, media, schedule). A FAILED post returns to SCHEDULED only when a new scheduled_at is given.",
+			method:      http.MethodPatch, path: "/api/v1/posts/{id}", pathArgs: []string{"id"},
+			body: []string{"scheduled_at", "content", "link_url", "media_type", "media_urls"},
+			props: map[string]any{
+				"id": str("Post id."), "scheduled_at": str("New RFC3339 time."), "content": str("New text."),
+				"link_url": str("New link."), "media_type": str("New media type."), "media_urls": strList("New media URLs."),
+			}, required: []string{"id"}},
+		{Name: "cancel_post", Write: true,
+			Description: "Cancel a DRAFT, SCHEDULED or FAILED post so it will not be published.",
+			method:      http.MethodPost, path: "/api/v1/posts/{id}/cancel", pathArgs: []string{"id"},
+			props: idProp("Post id."), required: []string{"id"}},
+		{Name: "unschedule_post", Write: true,
+			Description: "Take a scheduled post off the calendar and keep its content as a draft.",
+			method:      http.MethodPost, path: "/api/v1/posts/{id}/unschedule", pathArgs: []string{"id"},
+			props: idProp("Post id."), required: []string{"id"}},
+		{Name: "submit_for_approval", Write: true,
+			Description: "Submit a DRAFT or REJECTED post for editorial approval; optionally update content/scheduled_at first.",
+			method:      http.MethodPost, path: "/api/v1/posts/{id}/submit-approval", pathArgs: []string{"id"},
+			body:     []string{"content", "scheduled_at"},
+			props:    map[string]any{"id": str("Post id."), "content": str("Optional replacement text."), "scheduled_at": str("Optional RFC3339 time.")},
+			required: []string{"id"}},
+		{Name: "review_post", Write: true,
+			Description: "Approve or reject a PENDING_APPROVAL post (needs APPROVER/MANAGER or org admin rights). Approving lets it be published on schedule.",
+			method:      http.MethodPost, path: "/api/v1/posts/{id}/review", pathArgs: []string{"id"},
+			body: []string{"action", "note", "apply_to_batch"},
+			props: map[string]any{
+				"id": str("Post id."), "action": map[string]any{"type": "string", "enum": []string{"APPROVED", "REJECTED"}, "description": "Decision."},
+				"note": str("Reviewer note."), "apply_to_batch": boolean("Apply the decision to every pending post in the batch."),
+			}, required: []string{"id", "action"}},
+		{Name: "bulk_preview", Write: false,
+			Description: "Dry run for bulk_create: computes the schedule for many posts (writes nothing). Body: items[] (content, media_type, media_urls, optional scheduled_at), targets (channel_id | channel_ids | channel_group_id), schedule_plan {start_date YYYY-MM-DD, timezone, time_slots[\"09:00\"], weekdays[1-7], min_gap_minutes, avoid_conflicts}. Limits: 100 items, 500 posts.",
+			method:      http.MethodPost, path: "/api/v1/posts/bulk/preview", bodyAll: true, props: bulkFields()},
+		{Name: "bulk_create", Write: true,
+			Description: "Create and schedule many posts in one transaction (all or nothing). Same arguments as bulk_preview, plus name and submit_for_approval. Run bulk_preview first. publish_now is not allowed in bulk.",
+			method:      http.MethodPost, path: "/api/v1/posts/bulk", bodyAll: true, props: bulkFields()},
+		{Name: "schedule_library_item", Write: true,
+			Description: "Schedule a content-library item onto channels at a given time (scheduled_at is required).",
+			method:      http.MethodPost, path: "/api/v1/library/{id}/schedule", pathArgs: []string{"id"},
+			body: []string{"channel_id", "channel_ids", "channel_group_id", "scheduled_at", "delete_after_publish", "submit_for_approval", "max_retries"},
+			props: map[string]any{
+				"id": str("Library item id."), "channel_id": str("Target channel."), "channel_ids": strList("Target channels."),
+				"channel_group_id": str("Target group."), "scheduled_at": str("RFC3339 time (required)."),
+				"delete_after_publish": boolean("Archive the library item after the first successful publish."),
+				"submit_for_approval":  boolean("Send into the approval queue."), "max_retries": integer("Retry budget."),
+			}, required: []string{"id", "scheduled_at"}},
+		{Name: "publish_now", Write: true, confirm: true,
+			Description: "PUBLISH A POST TO FACEBOOK RIGHT NOW. This is public and cannot be undone by this server. Only use when the user explicitly asked to publish immediately. With sync=true waits for the result.",
+			method:      http.MethodPost, path: "/api/v1/posts/{id}/publish-now", pathArgs: []string{"id"},
+			query: []string{"sync"},
+			props: map[string]any{"id": str("Post id."), "sync": boolean("Wait for the publish result.")}, required: []string{"id"}},
+	}
+}
+
+func bulkFields() map[string]any {
+	return map[string]any{
+		"name":                str("Batch name (max 255 chars)."),
+		"channel_id":          str("Target channel."),
+		"channel_ids":         strList("Target channels (each item is fanned out to all)."),
+		"channel_group_id":    str("Target group."),
+		"items":               map[string]any{"type": "array", "items": object("{content, media_type, media_urls, link_url, scheduled_at?}"), "description": "Posts to create (max 100)."},
+		"schedule_plan":       object("{start_date, timezone, time_slots[], weekdays[], min_gap_minutes, avoid_conflicts} used to place items without scheduled_at."),
+		"submit_for_approval": boolean("Send all posts into the approval queue."),
+		"max_retries":         integer("Retry budget."),
+	}
+}
