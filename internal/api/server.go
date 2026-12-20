@@ -93,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleAuthLogin)
 	mux.HandleFunc("GET /api/v1/auth/me", s.handleAuthMe)
 	mux.HandleFunc("POST /api/v1/auth/claim-legacy-workspace", s.handleClaimLegacyWorkspace)
+	mux.HandleFunc("DELETE /api/v1/auth/connector-tokens", s.handleRevokeConnectorTokens)
 	mux.HandleFunc("GET /api/v1/organizations", s.handleListOrganizations)
 	mux.HandleFunc("POST /api/v1/organizations", s.handleCreateOrganization)
 	mux.HandleFunc("GET /api/v1/organizations/{id}/members", s.handleListOrganizationMembers)
@@ -159,7 +160,20 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/webhooks/facebook", s.handleFBWebhookVerify)
 	mux.HandleFunc("POST /api/v1/webhooks/facebook", s.handleFBWebhookEvent)
 
-	return s.withMiddlewares(s.tenantMiddleware(mux))
+	api := s.tenantMiddleware(mux)
+	if s.cfg.PublicAPIURL == "" {
+		return s.withMiddlewares(api)
+	}
+	// Remote MCP connector + its OAuth server (mcp_handler.go, oauth_handler.go). These routes do
+	// their own authentication; tool calls re-enter the API handler in-process.
+	conn := newConnector(s, s.withMiddlewares(api))
+	return s.withMiddlewares(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := conn.route(r); h != nil {
+			h(w, r)
+			return
+		}
+		api.ServeHTTP(w, r)
+	}))
 }
 
 func (s *Server) withMiddlewares(next http.Handler) http.Handler {
@@ -167,7 +181,8 @@ func (s *Server) withMiddlewares(next http.Handler) http.Handler {
 		start := time.Now()
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Admin-Key, X-Organization-Id")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Admin-Key, X-Organization-Id, MCP-Protocol-Version, Mcp-Session-Id")
+		w.Header().Set("Access-Control-Expose-Headers", "WWW-Authenticate")
 
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

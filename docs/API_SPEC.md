@@ -10,6 +10,7 @@ Các HTTP Handlers trong `internal/api/` được phân tách rõ ràng theo t�
 - `facebook_handler.go`: `/api/v1/auth/facebook/*`, `/api/v1/webhooks/facebook`
 - `media_handler.go`: `/api/v1/media/presign`, `/api/v1/media/upload`, `/api/v1/media`
 - `ai_handler.go`: `/api/v1/ai/generate`
+- `mcp_handler.go`, `oauth_handler.go`: `/mcp`, `/.well-known/oauth-*`, `/oauth/register|authorize|token` (chỉ bật khi có `PUBLIC_API_URL`; xem [MCP_SERVER.md](MCP_SERVER.md#remote-connector-claude-custom-connector))
 
 ---
 
