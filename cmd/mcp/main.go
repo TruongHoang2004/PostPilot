@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -32,12 +33,22 @@ func main() {
 		readOnly = true
 	}
 
+	var mediaRoots mcp.MediaRoots
+	if dirs := os.Getenv("POSTPILOT_MCP_MEDIA_DIRS"); dirs != "" {
+		roots, err := mcp.NewMediaRoots(filepath.SplitList(dirs))
+		if err != nil {
+			logger.Error("invalid POSTPILOT_MCP_MEDIA_DIRS", "error", err)
+			os.Exit(2)
+		}
+		mediaRoots = roots
+	}
+
 	client := mcp.NewClient(baseURL, email, password, os.Getenv("POSTPILOT_ORG_ID"))
-	srv := mcp.NewServer(client, readOnly, logger)
+	srv := mcp.NewServerWithOptions(client, mcp.Options{ReadOnly: readOnly, MediaRoots: mediaRoots}, logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	logger.Info("postpilot mcp server started", "api", baseURL, "readonly", readOnly)
+	logger.Info("postpilot mcp server started", "api", baseURL, "readonly", readOnly, "media_upload", len(mediaRoots) > 0 && !readOnly)
 	if err := srv.Serve(ctx, os.Stdin, os.Stdout); err != nil && ctx.Err() == nil {
 		logger.Error("server stopped", "error", err)
 		os.Exit(1)

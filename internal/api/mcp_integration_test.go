@@ -6,10 +6,15 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/TruongHoang2004/PostPilot/internal/infra/storage"
 	"github.com/TruongHoang2004/PostPilot/internal/mcp"
 )
 
@@ -93,5 +98,88 @@ func TestMCPServerAgainstRealAPI(t *testing.T) {
 		if strings.Contains(txt, "MCP secret A") || strings.Contains(txt, "A Page") {
 			t.Errorf("tenant leak in reply %d: %s", i, txt)
 		}
+	}
+}
+
+// TestMCPUploadMediaAgainstRealAPI uploads a local file through the upload_media tool, the real
+// /api/v1/media/upload handler and a fake S3 endpoint, then uses the returned URL in a post.
+func TestMCPUploadMediaAgainstRealAPI(t *testing.T) {
+	srv, handler, _ := setupTestServer(t)
+
+	var stored atomic.Value // []byte
+	s3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		data, _ := io.ReadAll(r.Body)
+		stored.Store(data)
+	}))
+	defer s3.Close()
+	srv.s3 = storage.NewS3Service(s3.URL, "https://cdn.example.com", "us-east-1", "media", "AKIATEST", "secret-test")
+
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+	body := `{"email":"mcp-media@example.com","password":"PasswordX!123456","full_name":"T"}`
+	resp, err := ts.Client().Post(ts.URL+"/api/v1/auth/register", "application/json", strings.NewReader(body))
+	if err != nil || resp.StatusCode != 201 {
+		t.Fatalf("register failed: %v %v", err, resp)
+	}
+	resp.Body.Close()
+
+	dir := t.TempDir()
+	content := append([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), bytes.Repeat([]byte{1}, 4096)...)
+	if err := os.WriteFile(filepath.Join(dir, "promo.png"), content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	roots, err := mcp.NewMediaRoots([]string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client := mcp.NewClient(ts.URL, "mcp-media@example.com", "PasswordX!123456", "")
+	status, data, err := client.Do(context.Background(), "POST", "/api/v1/channels", nil, map[string]any{
+		"platform": "FACEBOOK", "external_id": "fb-tenant-a-1", "name": "Media Page", "category": "Brand", "access_token": "tokenA",
+	})
+	if err != nil || status != 201 {
+		t.Fatalf("create channel: %d %v %s", status, err, data)
+	}
+	var ch map[string]any
+	_ = json.Unmarshal(data, &ch)
+
+	s := mcp.NewServerWithOptions(client, mcp.Options{MediaRoots: roots}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	toolText := func(line string) (string, bool) {
+		t.Helper()
+		var out bytes.Buffer
+		if err := s.Serve(context.Background(), strings.NewReader(line+"\n"), &out); err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &m); err != nil {
+			t.Fatalf("non-JSON on stdout: %q", out.String())
+		}
+		r := m["result"].(map[string]any)
+		isErr, _ := r["isError"].(bool)
+		return r["content"].([]any)[0].(map[string]any)["text"].(string), isErr
+	}
+
+	txt, isErr := toolText(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"upload_media","arguments":{"file_path":"promo.png"}}}`)
+	if isErr {
+		t.Fatalf("upload_media failed: %s", txt)
+	}
+	var up map[string]any
+	_ = json.Unmarshal([]byte(txt), &up)
+	publicURL, _ := up["public_url"].(string)
+	if !strings.HasPrefix(publicURL, "https://cdn.example.com/") || up["media_asset_id"] == "" {
+		t.Fatalf("unexpected upload result: %s", txt)
+	}
+	if got, _ := stored.Load().([]byte); !bytes.Equal(got, content) {
+		t.Fatalf("object storage received %d bytes, want %d", len(got), len(content))
+	}
+
+	args, _ := json.Marshal(map[string]any{"channel_id": ch["id"], "content": "With image", "media_type": "IMAGE", "media_urls": []string{publicURL}})
+	txt, isErr = toolText(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"create_post","arguments":` + string(args) + `}}`)
+	if isErr || !strings.Contains(txt, publicURL) {
+		t.Fatalf("create_post with uploaded media failed: %s", txt)
 	}
 }

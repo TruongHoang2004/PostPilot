@@ -24,6 +24,9 @@ type Tool struct {
 	bodyAll  bool     // send every non-path, non-query argument as the body
 	confirm  bool     // requires "confirm": true
 
+	// handler, when set, runs instead of the method/path request (e.g. a file upload).
+	handler func(ctx context.Context, c *Client, args map[string]any) (string, error)
+
 	props    map[string]any
 	required []string
 }
@@ -55,6 +58,9 @@ func (t Tool) run(ctx context.Context, c *Client, args map[string]any) (string, 
 		if ok, _ := args["confirm"].(bool); !ok {
 			return "", fmt.Errorf("refused: set confirm=true to run %s (this has a public, hard-to-undo effect)", t.Name)
 		}
+	}
+	if t.handler != nil {
+		return t.handler(ctx, c, args)
 	}
 	path := t.path
 	used := map[string]bool{"confirm": true}

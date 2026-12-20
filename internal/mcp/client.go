@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"sync"
@@ -24,6 +26,7 @@ type Client struct {
 	password string
 	orgID    string
 	hc       *http.Client
+	upload   *http.Client // no short overall timeout: media files can be large
 
 	mu    sync.Mutex
 	token string
@@ -38,6 +41,7 @@ func NewClient(baseURL, email, password, orgID string) *Client {
 		password: password,
 		orgID:    orgID,
 		hc:       &http.Client{Timeout: 60 * time.Second},
+		upload:   &http.Client{Timeout: 30 * time.Minute},
 	}
 }
 
@@ -84,6 +88,13 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		}
 		payload = b
 	}
+	return c.withAuth(ctx, func(token, orgID string) (int, []byte, error) {
+		return c.send(ctx, method, path, query, payload, token, orgID)
+	})
+}
+
+// withAuth runs call with a valid token, logging in first if needed and once more after a 401.
+func (c *Client) withAuth(ctx context.Context, call func(token, orgID string) (int, []byte, error)) (int, []byte, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		c.mu.Lock()
 		if c.token == "" {
@@ -95,7 +106,7 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		token, orgID := c.token, c.orgID
 		c.mu.Unlock()
 
-		status, data, err := c.send(ctx, method, path, query, payload, token, orgID)
+		status, data, err := call(token, orgID)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -112,6 +123,40 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 	return 0, nil, errors.New("unauthorized after re-login")
 }
 
+// UploadFile streams a file as multipart/form-data (field "file") to path. open is called once
+// per attempt so the body can be sent again after a re-login.
+func (c *Client) UploadFile(ctx context.Context, path, fileName, mimeType string, open func() (io.ReadCloser, error)) (int, []byte, error) {
+	return c.withAuth(ctx, func(token, orgID string) (int, []byte, error) {
+		src, err := open()
+		if err != nil {
+			return 0, nil, err
+		}
+		pr, pw := io.Pipe()
+		mw := multipart.NewWriter(pw)
+		go func() {
+			defer src.Close()
+			h := textproto.MIMEHeader{}
+			h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename=%q`, fileName))
+			h.Set("Content-Type", mimeType)
+			part, err := mw.CreatePart(h)
+			if err == nil {
+				_, err = io.Copy(part, src)
+			}
+			if err == nil {
+				err = mw.Close()
+			}
+			pw.CloseWithError(err)
+		}()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, pr)
+		if err != nil {
+			pr.Close()
+			return 0, nil, err
+		}
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		return c.exec(c.upload, req, token, orgID)
+	})
+}
+
 func (c *Client) send(ctx context.Context, method, path string, query url.Values, payload []byte, token, orgID string) (int, []byte, error) {
 	target := c.baseURL + path
 	if len(query) > 0 {
@@ -125,15 +170,19 @@ func (c *Client) send(ctx context.Context, method, path string, query url.Values
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json")
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	return c.exec(c.hc, req, token, orgID)
+}
+
+func (c *Client) exec(hc *http.Client, req *http.Request, token, orgID string) (int, []byte, error) {
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
 	if orgID != "" {
 		req.Header.Set("X-Organization-Id", orgID)
 	}
-	resp, err := c.hc.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return 0, nil, fmt.Errorf("request failed: %w", err)
 	}
