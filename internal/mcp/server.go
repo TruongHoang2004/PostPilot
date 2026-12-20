@@ -15,7 +15,7 @@ import (
 
 const (
 	serverName    = "postpilot-mcp"
-	serverVersion = "0.1.0"
+	serverVersion = "0.2.0"
 	latestProto   = "2025-06-18"
 )
 
@@ -71,11 +71,27 @@ type Server struct {
 	mu     sync.Mutex // serialises writes to the output stream
 }
 
+// Options configures which tools a server registers.
+type Options struct {
+	ReadOnly bool // register no write tools
+	// MediaRoots enables upload_media for files inside these directories. Empty: not registered.
+	MediaRoots MediaRoots
+}
+
 // NewServer builds a server. With readOnly set, write tools are not registered at all.
 func NewServer(client *Client, readOnly bool, logger *slog.Logger) *Server {
+	return NewServerWithOptions(client, Options{ReadOnly: readOnly}, logger)
+}
+
+// NewServerWithOptions builds a server from opts.
+func NewServerWithOptions(client *Client, opts Options, logger *slog.Logger) *Server {
 	s := &Server{client: client, logger: logger, byName: map[string]Tool{}}
-	for _, t := range allTools() {
-		if readOnly && t.Write {
+	tools := allTools()
+	if len(opts.MediaRoots) > 0 {
+		tools = append(tools, uploadMediaTool(opts.MediaRoots))
+	}
+	for _, t := range tools {
+		if opts.ReadOnly && t.Write {
 			continue
 		}
 		s.tools = append(s.tools, t)
