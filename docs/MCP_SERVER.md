@@ -1,5 +1,10 @@
 # PostPilot MCP Server
 
+PostPilot can be used from AI clients in two ways:
+
+- **Remote connector (recommended for end users):** the API serves MCP at `https://<api host>/mcp` with its own OAuth sign-in. Nothing to install. See [Remote connector](#remote-connector-claude-custom-connector).
+- **Local stdio server (`cmd/mcp`):** for developers and for uploading local media files. Described below.
+
 `cmd/mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server (JSON-RPC 2.0 over **stdio**) that lets AI clients such as Claude Code or Claude Desktop manage PostPilot. It is a thin client of the REST API (`docs/API_SPEC.md`): it has no database access, so tenant isolation and RBAC are still enforced by the API for the logged-in user. Standard library only (see `AGENTS.md`).
 
 ## Configuration (environment)
@@ -51,7 +56,7 @@ Media: `upload_media` uploads a local image or video to object storage through `
 
 Gated: `publish_now` publishes to Facebook immediately and requires `confirm: true`. `create_post`, bulk and library scheduling never publish immediately (`publish_now` in their arguments is dropped).
 
-API errors (`4xx/5xx`) are returned as tool errors with the status and body so the model can correct itself. Responses over 256 KiB are truncated; use filters and `limit`.
+API errors (`4xx/5xx`) are returned as tool errors with the status and body so the model can correct itself. Responses over 128 KiB are truncated; use filters and `limit`.
 
 Not exposed: presigned uploads, listing existing media assets, uploading from a remote URL, AI generation, connecting/deleting channels, organization and user admin, Facebook OAuth.
 
@@ -60,3 +65,45 @@ Not exposed: presigned uploads, listing existing media assets, uploading from a 
 - `go test ./internal/mcp` : protocol, read-only mode, confirm gate, re-login, error mapping, `upload_media` registration and refusals (outside root, symlink escape, wrong type, renamed file, empty, directory).
 - `go test ./internal/api -run TestMCPServerAgainstRealAPI` : drives the stdio loop against the real handlers and checks that another organization sees none of the data. `TestMCPUploadMediaAgainstRealAPI` uploads through the real handler to a fake S3 endpoint and creates an IMAGE post with the returned URL.
 - Uploading to real MinIO/R2 storage and publishing to a real Facebook Page through MCP are not covered by automated tests (NOT_RUN).
+
+## Remote connector (Claude custom connector)
+
+Enabled in the API process when `PUBLIC_API_URL` is set to the API's public https origin (production:
+`https://api-postpilot.hexta.org`).
+
+### For users
+
+In Claude (web, Desktop or mobile, any plan): **Settings → Connectors → Add custom connector**, name it
+`PostPilot`, URL `https://api-postpilot.hexta.org/mcp`, then **Connect**. A PostPilot page opens: sign in
+with your PostPilot email and password (pick a workspace if you have several) and allow. Claude can then list
+Fanpages, draft, schedule, edit and cancel posts. Publishing immediately still requires `confirm: true`, and
+Claude asks before tools marked destructive. On Team/Enterprise an owner adds the connector under
+Organization settings → Connectors and each member clicks Connect.
+
+Media: custom connectors receive no files attached in chat, and `upload_media` is not offered remotely. Use
+public image/video URLs in `media_urls`, or upload in the PostPilot studio first.
+
+### Endpoints
+
+| Path | Purpose |
+|---|---|
+| `POST /mcp` | Streamable HTTP, revisions 2025-11-25 / 2025-06-18 / 2025-03-26, stateless, JSON responses. GET/DELETE → 405. Unsupported `MCP-Protocol-Version` → bare 400 (newer clients fall back to `initialize`). Foreign `Origin` → 403. |
+| `GET /.well-known/oauth-protected-resource[/mcp]` | RFC 9728 metadata; `resource` = `<PUBLIC_API_URL>/mcp`. |
+| `GET /.well-known/oauth-authorization-server` | RFC 8414 metadata. |
+| `POST /oauth/register` | RFC 7591 registration, public clients only. Redirect URIs limited to `https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback` and loopback `http://localhost|127.0.0.1:<port>/callback`. Stateless: the `client_id` is the signed registration metadata, nothing is stored. |
+| `GET/POST /oauth/authorize` | Server-rendered sign-in (Vietnamese). PKCE S256 required. 10 failed sign-ins per email per 15 min (per replica). |
+| `POST /oauth/token` | `authorization_code` (PKCE, single-use code, 5 min) and `refresh_token` (rotating). Access token 1 h, refresh 30 days. |
+| `DELETE /api/v1/auth/connector-tokens` | REST (signed-in user): revoke every connector token of the current user. |
+
+Tokens are opaque and stored as SHA-256 hashes (`oauth_tokens`, migration `000010`), bound to client, user,
+workspace and resource. Each tool call re-enters the REST API in-process with a 5-minute token for that user
+and workspace, so the usual membership, active-user and RBAC checks apply on every call.
+
+### Limits
+
+- No "connected apps" page in the studio yet: disconnecting in Claude leaves tokens to expire (1 h access,
+  30 days refresh, renewed on each refresh). `DELETE /api/v1/auth/connector-tokens` revokes them; deactivating
+  the user or removing them from the workspace also blocks every call.
+- Refresh rotation has no reuse grace period: two parallel refreshes make the second fail and the user reconnects.
+- The sign-in throttle (10 failures per email per 15 min) is in memory per API replica; there is no per-IP limit.
+- Protocol revision 2026-07-28 (sessionless) is not implemented.

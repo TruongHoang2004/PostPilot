@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const maxResponseBytes = 256 << 10
+const maxResponseBytes = 128 << 10 // Claude accepts about 150k characters per tool result
 
 // Client talks to the PostPilot REST API as one user, logging in with email/password and
 // caching the JWT. It never logs credentials or tokens.
@@ -27,6 +27,7 @@ type Client struct {
 	orgID    string
 	hc       *http.Client
 	upload   *http.Client // no short overall timeout: media files can be large
+	static   bool         // token given by the caller: never log in, a 401 is final
 
 	mu    sync.Mutex
 	token string
@@ -45,7 +46,26 @@ func NewClient(baseURL, email, password, orgID string) *Client {
 	}
 }
 
+// NewTokenClient builds a client that acts with an already issued API token for orgID, sending
+// requests through rt (e.g. straight into the API handler, in-process). It never logs in.
+func NewTokenClient(baseURL, token, orgID string, rt http.RoundTripper) *Client {
+	return &Client{
+		baseURL: strings.TrimRight(baseURL, "/"),
+		orgID:   orgID,
+		token:   token,
+		static:  true,
+		hc:      &http.Client{Timeout: 60 * time.Second, Transport: rt, CheckRedirect: noRedirect},
+		upload:  &http.Client{Timeout: 30 * time.Minute, Transport: rt, CheckRedirect: noRedirect},
+	}
+}
+
+// noRedirect stops the client from following redirects (e.g. a path-cleaning 301) with its token.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 func (c *Client) login(ctx context.Context) error {
+	if c.static {
+		return errors.New("session expired; reconnect PostPilot")
+	}
 	body, _ := json.Marshal(map[string]string{"email": c.email, "password": c.password})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/v1/auth/login", bytes.NewReader(body))
 	if err != nil {
@@ -110,7 +130,7 @@ func (c *Client) withAuth(ctx context.Context, call func(token, orgID string) (i
 		if err != nil {
 			return 0, nil, err
 		}
-		if status == http.StatusUnauthorized && attempt == 0 {
+		if status == http.StatusUnauthorized && attempt == 0 && !c.static {
 			c.mu.Lock()
 			if c.token == token { // nobody refreshed it meanwhile
 				c.token = ""

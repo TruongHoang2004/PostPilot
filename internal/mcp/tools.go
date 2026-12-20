@@ -31,6 +31,30 @@ type Tool struct {
 	required []string
 }
 
+// destructiveTools change or remove existing data, or have an effect outside PostPilot.
+var destructiveTools = map[string]bool{
+	"update_post": true, "cancel_post": true, "unschedule_post": true, "review_post": true, "publish_now": true,
+}
+
+// title is a human-readable name derived from the tool name ("list_posts" → "List posts").
+func (t Tool) title() string {
+	s := strings.ReplaceAll(t.Name, "_", " ")
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// annotations are the MCP tool hints clients use to decide when to ask the user for confirmation.
+func (t Tool) annotations() map[string]any {
+	a := map[string]any{"title": t.title(), "readOnlyHint": !t.Write, "openWorldHint": t.Name == "publish_now"}
+	if t.Write {
+		a["destructiveHint"] = destructiveTools[t.Name]
+		a["idempotentHint"] = false
+	}
+	return a
+}
+
 func (t Tool) schema() map[string]any {
 	props := map[string]any{}
 	for k, v := range t.props {
@@ -68,6 +92,9 @@ func (t Tool) run(ctx context.Context, c *Client, args map[string]any) (string, 
 		v := argString(args[k])
 		if v == "" {
 			return "", fmt.Errorf("missing required argument %q", k)
+		}
+		if v == "." || v == ".." {
+			return "", fmt.Errorf("invalid value for %q", k)
 		}
 		path = strings.ReplaceAll(path, "{"+k+"}", url.PathEscape(v))
 		used[k] = true

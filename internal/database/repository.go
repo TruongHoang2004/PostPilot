@@ -40,6 +40,13 @@ type Store interface {
 	UnlinkIdentity(ctx context.Context, userID, provider string) error
 	CreateOAuthState(ctx context.Context, hash string, expires time.Time) error
 	ConsumeOAuthState(ctx context.Context, hash string) error
+	// OAuth connector authorization server (oauth_store.go). Tenant-free: ids are explicit.
+	CreateOAuthCode(ctx context.Context, c *domain.OAuthCode) error
+	ConsumeOAuthCode(ctx context.Context, hash string) (*domain.OAuthCode, error)
+	CreateOAuthToken(ctx context.Context, t *domain.OAuthToken) error
+	GetOAuthAccessToken(ctx context.Context, hash string) (*domain.OAuthToken, error)
+	ConsumeOAuthRefreshToken(ctx context.Context, hash string) (*domain.OAuthToken, error)
+	DeleteOAuthTokensForUser(ctx context.Context, userID string) (int, error)
 	Ping(ctx context.Context) error
 	ListOrganizationsForWorker(ctx context.Context) ([]domain.Organization, error)
 	ClaimLegacyWorkspace(ctx context.Context, userID string) error
@@ -1634,6 +1641,7 @@ type oauthState struct {
 }
 
 type InMemoryStore struct {
+	oauth                   *memOAuth // OAuth connector tables (oauth_store.go)
 	oauthStates             map[string]oauthState
 	mu                      sync.RWMutex
 	users                   map[string]*domain.User

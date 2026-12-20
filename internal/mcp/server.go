@@ -16,10 +16,11 @@ import (
 const (
 	serverName    = "postpilot-mcp"
 	serverVersion = "0.2.0"
-	latestProto   = "2025-06-18"
+	latestProto   = "2025-11-25"
 )
 
 var supportedProtocols = map[string]bool{
+	"2025-11-25": true,
 	"2025-06-18": true,
 	"2025-03-26": true,
 	"2024-11-05": true,
@@ -122,25 +123,46 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 }
 
 func (s *Server) handleLine(ctx context.Context, line []byte, out io.Writer) {
+	if resp, ok := s.handleMessage(ctx, line); ok {
+		s.write(out, resp)
+	}
+}
+
+// HandleMessage processes one JSON-RPC message (as received in an HTTP POST body) and returns the
+// encoded response. ok is false when the message needs no response (a notification, or a response
+// from the client).
+func (s *Server) HandleMessage(ctx context.Context, msg []byte) (out []byte, ok bool) {
+	resp, ok := s.handleMessage(ctx, msg)
+	if !ok {
+		return nil, false
+	}
+	b, err := json.Marshal(resp)
+	if err != nil {
+		s.logger.Error("marshal response failed", "error", err)
+		b = []byte(`{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"internal error"}}`)
+	}
+	return b, true
+}
+
+func (s *Server) handleMessage(ctx context.Context, line []byte) (response, bool) {
 	trimmed := trimSpace(line)
 	if len(trimmed) == 0 {
-		return
+		return response{}, false
 	}
 	var req request
 	if err := json.Unmarshal(trimmed, &req); err != nil {
-		s.write(out, response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{codeParse, "parse error"}})
-		return
+		return response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{codeParse, "parse error"}}, true
 	}
 	isNotification := len(req.ID) == 0
 	if req.Method == "" {
 		if !isNotification {
-			s.write(out, response{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{codeInvalidRequest, "missing method"}})
+			return response{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{codeInvalidRequest, "missing method"}}, true
 		}
-		return
+		return response{}, false
 	}
 	result, rerr := s.dispatch(ctx, req)
 	if isNotification {
-		return
+		return response{}, false
 	}
 	resp := response{JSONRPC: "2.0", ID: req.ID}
 	if rerr != nil {
@@ -151,8 +173,11 @@ func (s *Server) handleLine(ctx context.Context, line []byte, out io.Writer) {
 		}
 		resp.Result = result
 	}
-	s.write(out, resp)
+	return resp, true
 }
+
+// SupportsProtocol reports whether version is a protocol revision this server speaks.
+func SupportsProtocol(version string) bool { return supportedProtocols[version] }
 
 func (s *Server) dispatch(ctx context.Context, req request) (any, *rpcError) {
 	switch req.Method {
@@ -177,8 +202,10 @@ func (s *Server) dispatch(ctx context.Context, req request) (any, *rpcError) {
 		for _, t := range s.tools {
 			list = append(list, map[string]any{
 				"name":        t.Name,
+				"title":       t.title(),
 				"description": t.Description,
 				"inputSchema": t.schema(),
+				"annotations": t.annotations(),
 			})
 		}
 		return map[string]any{"tools": list}, nil

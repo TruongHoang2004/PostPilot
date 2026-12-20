@@ -3,6 +3,7 @@ package config
 import (
 	"bufio"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -33,6 +34,9 @@ type Config struct {
 	FBRedirectURI        string
 	FBWebhookVerifyToken string
 	FrontendURL          string
+	// PublicAPIURL is the public origin of this API (e.g. https://api-postpilot.hexta.org). When set, the remote
+	// MCP connector (/mcp) and its OAuth authorization server are enabled with this URL as issuer.
+	PublicAPIURL string
 
 	// Object storage provider: "s3" (default, MinIO/AWS/compatible via S3_*) or "r2" (Cloudflare R2 via R2_*)
 	StorageProvider string
@@ -92,6 +96,7 @@ func Load() *Config {
 		FBRedirectURI:        getEnv("FB_REDIRECT_URI", "http://localhost:8080/api/v1/auth/facebook/callback"),
 		FBWebhookVerifyToken: getEnv("FB_WEBHOOK_VERIFY_TOKEN", "my_secure_webhook_verify_token"),
 		FrontendURL:          strings.TrimRight(getEnv("FRONTEND_URL", "http://localhost:3000"), "/"),
+		PublicAPIURL:         strings.TrimRight(strings.TrimSpace(getEnv("PUBLIC_API_URL", "")), "/"),
 
 		StorageProvider:   strings.ToLower(strings.TrimSpace(getEnv("STORAGE_PROVIDER", "s3"))),
 		R2AccountID:       strings.TrimSpace(getEnv("R2_ACCOUNT_ID", "")),
@@ -171,6 +176,13 @@ func getEnvInt(key string, fallback int) int {
 func (c *Config) ValidateRuntime() error {
 	if len(c.APIAdminKey) < 32 || c.APIAdminKey == "dev-admin-secret-key-change-me" {
 		return fmt.Errorf("API_ADMIN_KEY must be a private random secret of at least 32 characters")
+	}
+	if c.PublicAPIURL != "" {
+		u, err := url.Parse(c.PublicAPIURL)
+		local := err == nil && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1")
+		if err != nil || u.Host == "" || u.Path != "" || u.RawQuery != "" || (u.Scheme != "https" && !(local && u.Scheme == "http")) {
+			return fmt.Errorf("PUBLIC_API_URL must be an https origin without a path, e.g. https://api.example.com")
+		}
 	}
 	return c.ValidateWorkerRuntime()
 }
