@@ -76,6 +76,10 @@ type Store interface {
 	MarkPostPublished(ctx context.Context, postID string, externalPostID string, publishedAt time.Time) error
 	MarkPostFailedOrRetry(ctx context.Context, postID string, retryCount int, nextRetryAt *time.Time, finalStatus string, errCode int, errMsg string) error
 	CancelPost(ctx context.Context, postID string) error
+	// ListPostComments returns a post's comments in posting order; SetPostCommentResult records one outcome.
+	ListPostComments(ctx context.Context, postID string) ([]domain.PostComment, error)
+	GetMediaAsset(ctx context.Context, id string) (*domain.MediaAsset, error)
+	SetPostCommentResult(ctx context.Context, commentID, status, externalID, errMsg string) error
 
 	// Content library (reusable ready-made posts; soft delete via archived_at)
 	CreateLibraryItem(ctx context.Context, item *domain.LibraryItem) (*domain.LibraryItem, error)

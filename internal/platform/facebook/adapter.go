@@ -9,6 +9,7 @@ import (
 // Ensure compile-time conformance to Core Domain Ports.
 var (
 	_ domain.PublisherPort  = (*PublisherAdapter)(nil)
+	_ domain.CommenterPort  = (*PublisherAdapter)(nil)
 	_ domain.PublisherError = (*GraphAPIError)(nil)
 )
 
@@ -71,4 +72,16 @@ func (a *PublisherAdapter) VerifyToken(ctx context.Context, accessToken string) 
 		Scopes:    info.Scopes,
 		RawInfo:   info,
 	}, nil
+}
+
+// Comment posts a comment as the Page under a published object.
+func (a *PublisherAdapter) Comment(ctx context.Context, req domain.CommentRequest) (*domain.CommentResult, error) {
+	id, step, err := a.client.CreateComment(ctx, req.ExternalObjectID, req.AccessToken, req.Message, req.PhotoURL)
+	return &domain.CommentResult{
+		CommentID: id,
+		Step: domain.PublishStepOutcome{
+			Action: step.Action, RequestSummary: step.RequestSummary, HTTPStatus: step.Metrics.HTTPStatus,
+			RawResponse: step.Metrics.RawResponse, DurationMs: step.Metrics.DurationMs, Error: step.Error,
+		},
+	}, err
 }

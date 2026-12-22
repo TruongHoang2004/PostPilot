@@ -76,6 +76,24 @@ export type PostStatus =
   | 'REJECTED'
   | 'CANCELLED';
 
+export interface CommentAttachment {
+  id?: string;
+  media_asset_id: string;
+  url?: string;        // public URL of the media asset (read only)
+  mime_type?: string;
+}
+
+export interface PostComment {
+  id: string;
+  position: number;
+  content: string;
+  attachments?: CommentAttachment[];
+  status: 'PENDING' | 'POSTED' | 'FAILED';
+  external_comment_id?: string;
+  error?: string;
+  posted_at?: string;
+}
+
 export interface Post {
   id: string;
   organization_id?: string;
@@ -83,6 +101,7 @@ export interface Post {
   batch_name?: string;
   library_item_id?: string;         // library item this post was scheduled from
   delete_after_publish?: boolean;   // soft-delete the library item once this post is published
+  comments?: PostComment[];         // posted under the post, in order, right after publishing (detail view only)
   channel_group_id?: string;
   channel_id: string;
   channel_name?: string;
@@ -133,6 +152,7 @@ export interface MediaUploadResponse {
   file_name: string;
   file_size: number;
   mime_type: string;
+  media_asset?: { id: string; public_url: string; mime_type: string; file_name: string };
 }
 
 export interface AIGenerateResponse {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -214,6 +215,7 @@ func (p *Processor) ProcessPostByID(ctx context.Context, postID string) error {
 			"channel_id", channel.ExternalID,
 			"external_post_id", outcome.ExternalPostID,
 		)
+		p.postComments(ctx, post, *channel, publisher, accessToken, outcome.ExternalPostID, attemptNumber)
 		return nil
 	}
 
@@ -283,4 +285,87 @@ func ComputeBackoffDuration(attempt int) time.Duration {
 	default:
 		return 15 * time.Minute
 	}
+}
+
+// commentDelays are the waits before each attempt at one comment: Meta may need a moment before a
+// freshly published post (especially video/reel) accepts comments.
+var commentDelays = []time.Duration{2 * time.Second, 8 * time.Second, 20 * time.Second}
+
+// postComments posts the post's pending comments in order. It is best effort: the post is already
+// PUBLISHED, so a failure is recorded on that comment and never fails or re-publishes the post.
+// A comment failing does not stop the following ones (each is judged on its own).
+func (p *Processor) postComments(ctx context.Context, post *domain.Post, channel domain.Channel, publisher domain.PublisherPort, token, externalPostID string, attempt int) {
+	comments, err := p.store.ListPostComments(ctx, post.ID)
+	if err != nil {
+		p.logger.Error("cannot load post comments", "post_id", post.ID, "error", err)
+		return
+	}
+	commenter, supported := publisher.(domain.CommenterPort)
+	for _, c := range comments {
+		if c.Status == domain.CommentPosted {
+			continue
+		}
+		if !supported {
+			p.recordComment(ctx, post.ID, c.ID, domain.CommentFailed, "", "platform "+string(channel.Platform)+" does not support comments")
+			continue
+		}
+		p.postOneComment(ctx, post, channel, commenter, token, externalPostID, c, attempt)
+	}
+}
+
+func (p *Processor) recordComment(ctx context.Context, postID, commentID, status, externalID, msg string) {
+	if err := p.store.SetPostCommentResult(ctx, commentID, status, externalID, msg); err != nil {
+		p.logger.Error("comment outcome not saved", "post_id", postID, "comment_id", commentID, "status", status, "error", err)
+	}
+}
+
+func (p *Processor) postOneComment(ctx context.Context, post *domain.Post, channel domain.Channel, commenter domain.CommenterPort, token, externalPostID string, c domain.PostComment, attempt int) {
+	var lastErr error
+attempts:
+	for _, delay := range commentDelays {
+		select {
+		case <-ctx.Done():
+			lastErr = ctx.Err()
+			break attempts
+		case <-time.After(delay):
+		}
+		res, err := commenter.Comment(ctx, domain.CommentRequest{Channel: channel, AccessToken: token, ExternalObjectID: externalPostID, Message: c.Content, PhotoURL: commentPhotoURL(c)})
+		var platErr domain.PublisherError
+		isPlatErr := errors.As(err, &platErr)
+		if res != nil {
+			logEntry := &domain.PublishLog{
+				PostID: post.ID, ChannelID: channel.ID, AttemptNumber: attempt, Action: res.Step.Action,
+				HTTPStatus: res.Step.HTTPStatus, RequestSummary: res.Step.RequestSummary,
+				ResponseBody: res.Step.RawResponse, DurationMs: res.Step.DurationMs,
+			}
+			if isPlatErr {
+				logEntry.ErrorCode, logEntry.ErrorSubcode = platErr.ErrorCode(), platErr.Subcode()
+			}
+			_ = p.store.InsertPublishLog(ctx, logEntry)
+		}
+		if err == nil && res != nil && res.CommentID != "" {
+			p.recordComment(ctx, post.ID, c.ID, domain.CommentPosted, res.CommentID, "")
+			return
+		}
+		lastErr = err
+		if isPlatErr && !platErr.IsRetryable() {
+			break // permanent (e.g. missing pages_manage_engagement): retrying cannot help
+		}
+	}
+	msg := "comment failed"
+	if lastErr != nil {
+		msg = lastErr.Error()
+	}
+	p.recordComment(ctx, post.ID, c.ID, domain.CommentFailed, "", msg)
+	p.logger.Warn("comment failed; post stays published", "post_id", post.ID, "comment_id", c.ID, "error", msg)
+}
+
+// commentPhotoURL is the public URL of the comment's image attachment (Facebook takes one per comment).
+func commentPhotoURL(c domain.PostComment) string {
+	for _, a := range c.Attachments {
+		if strings.HasPrefix(strings.ToLower(a.MimeType), "image/") && a.URL != "" {
+			return a.URL
+		}
+	}
+	return ""
 }

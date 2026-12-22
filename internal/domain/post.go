@@ -1,6 +1,10 @@
 package domain
 
-import "time"
+import (
+	"fmt"
+	"strings"
+	"time"
+)
 
 // Post lifecycle status constants.
 const (
@@ -14,6 +18,85 @@ const (
 	PostStatusCancelled       = "CANCELLED"
 	PostStatusRejected        = "REJECTED"
 )
+
+// Post comment status constants.
+const (
+	CommentPending = "PENDING"
+	CommentPosted  = "POSTED"
+	CommentFailed  = "FAILED"
+)
+
+// Comment limits per post.
+const (
+	MaxCommentsPerPost = 10
+	MaxCommentLen      = 8000
+)
+
+// MaxAttachmentsPerComment mirrors Facebook: a comment is a message plus at most one attachment.
+// Links need no attachment: any number of URLs can sit in the message and the platform linkifies them.
+const MaxAttachmentsPerComment = 1
+
+// CommentAttachment links a comment to an uploaded media asset. Only MediaAssetID is input; the
+// remaining fields are resolved from the asset when comments are read. After the comment is posted
+// the platform holds its own copy, so the asset may be deleted: MediaAssetID and URL are then empty.
+type CommentAttachment struct {
+	ID           string `json:"id,omitempty"`
+	MediaAssetID string `json:"media_asset_id"`
+	Position     int    `json:"position,omitempty"`
+	URL          string `json:"url,omitempty"`       // media_assets.public_url
+	MimeType     string `json:"mime_type,omitempty"` // media_assets.mime_type
+}
+
+// CommentDraft is the author's input for one comment.
+type CommentDraft struct {
+	Content     string              `json:"content"`
+	Attachments []CommentAttachment `json:"attachments,omitempty"`
+}
+
+// NormalizeCommentDrafts trims, drops empty comments and validates limits and attachment references.
+// Whether a referenced asset exists, belongs to the tenant and is an image is checked by the service.
+func NormalizeCommentDrafts(in []CommentDraft) ([]CommentDraft, error) {
+	out := make([]CommentDraft, 0, len(in))
+	for i, c := range in {
+		c.Content = strings.TrimSpace(c.Content)
+		atts := make([]CommentAttachment, 0, len(c.Attachments))
+		for _, a := range c.Attachments {
+			if id := strings.TrimSpace(a.MediaAssetID); id != "" {
+				atts = append(atts, CommentAttachment{MediaAssetID: id})
+			}
+		}
+		if len(atts) > MaxAttachmentsPerComment {
+			return nil, fmt.Errorf("comments[%d]: a comment can have at most %d attachment", i, MaxAttachmentsPerComment)
+		}
+		c.Attachments = atts
+		if c.Content == "" && len(atts) == 0 {
+			continue
+		}
+		if len([]rune(c.Content)) > MaxCommentLen {
+			return nil, fmt.Errorf("comments[%d]: message must be at most %d characters", i, MaxCommentLen)
+		}
+		out = append(out, c)
+	}
+	if len(out) > MaxCommentsPerPost {
+		return nil, fmt.Errorf("a post can have at most %d comments", MaxCommentsPerPost)
+	}
+	return out, nil
+}
+
+// PostComment is a comment the system posts under a published post (one post has many).
+type PostComment struct {
+	ID                string              `json:"id"`
+	OrganizationID    string              `json:"organization_id,omitempty"`
+	PostID            string              `json:"post_id,omitempty"`
+	Position          int                 `json:"position"`
+	Content           string              `json:"content"`
+	Attachments       []CommentAttachment `json:"attachments,omitempty"`
+	Status            string              `json:"status"`
+	ExternalCommentID string              `json:"external_comment_id,omitempty"`
+	Error             string              `json:"error,omitempty"`
+	PostedAt          *time.Time          `json:"posted_at,omitempty"`
+	CreatedAt         time.Time           `json:"created_at"`
+}
 
 // Queue tier constants.
 const (
@@ -29,33 +112,36 @@ type Post struct {
 	BatchName      string `json:"batch_name,omitempty"`
 	LibraryItemID  string `json:"library_item_id,omitempty"`
 	// DeleteAfterPublish soft-deletes the source library item once this post is published.
-	DeleteAfterPublish bool         `json:"delete_after_publish"`
-	ChannelGroupID     string       `json:"channel_group_id,omitempty"`
-	ChannelID          string       `json:"channel_id"`
-	ChannelName        string       `json:"channel_name,omitempty"`
-	Platform           PlatformType `json:"platform,omitempty"`
-	ExternalChannelID  string       `json:"external_channel_id,omitempty"`
-	Content            string       `json:"content"`
-	LinkURL            string       `json:"link_url,omitempty"`
-	MediaType          string       `json:"media_type"`
-	MediaURLs          []string     `json:"media_urls"`
-	Status             string       `json:"status"`
-	QueueTier          string       `json:"queue_tier"`
-	ScheduledAt        time.Time    `json:"scheduled_at"`
-	PublishedAt        *time.Time   `json:"published_at,omitempty"`
-	ExternalPostID     string       `json:"external_post_id,omitempty"`
-	SubmittedBy        string       `json:"submitted_by,omitempty"`
-	ReviewedBy         string       `json:"reviewed_by,omitempty"`
-	ReviewedAt         *time.Time   `json:"reviewed_at,omitempty"`
-	RejectionNote      string       `json:"rejection_note,omitempty"`
-	RetryCount         int          `json:"retry_count"`
-	MaxRetries         int          `json:"max_retries"`
-	NextRetryAt        *time.Time   `json:"next_retry_at,omitempty"`
-	LastErrorCode      int          `json:"last_error_code,omitempty"`
-	LastErrorMessage   string       `json:"last_error_message,omitempty"`
-	CreatedBy          string       `json:"created_by"`
-	CreatedAt          time.Time    `json:"created_at"`
-	UpdatedAt          time.Time    `json:"updated_at"`
+	DeleteAfterPublish bool `json:"delete_after_publish"`
+	// Comments are posted under the post, in order, right after it is published. Their outcome is
+	// tracked per comment and never changes Status. Loaded on demand (detail view), not in lists.
+	Comments          []PostComment `json:"comments,omitempty"`
+	ChannelGroupID    string        `json:"channel_group_id,omitempty"`
+	ChannelID         string        `json:"channel_id"`
+	ChannelName       string        `json:"channel_name,omitempty"`
+	Platform          PlatformType  `json:"platform,omitempty"`
+	ExternalChannelID string        `json:"external_channel_id,omitempty"`
+	Content           string        `json:"content"`
+	LinkURL           string        `json:"link_url,omitempty"`
+	MediaType         string        `json:"media_type"`
+	MediaURLs         []string      `json:"media_urls"`
+	Status            string        `json:"status"`
+	QueueTier         string        `json:"queue_tier"`
+	ScheduledAt       time.Time     `json:"scheduled_at"`
+	PublishedAt       *time.Time    `json:"published_at,omitempty"`
+	ExternalPostID    string        `json:"external_post_id,omitempty"`
+	SubmittedBy       string        `json:"submitted_by,omitempty"`
+	ReviewedBy        string        `json:"reviewed_by,omitempty"`
+	ReviewedAt        *time.Time    `json:"reviewed_at,omitempty"`
+	RejectionNote     string        `json:"rejection_note,omitempty"`
+	RetryCount        int           `json:"retry_count"`
+	MaxRetries        int           `json:"max_retries"`
+	NextRetryAt       *time.Time    `json:"next_retry_at,omitempty"`
+	LastErrorCode     int           `json:"last_error_code,omitempty"`
+	LastErrorMessage  string        `json:"last_error_message,omitempty"`
+	CreatedBy         string        `json:"created_by"`
+	CreatedAt         time.Time     `json:"created_at"`
+	UpdatedAt         time.Time     `json:"updated_at"`
 }
 
 // DetermineQueueTier automatically routes the post to FAST or HEAVY queue based on media type.

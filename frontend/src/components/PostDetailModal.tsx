@@ -234,6 +234,14 @@ export function PostDetailModal({ postId, onClose, onRefresh, posts = [] }: Post
                   {post.content || <span className="text-slate-400 dark:text-slate-500 italic">Không có văn bản</span>}
                 </div>
                 {post.batch_name && <p className="dispatch-muted text-xs mt-2">Thuộc lô bài: {post.batch_name}</p>}
+                {post.comments && post.comments.length > 0 && (
+                  <div className="dispatch-muted text-xs mt-2">
+                    <p>Bình luận tự động sau khi đăng:</p>
+                    <ol className="list-decimal ml-4">
+                      {post.comments.map(c => <li key={c.id}>{c.status === "POSTED" ? "đã đăng" : c.status === "FAILED" ? `không đăng được${c.error ? ` (${c.error})` : ""}; bài viết vẫn được đăng bình thường` : "chờ đăng"} — “{c.content}”{c.attachments?.map(a => a.url && <a key={a.id || a.media_asset_id} href={a.url} target="_blank" rel="noreferrer" className="ml-1 underline">[ảnh đính kèm]</a>)}</li>)}
+                    </ol>
+                  </div>
+                )}
                 {post.library_item_id && <p className="dispatch-muted text-xs mt-2">Lên lịch từ Kho nội dung{willDeleteAfterPublish(post) ? " · sẽ xoá mềm sang mục Đã đăng sau khi đăng" : post.delete_after_publish && post.status === "PUBLISHED" ? " · đã được đặt xoá mềm sau khi đăng (xem mục Đã đăng của Kho nội dung)" : " · giữ lại trong Kho nội dung"}.</p>}
               </div>}
 

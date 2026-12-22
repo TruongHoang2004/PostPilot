@@ -223,6 +223,8 @@ type Draft struct {
 	MediaURLs   []string
 	ScheduledAt time.Time
 	MaxRetries  int
+	// Comments are posted under the post, in order, right after it is published (optional).
+	Comments []domain.CommentDraft
 	// LibraryItemID links the post to the library item it was copied from; DeleteAfterPublish then
 	// soft-deletes that item once the post is published.
 	LibraryItemID      string
@@ -247,6 +249,7 @@ func buildPost(tc *domain.TenantContext, target ResolvedTarget, draft Draft, opt
 		LinkURL:        draft.LinkURL,
 		MediaType:      draft.MediaType,
 		MediaURLs:      append([]string{}, draft.MediaURLs...),
+		Comments:       toPostComments(draft.Comments),
 		ScheduledAt:    draft.ScheduledAt,
 		MaxRetries:     draft.MaxRetries,
 		CreatedBy:      tc.UserID,
@@ -279,6 +282,14 @@ func (s *Service) Create(ctx context.Context, targets Targets, draft Draft, opts
 		return nil, fail(http.StatusBadRequest, "%s", err.Error())
 	}
 	draft.Content, draft.LinkURL, draft.MediaType, draft.MediaURLs = content, link, mediaType, urls
+	comments, cerr := domain.NormalizeCommentDrafts(draft.Comments)
+	if cerr != nil {
+		return nil, fail(http.StatusBadRequest, "%s", cerr.Error())
+	}
+	draft.Comments = comments
+	if ferr := s.checkCommentAssets(ctx, draft.Comments); ferr != nil {
+		return nil, ferr
+	}
 	res, ferr := s.ResolveTargets(ctx, targets, opts.PublishNow)
 	if ferr != nil {
 		return nil, ferr
@@ -363,6 +374,7 @@ type BulkItem struct {
 	LinkURL     string
 	MediaType   string
 	MediaURLs   []string
+	Comments    []domain.CommentDraft
 	ScheduledAt *time.Time // explicit time; nil means "assign from the plan"
 }
 
@@ -393,6 +405,11 @@ func validateItem(index int, item *BulkItem) *Error {
 		return fail(http.StatusBadRequest, "items[%d]: %s", index, err.Error())
 	}
 	item.Content, item.LinkURL, item.MediaType, item.MediaURLs = content, link, mediaType, urls
+	comments, cerr := domain.NormalizeCommentDrafts(item.Comments)
+	if cerr != nil {
+		return fail(http.StatusBadRequest, "items[%d]: %s", index, cerr.Error())
+	}
+	item.Comments = comments
 	return nil
 }
 
@@ -421,6 +438,9 @@ func (s *Service) PlanBulk(ctx context.Context, req *BulkRequest) (*BulkPlan, *E
 	for i := range req.Items {
 		if ferr := validateItem(i, &req.Items[i]); ferr != nil {
 			return nil, ferr
+		}
+		if ferr := s.checkCommentAssets(ctx, req.Items[i].Comments); ferr != nil {
+			return nil, fail(ferr.Status, "items[%d]: %s", i, ferr.Message)
 		}
 	}
 
@@ -507,7 +527,7 @@ func (s *Service) CreateBulk(ctx context.Context, req *BulkRequest) (*BulkResult
 	now := s.now()
 	posts := make([]*domain.Post, 0, len(req.Items)*len(plan.Resolution.Targets))
 	for i, item := range req.Items {
-		draft := Draft{Content: item.Content, LinkURL: item.LinkURL, MediaType: item.MediaType, MediaURLs: item.MediaURLs, ScheduledAt: plan.Slots[i].ScheduledAt, MaxRetries: req.MaxRetries}
+		draft := Draft{Content: item.Content, LinkURL: item.LinkURL, MediaType: item.MediaType, MediaURLs: item.MediaURLs, Comments: item.Comments, ScheduledAt: plan.Slots[i].ScheduledAt, MaxRetries: req.MaxRetries}
 		for _, target := range plan.Resolution.Targets {
 			posts = append(posts, buildPost(tc, target, draft, Options{SubmitForApproval: req.SubmitForApproval}, now, plan.Resolution.GroupID))
 		}
@@ -591,4 +611,29 @@ func (s *Service) Update(ctx context.Context, postID string, patch domain.PostPa
 	sort.Strings(changed)
 	s.audit(ctx, "POST_UPDATE", "POST", postID, map[string]any{"changed": changed, "previous_status": post.Status, "status": updated.Status, "scheduled_at": updated.ScheduledAt, "previous_scheduled_at": post.ScheduledAt, "require_review": patch.RequireReview})
 	return updated, nil
+}
+
+func toPostComments(in []domain.CommentDraft) []domain.PostComment {
+	out := make([]domain.PostComment, len(in))
+	for i, c := range in {
+		// Fan-out shares one draft: copy attachments so each post's rows get their own ids.
+		out[i] = domain.PostComment{Content: c.Content, Attachments: append([]domain.CommentAttachment(nil), c.Attachments...)}
+	}
+	return out
+}
+
+// checkCommentAssets verifies that every referenced attachment is an image of the caller's organization.
+func (s *Service) checkCommentAssets(ctx context.Context, comments []domain.CommentDraft) *Error {
+	for i, c := range comments {
+		for _, a := range c.Attachments {
+			asset, err := s.store.GetMediaAsset(ctx, a.MediaAssetID)
+			if err != nil {
+				return fail(http.StatusBadRequest, "comments[%d]: attachment media asset not found", i)
+			}
+			if !asset.IsImage() {
+				return fail(http.StatusBadRequest, "comments[%d]: only image attachments are supported on comments", i)
+			}
+		}
+	}
+	return nil
 }

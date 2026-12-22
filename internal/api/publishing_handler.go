@@ -180,17 +180,18 @@ func (s *Server) visiblePosts(ctx context.Context, posts []domain.Post) []domain
 // handleCreatePost creates one draft on one or many channels through the publishing service.
 func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ChannelID         string   `json:"channel_id"`
-		ChannelIDs        []string `json:"channel_ids"`
-		ChannelGroupID    string   `json:"channel_group_id"`
-		Content           string   `json:"content"`
-		LinkURL           string   `json:"link_url"`
-		MediaType         string   `json:"media_type"`
-		MediaURLs         []string `json:"media_urls"`
-		ScheduledAt       string   `json:"scheduled_at"` // ISO-8601 (RFC3339). If empty -> Immediate or current schedule
-		PublishNow        bool     `json:"publish_now"`
-		SubmitForApproval bool     `json:"submit_for_approval"`
-		MaxRetries        int      `json:"max_retries"`
+		ChannelID         string                `json:"channel_id"`
+		ChannelIDs        []string              `json:"channel_ids"`
+		ChannelGroupID    string                `json:"channel_group_id"`
+		Content           string                `json:"content"`
+		LinkURL           string                `json:"link_url"`
+		MediaType         string                `json:"media_type"`
+		MediaURLs         []string              `json:"media_urls"`
+		Comments          []domain.CommentDraft `json:"comments"`
+		ScheduledAt       string                `json:"scheduled_at"` // ISO-8601 (RFC3339). If empty -> Immediate or current schedule
+		PublishNow        bool                  `json:"publish_now"`
+		SubmitForApproval bool                  `json:"submit_for_approval"`
+		MaxRetries        int                   `json:"max_retries"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
@@ -209,7 +210,7 @@ func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, ferr := s.publishing.Create(r.Context(), targets,
-		publishing.Draft{Content: req.Content, LinkURL: req.LinkURL, MediaType: req.MediaType, MediaURLs: req.MediaURLs, ScheduledAt: schedTime, MaxRetries: req.MaxRetries},
+		publishing.Draft{Content: req.Content, LinkURL: req.LinkURL, MediaType: req.MediaType, MediaURLs: req.MediaURLs, Comments: req.Comments, ScheduledAt: schedTime, MaxRetries: req.MaxRetries},
 		publishing.Options{PublishNow: req.PublishNow, SubmitForApproval: req.SubmitForApproval})
 	if ferr != nil {
 		writePublishingError(w, ferr)
@@ -240,11 +241,12 @@ type bulkRequestBody struct {
 }
 
 type bulkItemBody struct {
-	Content     string   `json:"content"`
-	LinkURL     string   `json:"link_url"`
-	MediaType   string   `json:"media_type"`
-	MediaURLs   []string `json:"media_urls"`
-	ScheduledAt string   `json:"scheduled_at"`
+	Content     string                `json:"content"`
+	LinkURL     string                `json:"link_url"`
+	MediaType   string                `json:"media_type"`
+	MediaURLs   []string              `json:"media_urls"`
+	Comments    []domain.CommentDraft `json:"comments"`
+	ScheduledAt string                `json:"scheduled_at"`
 }
 
 func decodeBulkRequest(w http.ResponseWriter, r *http.Request) (*publishing.BulkRequest, *publishing.Error) {
@@ -261,7 +263,7 @@ func decodeBulkRequest(w http.ResponseWriter, r *http.Request) (*publishing.Bulk
 		MaxRetries:        body.MaxRetries,
 	}
 	for i, item := range body.Items {
-		bi := publishing.BulkItem{Content: item.Content, LinkURL: item.LinkURL, MediaType: item.MediaType, MediaURLs: item.MediaURLs}
+		bi := publishing.BulkItem{Content: item.Content, LinkURL: item.LinkURL, MediaType: item.MediaType, MediaURLs: item.MediaURLs, Comments: item.Comments}
 		if strings.TrimSpace(item.ScheduledAt) != "" {
 			parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(item.ScheduledAt))
 			if err != nil {
@@ -578,6 +580,7 @@ func (s *Server) handleGetPostDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	logs, _ := s.store.ListPublishLogsByPost(ctx, postID)
+	post.Comments, _ = s.store.ListPostComments(ctx, postID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"post":         post,
 		"publish_logs": logs,
