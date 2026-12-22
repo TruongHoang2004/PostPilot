@@ -41,6 +41,27 @@ type PublishResult struct {
 	FinalRateLimit RateLimitUsage
 }
 
+// CommentRequest asks an adapter to comment on an already published object.
+type CommentRequest struct {
+	Channel          Channel
+	AccessToken      string
+	ExternalObjectID string
+	Message          string
+	// PhotoURL is an optional public HTTPS image attached to the comment.
+	PhotoURL string
+}
+
+// CommentResult is the outcome of a comment call.
+type CommentResult struct {
+	CommentID string
+	Step      PublishStepOutcome
+}
+
+// CommenterPort is an optional capability of a publisher adapter: comment under a published post.
+type CommenterPort interface {
+	Comment(ctx context.Context, req CommentRequest) (*CommentResult, error)
+}
+
 // TokenHealthResult reflects credential validity and expiration on the target platform.
 type TokenHealthResult struct {
 	IsValid   bool

@@ -1,0 +1,102 @@
+package database
+
+import (
+	"context"
+	"database/sql"
+	"io"
+	"log/slog"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/TruongHoang2004/PostPilot/internal/domain"
+)
+
+// TestPostgresCommentAttachments exercises post_comments / comment_attachments against a disposable
+// PostgreSQL (POSTPILOT_TEST_DATABASE_URL). Skipped otherwise; never reads DATABASE_URL.
+func TestPostgresCommentAttachments(t *testing.T) {
+	dsn := os.Getenv("POSTPILOT_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("disposable PostgreSQL not configured; set POSTPILOT_TEST_DATABASE_URL")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := NewMigrator(db, slog.New(slog.NewTextHandler(io.Discard, nil))).Up(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	store := NewPostgresStore(db)
+	newTenant := func(name string) context.Context {
+		user := &domain.User{Email: newUUID() + "@comments.test", FullName: name, PasswordHash: "h", IsActive: true}
+		user, org, err := store.RegisterAccount(t.Context(), user, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM organizations WHERE id=$1", org.ID)
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE id=$1", user.ID)
+		})
+		return WithTenantContext(t.Context(), &domain.TenantContext{OrganizationID: org.ID, UserID: user.ID, OrgRole: domain.OrgRoleOwner})
+	}
+	ctx, other := newTenant("A"), newTenant("B")
+	ch, err := store.UpsertChannel(ctx, &domain.Channel{Name: "A", ExternalID: newUUID(), Platform: domain.PlatformFacebook, EncryptedAccessToken: "x", TokenStatus: domain.TokenStatusActive, IsActive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset, err := store.CreateMediaAsset(ctx, &domain.MediaAsset{FileName: "a.jpg", StorageKey: newUUID(), PublicURL: "https://cdn.example/a.jpg", MimeType: "image/jpeg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := store.CreateMediaAsset(other, &domain.MediaAsset{FileName: "f.jpg", StorageKey: newUUID(), PublicURL: "https://cdn.example/f.jpg", MimeType: "image/jpeg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetMediaAsset(ctx, foreign.ID); err == nil {
+		t.Fatal("GetMediaAsset must not return another tenant's asset")
+	}
+	at := time.Date(2030, 1, 10, 9, 0, 0, 0, time.UTC)
+
+	// A foreign asset inserts no attachment row, so the whole post creation fails.
+	if _, err := store.CreatePost(ctx, &domain.Post{ChannelID: ch.ID, Content: "x", Status: domain.PostStatusScheduled, ScheduledAt: at,
+		Comments: []domain.PostComment{{Content: "c", Attachments: []domain.CommentAttachment{{MediaAssetID: foreign.ID}}}}}); err == nil {
+		t.Fatal("attachment referencing another tenant's asset must fail")
+	}
+
+	post, err := store.CreatePost(ctx, &domain.Post{ChannelID: ch.ID, Content: "x", Status: domain.PostStatusScheduled, ScheduledAt: at,
+		Comments: []domain.PostComment{{Content: "first https://a.io https://b.io", Attachments: []domain.CommentAttachment{{MediaAssetID: asset.ID}}}, {Content: "second"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	comments, err := store.ListPostComments(ctx, post.ID)
+	if err != nil || len(comments) != 2 || len(comments[0].Attachments) != 1 || comments[0].Attachments[0].URL != asset.PublicURL || len(comments[1].Attachments) != 0 {
+		t.Fatalf("comments must round-trip with the resolved attachment, got %+v err=%v", comments, err)
+	}
+	if got, _ := store.ListPostComments(other, post.ID); len(got) != 0 {
+		t.Fatalf("another tenant must not see the comments, got %+v", got)
+	}
+
+	// While the comment is not posted, the asset cannot be deleted.
+	if _, err := db.ExecContext(ctx, "DELETE FROM media_assets WHERE id=$1", asset.ID); err == nil {
+		t.Fatal("deleting an asset used by a pending comment must fail")
+	}
+	if err := store.SetPostCommentResult(ctx, comments[0].ID, domain.CommentFailed, "", "boom"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "DELETE FROM media_assets WHERE id=$1", asset.ID); err == nil {
+		t.Fatal("deleting an asset used by a failed (retryable) comment must fail")
+	}
+
+	// Once posted, the platform holds its own copy: the delete succeeds and the attachment stays, unlinked.
+	if err := store.SetPostCommentResult(ctx, comments[0].ID, domain.CommentPosted, "fb_1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "DELETE FROM media_assets WHERE id=$1", asset.ID); err != nil {
+		t.Fatalf("deleting the asset of a posted comment must succeed: %v", err)
+	}
+	comments, err = store.ListPostComments(ctx, post.ID)
+	if err != nil || len(comments[0].Attachments) != 1 || comments[0].Attachments[0].MediaAssetID != "" || comments[0].Attachments[0].URL != "" || comments[0].Status != domain.CommentPosted {
+		t.Fatalf("posted comment must keep an unlinked attachment, got %+v err=%v", comments, err)
+	}
+}

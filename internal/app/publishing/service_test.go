@@ -332,3 +332,30 @@ func TestUpdateEditorOnApprovalChannelReturnsToReview(t *testing.T) {
 		t.Fatalf("content must be stored normalised, got %q", updated.Content)
 	}
 }
+
+func TestCommentAttachmentMustBeAnImageOfTheSameOrganization(t *testing.T) {
+	svc, store, _, ctx, ids := newFixture(t, domain.OrgRoleOwner)
+	image, _ := store.CreateMediaAsset(ctx, &domain.MediaAsset{FileName: "a.jpg", StorageKey: "k/a.jpg", PublicURL: "https://cdn.example/a.jpg", MimeType: "image/jpeg"})
+	video, _ := store.CreateMediaAsset(ctx, &domain.MediaAsset{FileName: "v.mp4", StorageKey: "k/v.mp4", PublicURL: "https://cdn.example/v.mp4", MimeType: "video/mp4"})
+	other := domain.WithTenantContext(context.Background(), &domain.TenantContext{UserID: "u2", OrganizationID: "00000000-0000-0000-0000-0000000000aa", OrgRole: domain.OrgRoleOwner})
+	foreign, err := store.CreateMediaAsset(other, &domain.MediaAsset{FileName: "f.jpg", StorageKey: "k/f.jpg", PublicURL: "https://cdn.example/f.jpg", MimeType: "image/jpeg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	with := func(id string) Draft {
+		return Draft{Content: "hi", Comments: []domain.CommentDraft{{Content: "c", Attachments: []domain.CommentAttachment{{MediaAssetID: id}}}}}
+	}
+	for name, id := range map[string]string{"video": video.ID, "foreign tenant": foreign.ID, "unknown": "does-not-exist"} {
+		if _, ferr := svc.Create(ctx, Targets{ChannelID: ids[0]}, with(id), Options{}); ferr == nil || ferr.Status != http.StatusBadRequest {
+			t.Errorf("%s attachment must be rejected with 400, got %v", name, ferr)
+		}
+	}
+	res, ferr := svc.Create(ctx, Targets{ChannelID: ids[0]}, with(image.ID), Options{})
+	if ferr != nil {
+		t.Fatalf("own image must be accepted: %v", ferr)
+	}
+	got, _ := store.ListPostComments(ctx, res.Posts[0].ID)
+	if len(got) != 1 || len(got[0].Attachments) != 1 || got[0].Attachments[0].URL != "https://cdn.example/a.jpg" {
+		t.Fatalf("attachment must resolve to the asset's public_url, got %+v", got)
+	}
+}

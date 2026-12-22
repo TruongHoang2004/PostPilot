@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -256,5 +258,111 @@ func TestProcessorArchivesLibraryItemAfterPublish(t *testing.T) {
 	}
 	if !dropped.Archived() || dropped.PublishCount != 1 {
 		t.Fatalf("item with the flag must be soft-deleted after publishing: %+v", dropped)
+	}
+}
+
+// runCommentCase publishes one post carrying two comments against a fake Graph API. The fake
+// answers comment calls through commentReply (by message) and records every path it sees.
+func runCommentCase(t *testing.T, commentReply func(w http.ResponseWriter, form url.Values), mkDrafts ...func(ctx context.Context, store *database.InMemoryStore) []domain.PostComment) ([]domain.PostComment, *domain.Post, []string) {
+	t.Helper()
+	old := commentDelays
+	commentDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { commentDelays = old })
+
+	cfg := config.Load()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := database.NewInMemoryStore()
+	cipher, _ := crypto.NewTokenCipher(cfg.TokenEncryptionKey)
+	var paths []string
+	fbClient := facebook.NewClient("https://graph.facebook.com", "v20.0").WithHTTPClient(&http.Client{
+		Transport: mockRoundTripper{fn: func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			if strings.HasSuffix(r.URL.Path, "/comments") {
+				_ = r.ParseForm()
+				commentReply(w, r.PostForm)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "321_654"})
+		}},
+	})
+	ctx := domain.WithTenantContext(context.Background(), domain.DefaultTenantContext())
+	enc, _ := cipher.Encrypt("EAAB_token")
+	ch, err := store.UpsertChannel(ctx, &domain.Channel{Platform: domain.PlatformFacebook, ExternalID: "321", Name: "c", EncryptedAccessToken: enc, TokenStatus: domain.TokenStatusActive, IsActive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drafts := []domain.PostComment{{Content: "first"}, {Content: "second"}}
+	if len(mkDrafts) > 0 {
+		drafts = mkDrafts[0](ctx, store)
+	}
+	post, err := store.CreatePost(ctx, &domain.Post{ChannelID: ch.ID, Content: "hello", MediaType: domain.MediaTypeNone, Status: domain.PostStatusScheduled, ScheduledAt: time.Now().UTC().Add(-time.Minute), MaxRetries: 3,
+		Comments: drafts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proc := NewProcessor(cfg, store, redis.NewInMemoryClient(), cipher, fbClient, notifier.NewTelegramNotifier("", "", logger), logger)
+	if err := proc.ProcessPostByID(ctx, post.ID); err != nil {
+		t.Fatalf("process: %v", err)
+	}
+	got, _ := store.GetPostByID(ctx, post.ID)
+	comments, _ := store.ListPostComments(ctx, post.ID)
+	return comments, got, paths
+}
+
+func TestProcessorPostsEveryCommentInOrderAfterPublish(t *testing.T) {
+	comments, post, paths := runCommentCase(t, func(w http.ResponseWriter, form url.Values) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "c_" + form.Get("message")})
+	})
+	if post.Status != domain.PostStatusPublished {
+		t.Fatalf("want PUBLISHED, got %s", post.Status)
+	}
+	if len(comments) != 2 || comments[0].Status != domain.CommentPosted || comments[1].Status != domain.CommentPosted ||
+		comments[0].ExternalCommentID != "c_first" || comments[1].ExternalCommentID != "c_second" {
+		t.Fatalf("want both comments POSTED in order, got %+v", comments)
+	}
+	if len(paths) != 3 || paths[1] != "/v20.0/321_654/comments" || paths[2] != "/v20.0/321_654/comments" {
+		t.Fatalf("comments must target the published post id, got %v", paths)
+	}
+}
+
+func TestProcessorOneDeniedCommentDoesNotBlockTheOthersOrThePost(t *testing.T) {
+	comments, post, paths := runCommentCase(t, func(w http.ResponseWriter, form url.Values) {
+		if form.Get("message") == "first" {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "no permission", "code": 200}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "c_second"})
+	})
+	if post.Status != domain.PostStatusPublished {
+		t.Fatalf("a comment failure must not touch the post status, got %s", post.Status)
+	}
+	if comments[0].Status != domain.CommentFailed || comments[0].Error == "" || comments[1].Status != domain.CommentPosted {
+		t.Fatalf("want first FAILED with an error and second POSTED, got %+v", comments)
+	}
+	if len(paths) != 3 {
+		t.Fatalf("a permission error is permanent and must not be retried, calls=%v", paths)
+	}
+}
+
+func TestProcessorSendsImageAttachmentFromMediaAssetAndKeepsAllLinksInMessage(t *testing.T) {
+	var got url.Values
+	msg := "Xem https://a.example/x và https://b.example/y"
+	comments, _, _ := runCommentCase(t, func(w http.ResponseWriter, form url.Values) {
+		got = form
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "c_1"})
+	}, func(ctx context.Context, store *database.InMemoryStore) []domain.PostComment {
+		asset, err := store.CreateMediaAsset(ctx, &domain.MediaAsset{FileName: "p.jpg", StorageKey: "k/p.jpg", PublicURL: "https://cdn.example/p.jpg", MimeType: "image/jpeg"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []domain.PostComment{{Content: msg, Attachments: []domain.CommentAttachment{{MediaAssetID: asset.ID}}}}
+	})
+	if got.Get("attachment_url") != "https://cdn.example/p.jpg" || got.Get("message") != msg {
+		t.Fatalf("want the asset's public_url as attachment_url and both links kept in the message, got %v", got)
+	}
+	if len(comments) != 1 || comments[0].Status != domain.CommentPosted || len(comments[0].Attachments) != 1 || comments[0].Attachments[0].URL != "https://cdn.example/p.jpg" {
+		t.Fatalf("comment must be POSTED with its resolved attachment, got %+v", comments)
 	}
 }

@@ -180,6 +180,7 @@ func postFields() map[string]any {
 		"link_url":            str("Link to attach when media_type is LINK."),
 		"media_type":          str("One of NONE, LINK, IMAGE, ALBUM, VIDEO, REEL."),
 		"media_urls":          strList("Public media URLs matching media_type (max 10)."),
+		"comments":            map[string]any{"type": "array", "description": "Optional comments (max 10) the system posts under the post, in order, right after it is published, to boost engagement. Each is a message plus at most one image attachment (a media_asset_id from an upload). Put any number of links directly in the message text.", "items": map[string]any{"type": "object", "properties": map[string]any{"content": str("Comment text (may be empty when an attachment is given)."), "attachments": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"media_asset_id": str("Id of an uploaded image (media_assets).")}}}}}},
 		"scheduled_at":        str("RFC3339 time, e.g. 2026-12-24T09:00:00+07:00. Omit to save a draft."),
 		"max_retries":         integer("Publish retry budget (default server-side)."),
 		"submit_for_approval": boolean("Send into the approval queue instead of scheduling directly."),
@@ -223,7 +224,7 @@ func allTools() []Tool {
 		// ---- write ----
 		{Name: "create_post", Write: true,
 			Description: "Create a post on one or more channels. With scheduled_at it is scheduled; without it a draft is saved. It cannot publish immediately (use publish_now on the created post). " + mediaTypes + " Editors on approval-required groups land in PENDING_APPROVAL automatically.",
-			method:      http.MethodPost, path: "/api/v1/posts", body: []string{"channel_id", "channel_ids", "channel_group_id", "content", "link_url", "media_type", "media_urls", "scheduled_at", "max_retries", "submit_for_approval"},
+			method:      http.MethodPost, path: "/api/v1/posts", body: []string{"channel_id", "channel_ids", "channel_group_id", "content", "link_url", "media_type", "media_urls", "comments", "scheduled_at", "max_retries", "submit_for_approval"},
 			props: postFields()},
 		{Name: "update_post", Write: true,
 			Description: "Edit a DRAFT, SCHEDULED, PENDING_APPROVAL or FAILED post (content, link, media, schedule). A FAILED post returns to SCHEDULED only when a new scheduled_at is given.",

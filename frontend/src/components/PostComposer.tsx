@@ -9,6 +9,7 @@ import { loadSchedulePrefs, SchedulePrefs } from "@/lib/preferences";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
 import { TargetPicker, TargetSelection, defaultTarget, reconcileTarget, targetChannelIds, targetIsComplete, targetLabel, targetPayload } from "./TargetPicker";
+import { CommentsEditor, CommentDraftInput, toCommentPayload } from "./CommentsEditor";
 import { PostContentFields } from "./PostContentFields";
 import { Modal } from "./Modal";
 import { SchedulePicker } from "./SchedulePicker";
@@ -29,6 +30,7 @@ export function PostComposer({ channels, posts, onSuccess, libraryDraft, onLibra
   const [mediaType, setMediaType] = useState<MediaType>(libraryItem?.media_type || "NONE");
   const [urls, setUrls] = useState<string[]>(libraryItem ? (libraryItem.media_type === "LINK" ? (libraryItem.link_url ? [libraryItem.link_url] : []) : libraryItem.media_urls || []) : []);
   const [scheduledAt, setScheduledAt] = useState("");
+  const [comments, setComments] = useState<CommentDraftInput[]>([]);   // posted under the post, in order, right after it is published
   const maxRetries = 3;
   const [prefs, setPrefs] = useState<SchedulePrefs>(() => loadSchedulePrefs(orgId));
   const [uploading, setUploading] = useState(false);
@@ -66,12 +68,13 @@ export function PostComposer({ channels, posts, onSuccess, libraryDraft, onLibra
       await api.createPost({
         ...targetPayload(target), content: content.trim(), media_type: mediaType,
         link_url: mediaType === "LINK" ? urls[0] : "", media_urls: mediaType !== "LINK" ? urls : [],
+        comments: toCommentPayload(comments),
         scheduled_at: when ? when.toISOString() : "", publish_now: publishNow,
         submit_for_approval: submitForApproval || isEditorOnApprovalGroup, max_retries: maxRetries,
       });
       let libraryFailed = false;
       if (alsoSave) { try { await api.createLibraryItem(libraryPayload()); } catch { libraryFailed = true; } }
-      setContent(""); setTitle(""); setUrls([]); setMediaType("NONE"); setScheduledAt("");
+      setContent(""); setTitle(""); setUrls([]); setMediaType("NONE"); setScheduledAt(""); setComments([]);
       onSuccess();
       if (libraryFailed) alert({ title: "Bài đã tạo nhưng chưa lưu vào kho", message: "Bài viết đã được tạo, nhưng không lưu được bản sao vào kho. Bạn có thể thêm lại từ tab Kho.", variant: "warning" });
       toast(submitForApproval || isEditorOnApprovalGroup ? "Đã gửi bài vào hộp phê duyệt." : publishNow ? "Đã đưa bài vào hàng đợi. Theo dõi trạng thái trong Lịch đăng." : "Đã lên lịch đăng bài.", "success");
@@ -115,6 +118,7 @@ export function PostComposer({ channels, posts, onSuccess, libraryDraft, onLibra
         <div className="dispatch-section-heading"><h2 id="compose-write-heading">{libraryDraft ? (libraryItem ? "Sửa bài trong kho" : "Thêm vào kho") : "Soạn bài"}</h2></div>
         <label className="dispatch-field">Tiêu đề (tuỳ chọn, để tìm trong kho)<input value={title} maxLength={255} onChange={e => setTitle(e.target.value)} placeholder="Ví dụ: Khuyến mãi cuối tuần" /></label>
         <PostContentFields idPrefix="compose" content={content} onContentChange={setContent} mediaType={mediaType} onMediaTypeChange={setMediaType} urls={urls} onUrlsChange={setUrls} onUploadingChange={setUploading} />
+        {!libraryDraft && <CommentsEditor value={comments} onChange={setComments} onUploadingChange={setUploading} />}
         <div className="composer-actions">
           {libraryDraft && <button type="button" className="dispatch-button" disabled={submitting} onClick={() => onLibraryClose?.(null)}><X size={16} />Huỷ</button>}
           <button type="button" className="dispatch-button" onClick={() => setPreviewOpen(true)}><Eye size={16} />Xem trước</button>

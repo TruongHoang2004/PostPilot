@@ -544,6 +544,7 @@ export const api = {
     media_type: string;
     link_url?: string;
     media_urls?: string[];
+    comments?: { content: string; attachments?: { media_asset_id: string }[] }[];
     scheduled_at?: string;
     publish_now?: boolean;
     submit_for_approval?: boolean;

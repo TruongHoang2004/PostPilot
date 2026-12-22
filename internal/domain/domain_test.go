@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -275,5 +276,35 @@ func TestRBACPermissionMatrixResolution(t *testing.T) {
 				t.Fatalf("CanManageChannel mismatch: expected %v, got %v", tc.canManage, CanManageChannel(resolved))
 			}
 		})
+	}
+}
+
+func TestNormalizeCommentDrafts(t *testing.T) {
+	att := func(ids ...string) []CommentAttachment {
+		out := []CommentAttachment{}
+		for _, id := range ids {
+			out = append(out, CommentAttachment{MediaAssetID: id, URL: "https://client.supplied/ignored"})
+		}
+		return out
+	}
+	got, err := NormalizeCommentDrafts([]CommentDraft{{Content: "  hi https://a.io https://b.io  "}, {Content: "  "}, {Attachments: att(" asset-1 ")}})
+	if err != nil || len(got) != 2 || got[0].Content != "hi https://a.io https://b.io" || got[1].Attachments[0].MediaAssetID != "asset-1" {
+		t.Fatalf("unexpected result %+v err=%v", got, err)
+	}
+	if got[1].Attachments[0].URL != "" {
+		t.Fatal("a client-supplied URL must never survive normalization; the URL comes from the media asset")
+	}
+	tooMany := make([]CommentDraft, MaxCommentsPerPost+1)
+	for i := range tooMany {
+		tooMany[i].Content = "c"
+	}
+	for name, in := range map[string][]CommentDraft{
+		"two attachments": {{Content: "x", Attachments: att("a", "b")}},
+		"too long":        {{Content: strings.Repeat("a", MaxCommentLen+1)}},
+		"too many":        tooMany,
+	} {
+		if _, err := NormalizeCommentDrafts(in); err == nil {
+			t.Errorf("%s must be rejected", name)
+		}
 	}
 }

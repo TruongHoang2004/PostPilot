@@ -144,6 +144,27 @@ func insertPost(ctx context.Context, run sqlRunner, post *domain.Post) error {
 	}
 	post.CreatedAt = parsePGTime(createdStr)
 	post.UpdatedAt = parsePGTime(updatedStr)
+	for i := range post.Comments {
+		c := &post.Comments[i]
+		c.OrganizationID, c.PostID, c.Position, c.Status = post.OrganizationID, post.ID, i+1, domain.CommentPending
+		var at string
+		if err := run.QueryRowContext(ctx, `INSERT INTO post_comments (organization_id, post_id, position, content, status)
+			VALUES ($1, $2::uuid, $3, $4, $5) RETURNING id, created_at::text;`,
+			c.OrganizationID, c.PostID, c.Position, c.Content, c.Status).Scan(&c.ID, &at); err != nil {
+			return err
+		}
+		c.CreatedAt = parsePGTime(at)
+		for j := range c.Attachments {
+			a := &c.Attachments[j]
+			a.Position = j + 1
+			// The asset must belong to the same organization: a foreign or unknown id inserts no row.
+			if err := run.QueryRowContext(ctx, `INSERT INTO comment_attachments (organization_id, comment_id, media_asset_id, position)
+				SELECT $1, $2::uuid, m.id, $4 FROM media_assets m WHERE m.id = $3::uuid AND m.organization_id = $1
+				RETURNING id;`, c.OrganizationID, c.ID, a.MediaAssetID, a.Position).Scan(&a.ID); err != nil {
+				return fmt.Errorf("comment attachment: media asset not found: %w", err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -386,6 +407,7 @@ func (s *PostgresStore) GetPostBatch(ctx context.Context, id string) (*domain.Po
 
 func (m *InMemoryStore) enrichPost(p *domain.Post) domain.Post {
 	cp := *p
+	cp.Comments = nil // comments are loaded on demand, like PostgreSQL
 	if ch, exists := m.channels[cp.ChannelID]; exists {
 		cp.ChannelName = ch.Name
 		cp.Platform = ch.Platform
@@ -431,10 +453,24 @@ func (m *InMemoryStore) insertPostLocked(post *domain.Post, tc *domain.TenantCon
 	}
 	post.CreatedAt = now
 	post.UpdatedAt = now
+	comments := make([]domain.PostComment, len(post.Comments))
+	for i, c := range post.Comments {
+		comments[i] = domain.PostComment{ID: newUUID(), OrganizationID: post.OrganizationID, PostID: post.ID, Position: i + 1, Content: c.Content, Status: domain.CommentPending, CreatedAt: now}
+		for j, a := range c.Attachments {
+			asset, ok := m.media[a.MediaAssetID]
+			if !ok || asset.OrganizationID != post.OrganizationID { // same rule as PostgreSQL
+				return nil, errors.New("comment attachment: media asset not found")
+			}
+			comments[i].Attachments = append(comments[i].Attachments, domain.CommentAttachment{ID: newUUID(), MediaAssetID: a.MediaAssetID, Position: j + 1, URL: asset.PublicURL, MimeType: asset.MimeType})
+		}
+	}
+	post.Comments = comments
 	stored := *post
+	stored.Comments = append([]domain.PostComment(nil), comments...)
 	m.posts[stored.ID] = &stored
 	enriched := m.enrichPost(&stored)
 	*post = enriched
+	post.Comments = comments
 	return post, nil
 }
 
@@ -588,4 +624,170 @@ func (m *InMemoryStore) GetPostBatch(ctx context.Context, id string) (*domain.Po
 		cp.Plan = &plan
 	}
 	return &cp, nil
+}
+
+// ListPostComments returns the comments of one post in posting order (tenant scoped).
+func (s *PostgresStore) ListPostComments(ctx context.Context, postID string) ([]domain.PostComment, error) {
+	if err := requireOrganization(ctx); err != nil {
+		return nil, err
+	}
+	if !isUUID(postID) {
+		return []domain.PostComment{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, position, content, status, external_comment_id, error_message, COALESCE(posted_at::text, ''), created_at::text
+		FROM post_comments WHERE post_id = $1::uuid AND organization_id = $2 ORDER BY position;`, postID, TenantFromContext(ctx).OrganizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.PostComment{}
+	for rows.Next() {
+		var c domain.PostComment
+		var postedStr, createdStr string
+		if err := rows.Scan(&c.ID, &c.Position, &c.Content, &c.Status, &c.ExternalCommentID, &c.Error, &postedStr, &createdStr); err != nil {
+			return nil, err
+		}
+		if postedStr != "" {
+			t := parsePGTime(postedStr)
+			c.PostedAt = &t
+		}
+		c.PostID, c.CreatedAt = postID, parsePGTime(createdStr)
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return s.loadCommentAttachments(ctx, postID, out)
+}
+
+// loadCommentAttachments fills each comment's attachments from comment_attachments joined to media_assets.
+func (s *PostgresStore) loadCommentAttachments(ctx context.Context, postID string, comments []domain.PostComment) ([]domain.PostComment, error) {
+	if len(comments) == 0 {
+		return comments, nil
+	}
+	// LEFT JOIN: once a comment is posted its asset may be deleted (media_asset_id is then NULL).
+	rows, err := s.db.QueryContext(ctx, `SELECT a.comment_id::text, a.id, COALESCE(a.media_asset_id::text, ''), a.position, COALESCE(m.public_url, ''), COALESCE(m.mime_type, '')
+		FROM comment_attachments a LEFT JOIN media_assets m ON m.id = a.media_asset_id AND m.organization_id = a.organization_id
+		WHERE a.organization_id = $1 AND a.comment_id IN (SELECT id FROM post_comments WHERE post_id = $2::uuid AND organization_id = $1)
+		ORDER BY a.position;`, TenantFromContext(ctx).OrganizationID, postID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byComment := map[string]int{}
+	for i, c := range comments {
+		byComment[c.ID] = i
+	}
+	for rows.Next() {
+		var commentID string
+		var a domain.CommentAttachment
+		if err := rows.Scan(&commentID, &a.ID, &a.MediaAssetID, &a.Position, &a.URL, &a.MimeType); err != nil {
+			return nil, err
+		}
+		if i, ok := byComment[commentID]; ok {
+			comments[i].Attachments = append(comments[i].Attachments, a)
+		}
+	}
+	return comments, rows.Err()
+}
+
+// GetMediaAsset returns one media asset of the current organization.
+func (s *PostgresStore) GetMediaAsset(ctx context.Context, id string) (*domain.MediaAsset, error) {
+	if err := requireOrganization(ctx); err != nil {
+		return nil, err
+	}
+	if !isUUID(id) {
+		return nil, errors.New("media asset not found")
+	}
+	var a domain.MediaAsset
+	var createdStr string
+	err := s.db.QueryRowContext(ctx, `SELECT id::text, organization_id::text, file_name, storage_key, public_url, mime_type, file_size_bytes, duration_seconds, created_at::text
+		FROM media_assets WHERE id = $1::uuid AND organization_id = $2;`, id, TenantFromContext(ctx).OrganizationID).
+		Scan(&a.ID, &a.OrganizationID, &a.FileName, &a.StorageKey, &a.PublicURL, &a.MimeType, &a.FileSizeBytes, &a.DurationSeconds, &createdStr)
+	if err != nil {
+		return nil, errors.New("media asset not found")
+	}
+	a.CreatedAt = parsePGTime(createdStr)
+	return &a, nil
+}
+
+// GetMediaAsset is the in-memory twin of the PostgreSQL implementation.
+func (m *InMemoryStore) GetMediaAsset(ctx context.Context, id string) (*domain.MediaAsset, error) {
+	if err := requireOrganization(ctx); err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	a, ok := m.media[id]
+	if !ok || a.OrganizationID != TenantFromContext(ctx).OrganizationID {
+		return nil, errors.New("media asset not found")
+	}
+	cp := *a
+	return &cp, nil
+}
+
+// SetPostCommentResult records the outcome of one comment without touching posts.status.
+func (s *PostgresStore) SetPostCommentResult(ctx context.Context, commentID, status, externalID, errMsg string) error {
+	if err := requireOrganization(ctx); err != nil {
+		return err
+	}
+	if !isUUID(commentID) {
+		return errors.New("comment not found")
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE post_comments SET status = $1, external_comment_id = $2, error_message = $3,
+		posted_at = CASE WHEN $1 = 'POSTED' THEN NOW() ELSE NULL END, updated_at = NOW()
+		WHERE id = $4::uuid AND organization_id = $5;`, status, externalID, errMsg, commentID, TenantFromContext(ctx).OrganizationID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("comment not found")
+	}
+	return nil
+}
+
+// ListPostComments is the in-memory twin of the PostgreSQL implementation.
+func (m *InMemoryStore) ListPostComments(ctx context.Context, postID string) ([]domain.PostComment, error) {
+	if err := requireOrganization(ctx); err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	p, ok := m.posts[postID]
+	if !ok || p.OrganizationID != TenantFromContext(ctx).OrganizationID {
+		return []domain.PostComment{}, nil
+	}
+	out := append([]domain.PostComment{}, p.Comments...)
+	for i := range out {
+		out[i].Attachments = append([]domain.CommentAttachment(nil), out[i].Attachments...)
+	}
+	return out, nil
+}
+
+// SetPostCommentResult is the in-memory twin of the PostgreSQL implementation.
+func (m *InMemoryStore) SetPostCommentResult(ctx context.Context, commentID, status, externalID, errMsg string) error {
+	if err := requireOrganization(ctx); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	orgID := TenantFromContext(ctx).OrganizationID
+	for _, p := range m.posts {
+		if p.OrganizationID != orgID {
+			continue
+		}
+		for i := range p.Comments {
+			if p.Comments[i].ID == commentID {
+				c := &p.Comments[i]
+				c.Status, c.ExternalCommentID, c.Error, c.PostedAt = status, externalID, errMsg, nil
+				if status == domain.CommentPosted {
+					now := time.Now().UTC()
+					c.PostedAt = &now
+				}
+				return nil
+			}
+		}
+	}
+	return errors.New("comment not found")
 }
