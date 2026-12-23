@@ -141,6 +141,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/channels", s.orgAdmin(s.handleUpsertChannel))
 	mux.HandleFunc("DELETE /api/v1/channels/{id}", s.handleDeleteChannel)
 	mux.HandleFunc("POST /api/v1/channels/{id}/verify-token", s.handleVerifyChannelToken)
+	mux.HandleFunc("GET /api/v1/channels/{id}/health", s.handleGetChannelHealth)
+	mux.HandleFunc("POST /api/v1/channels/{id}/health/refresh", s.handleRefreshChannelHealth)
 
 	// 6. Media Management Module (media_handler.go)
 	_ = os.MkdirAll("./uploads", 0755)

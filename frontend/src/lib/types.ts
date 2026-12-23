@@ -421,3 +421,79 @@ export interface LibraryScheduleRequest {
 }
 
 export interface LibraryScheduleResponse { batch_id?: string; count: number; posts: Post[] }
+
+// Page health (GET /api/v1/channels/{id}/health)
+export type HealthLevel = "ok" | "info" | "warn" | "danger";
+
+export interface HealthSignal {
+  level: HealthLevel;
+  code: string;
+  title: string;
+  detail: string;
+}
+
+export interface HealthDay {
+  date: string; // YYYY-MM-DD in the report's time zone
+  published: number;
+  failed: number;
+  planned: number;
+  upcoming: boolean;
+}
+
+export interface PostHealth {
+  post_id: string;
+  snippet: string;
+  media_type: MediaType;
+  external_post_id: string;
+  published_at: string;
+  checked: boolean;
+  checked_at?: string;
+  reactions: number;
+  comments: number;
+  shares: number;
+  interactions: number;
+  missing: boolean;
+  missing_since?: string;
+}
+
+export interface SharedContent {
+  post_id: string;
+  date: string;
+  reason: "media" | "text";
+  other_post_id: string;
+  other_channel_id: string;
+  other_channel_name: string;
+}
+
+export interface PageHealthReport {
+  channel_id: string;
+  status: Exclude<HealthLevel, "info">;
+  generated_at: string;
+  timezone: string;
+  last_collected_at?: string;
+  signals: HealthSignal[];
+  days: HealthDay[];
+  published_7d: number;
+  published_prev_7d: number;
+  avg_per_day_7d: number;
+  max_per_day: number;
+  max_per_day_date?: string;
+  short_gaps: number;
+  min_gap_minutes?: number;
+  last_published_at?: string;
+  followers: { date: string; followers: number; fans: number }[];
+  followers_change_7d?: number;
+  posts: PostHealth[];
+  avg_interactions_7d?: number;
+  avg_interactions_prev_7d?: number;
+  removed_posts: number;
+  spam_blocks: number;
+  shared_content: SharedContent[];
+}
+
+export interface ChannelHealthResponse {
+  channel: Channel;
+  report: PageHealthReport;
+  skipped?: string;
+  collect?: { snapshot: boolean; posts_checked: number; newly_missing: number; errors?: string[] };
+}
