@@ -1,6 +1,6 @@
 "use client";
 
-import { DragEvent, KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { CSSProperties, DragEvent, KeyboardEvent, MouseEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Copy, ExternalLink, FileText, Link2, Trash2, Undo2 } from "lucide-react";
 import { Channel, LibraryItem, MediaType, Post } from "@/lib/types";
 import { api } from "@/lib/api";
@@ -53,6 +53,9 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   const [moreDrafts, setMoreDrafts] = useState(false);
   const [draftError, setDraftError] = useState("");
   const [selected, setSelected] = useState<Ref | null>(null);
+  /** Where the selected card's action menu floats (fixed to the viewport, so the calendar never shifts). */
+  const [menuAt, setMenuAt] = useState<CSSProperties | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const [clipboard, setClipboard] = useState<Content | null>(null);
   const [hover, setHover] = useState<{ item: Content; meta: string } | null>(null);
   const [choose, setChoose] = useState<((channelId: string) => void) | null>(null);
@@ -68,6 +71,29 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
     } catch (err) { setDraftError(err instanceof Error ? err.message : "Không tải được bản nháp"); }
   }, [channelFilter]);
   useEffect(() => { void loadDrafts(); }, [loadDrafts, refreshToken]);
+
+  // The menu closes on a click outside it, Escape, scrolling or resizing. Clicks on cards and on
+  // "Chuyển đến" are left to their own handlers (toggle / move the selected card).
+  useEffect(() => {
+    if (!selected) return;
+    const close = () => setSelected(null);
+    const onDown = (event: globalThis.MouseEvent) => {
+      const target = event.target as Element | null;
+      if (target && (menuRef.current?.contains(target) || target.closest(".board-card, .board-place"))) return;
+      close();
+    };
+    const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") close(); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [selected]);
 
   const run = async (done: string, action: () => Promise<unknown>) => {
     if (busy) return;   // one change at a time: a double drop must not schedule twice
@@ -162,7 +188,17 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
       aria-label={`${label(item).slice(0, 60)}, ${meta}`}
       onDragStart={event => { dragged.current = ref; event.dataTransfer.setData("text/plain", ref.id); setHover(null); }}
       onDragEnd={() => { dragged.current = null; }}
-      onClick={() => { if (!canCreatePost) { if (ref.kind === "post") onOpenPost(ref.id); return; } setClipboard(null); setSelected(active ? null : ref); }}
+      onClick={(event: MouseEvent<HTMLButtonElement>) => {
+        if (!canCreatePost) { if (ref.kind === "post") onOpenPost(ref.id); return; }
+        setClipboard(null);
+        if (active) { setSelected(null); return; }
+        const r = event.currentTarget.getBoundingClientRect();
+        const width = 220;
+        const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+        // Open below the card, or above it when the card is near the bottom of the window.
+        setMenuAt(window.innerHeight - r.bottom < 240 ? { left, bottom: window.innerHeight - r.top + 6, width } : { left, top: r.bottom + 6, width });
+        setSelected(ref);
+      }}
       onDoubleClick={() => { if (ref.kind === "post") onOpenPost(ref.id); }}
       onMouseEnter={() => setHover({ item, meta })} onMouseLeave={() => setHover(null)}
       onFocus={() => setHover({ item, meta })} onBlur={() => setHover(null)}
@@ -203,16 +239,6 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
 
   return <div className="board">
     <div className="board-main">
-      {(selected || clipboard) && <div className="board-toolbar" role="status">
-        <span>{selected ? "Đã chọn một bài. Bấm vào một ô để chuyển đến đó." : clipboard ? `Đang sao chép “${label(clipboard).slice(0, 40)}”.` : ""}</span>
-        {selected && <div className="board-actions">
-          {selectedPost && <button type="button" className="dispatch-button" onClick={() => onOpenPost(selectedPost.id)}><ExternalLink size={14} aria-hidden="true" />Chi tiết</button>}
-          <button type="button" className="dispatch-button" onClick={() => copy(selected)}><Copy size={14} aria-hidden="true" />Sao chép</button>
-          {selectedPost && CANCELLABLE.includes(selectedPost.status) && <button type="button" className="dispatch-button" onClick={() => unschedule(selected)}><Undo2 size={14} aria-hidden="true" />Gỡ lịch</button>}
-          <button type="button" className="dispatch-button" onClick={() => void remove(selected)}><Trash2 size={14} aria-hidden="true" />Xoá</button>
-        </div>}
-        {clipboard && !selected && <button type="button" className="dispatch-button" onClick={() => setClipboard(null)}>Bỏ sao chép</button>}
-      </div>}
 
       {mode === "month" ? <div className="board-scroll"><div className="board-month">
         {[1, 2, 3, 4, 5, 6, 0].map(i => <span key={i} className="board-head">{weekdayShort[i]}</span>)}
@@ -245,7 +271,18 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
       {clipboard && <button type="button" className="board-place" disabled={busy} onClick={pasteDraft}>Dán thành bản nháp mới</button>}
     </aside>}
 
-    {hover && mode !== "day" && <div className="board-preview" aria-hidden="true">
+    {selected && menuAt && <div ref={menuRef} className="board-menu" role="menu" style={menuAt} aria-label="Thao tác với bài">
+      {selectedPost && <button type="button" role="menuitem" onClick={() => { setSelected(null); onOpenPost(selectedPost.id); }}><ExternalLink size={14} aria-hidden="true" />Chi tiết</button>}
+      <button type="button" role="menuitem" onClick={() => copy(selected)}><Copy size={14} aria-hidden="true" />Sao chép</button>
+      {selectedPost && CANCELLABLE.includes(selectedPost.status) && <button type="button" role="menuitem" onClick={() => unschedule(selected)}><Undo2 size={14} aria-hidden="true" />Gỡ lịch</button>}
+      {(!selectedPost || CANCELLABLE.includes(selectedPost.status)) && <button type="button" role="menuitem" className="danger" onClick={() => void remove(selected)}><Trash2 size={14} aria-hidden="true" />Xoá</button>}
+      {placing && <p>Bấm “Chuyển đến” ở một ô để dời lịch.</p>}
+    </div>}
+    {clipboard && !selected && <div className="board-clipboard" role="status">
+      <span>Đang sao chép “{label(clipboard).slice(0, 40)}”. Bấm “Dán” ở ô muốn đặt.</span>
+      <button type="button" className="dispatch-button" onClick={() => setClipboard(null)}>Bỏ sao chép</button>
+    </div>}
+    {hover && mode !== "day" && !selected && <div className="board-preview" aria-hidden="true">
       <Thumbnail item={hover.item} />
       <p><strong>{label(hover.item).slice(0, 120)}</strong><small>{hover.meta}</small></p>
     </div>}
