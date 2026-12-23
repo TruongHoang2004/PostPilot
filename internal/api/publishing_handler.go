@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/TruongHoang2004/PostPilot/internal/app/publishing"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
+	"github.com/TruongHoang2004/PostPilot/internal/worker"
 )
 
 // writePublishingError maps an application-service error to a JSON response.
@@ -654,6 +656,47 @@ func (s *Server) handlePublishPostNow(w http.ResponseWriter, r *http.Request) {
 		"post_id":    post.ID,
 		"queue_tier": post.QueueTier,
 	})
+}
+
+// handleRetryPostComments posts the FAILED comments of a published post again (one attempt each,
+// synchronously) and returns the post with its comments and publish logs.
+func (s *Server) handleRetryPostComments(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	post, err := s.store.GetPostByID(ctx, r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "post not found"})
+		return
+	}
+	// Commenting publishes content on the Page now, so it needs the same tier as publish-now.
+	if !s.requireChannelRole(w, r, post.ChannelID, domain.CanApprovePost, "insufficient permissions to post comments") {
+		return
+	}
+	if s.processor == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "comment retry is unavailable on this server"})
+		return
+	}
+	tried, err := s.processor.RetryFailedComments(ctx, post.ID)
+	if errors.Is(err, worker.ErrCommentsNotRetryable) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	updated, _ := s.store.GetPostByID(ctx, post.ID)
+	if updated == nil {
+		updated = post
+	}
+	updated.Comments, _ = s.store.ListPostComments(ctx, post.ID)
+	failed := 0
+	for _, c := range updated.Comments {
+		if c.Status == domain.CommentFailed {
+			failed++
+		}
+	}
+	logs, _ := s.store.ListPublishLogsByPost(ctx, post.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"tried": tried, "still_failed": failed, "post": updated, "publish_logs": logs})
 }
 
 // handleCancelPost cancels scheduled publishing for a non-terminal post.

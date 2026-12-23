@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
@@ -444,11 +445,20 @@ func (c *Client) PublishReelByURL(ctx context.Context, pageID, token, descriptio
 		return outcome, err
 	}
 
-	outcome.FBPostID = extractFBID(finishRes)
+	outcome.FBPostID = pagePostID(pageID, extractFBID(finishRes))
 	if outcome.FBPostID == "" {
 		outcome.FBPostID = videoID
 	}
 	return outcome, nil
+}
+
+// pagePostID returns a Page post id in the "{page_id}_{post_id}" form. The Reels finish step returns a
+// bare post id; Graph resolves a bare id as a legacy status, so `/{id}/comments` fails with code 12.
+func pagePostID(pageID, postID string) string {
+	if postID == "" || pageID == "" || strings.Contains(postID, "_") {
+		return postID
+	}
+	return pageID + "_" + postID
 }
 
 func extractFBID(res map[string]any) string {

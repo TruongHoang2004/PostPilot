@@ -309,8 +309,68 @@ func (p *Processor) postComments(ctx context.Context, post *domain.Post, channel
 			p.recordComment(ctx, post.ID, c.ID, domain.CommentFailed, "", "platform "+string(channel.Platform)+" does not support comments")
 			continue
 		}
-		p.postOneComment(ctx, post, channel, commenter, token, externalPostID, c, attempt)
+		p.postOneComment(ctx, post, channel, commenter, token, externalPostID, c, attempt, commentDelays)
 	}
+}
+
+// ErrCommentsNotRetryable is returned by RetryFailedComments when the post is not published yet.
+var ErrCommentsNotRetryable = errors.New("comments can only be retried on a published post")
+
+// RetryFailedComments posts the FAILED comments of a published post again, one attempt each (a person
+// is waiting on the result). It never touches the post itself. It returns how many comments it tried.
+func (p *Processor) RetryFailedComments(ctx context.Context, postID string) (int, error) {
+	post, err := p.store.GetPostByID(ctx, postID)
+	if err != nil {
+		return 0, fmt.Errorf("load post %s: %w", postID, err)
+	}
+	if post.Status != domain.PostStatusPublished || post.ExternalPostID == "" {
+		return 0, ErrCommentsNotRetryable
+	}
+	comments, err := p.store.ListPostComments(ctx, post.ID)
+	if err != nil {
+		return 0, err
+	}
+	failed := make([]domain.PostComment, 0, len(comments))
+	for _, c := range comments {
+		if c.Status == domain.CommentFailed {
+			failed = append(failed, c)
+		}
+	}
+	if len(failed) == 0 {
+		return 0, nil
+	}
+	channel, err := p.store.GetChannelByID(ctx, post.ChannelID)
+	if err != nil {
+		return 0, fmt.Errorf("load channel %s: %w", post.ChannelID, err)
+	}
+	if !channel.IsUsable() {
+		return 0, fmt.Errorf("channel %s is inactive or its token status is %s; reconnect the Page first", channel.Name, channel.TokenStatus)
+	}
+	publisher, err := p.registry.Get(channel.Platform)
+	if err != nil {
+		return 0, err
+	}
+	commenter, ok := publisher.(domain.CommenterPort)
+	if !ok {
+		return 0, fmt.Errorf("platform %s does not support comments", channel.Platform)
+	}
+	token, err := p.cipher.Decrypt(channel.EncryptedAccessToken)
+	if err != nil {
+		return 0, errors.New("token decryption error")
+	}
+	tried := 0
+	for _, c := range failed {
+		claimed, err := p.store.ClaimFailedComment(ctx, c.ID)
+		if err != nil {
+			return tried, err
+		}
+		if !claimed {
+			continue // posted or claimed by a concurrent retry meanwhile
+		}
+		tried++
+		p.postOneComment(ctx, post, *channel, commenter, token, post.ExternalPostID, c, post.RetryCount+1, []time.Duration{0})
+	}
+	return tried, nil
 }
 
 func (p *Processor) recordComment(ctx context.Context, postID, commentID, status, externalID, msg string) {
@@ -319,10 +379,10 @@ func (p *Processor) recordComment(ctx context.Context, postID, commentID, status
 	}
 }
 
-func (p *Processor) postOneComment(ctx context.Context, post *domain.Post, channel domain.Channel, commenter domain.CommenterPort, token, externalPostID string, c domain.PostComment, attempt int) {
+func (p *Processor) postOneComment(ctx context.Context, post *domain.Post, channel domain.Channel, commenter domain.CommenterPort, token, externalPostID string, c domain.PostComment, attempt int, delays []time.Duration) {
 	var lastErr error
 attempts:
-	for _, delay := range commentDelays {
+	for _, delay := range delays {
 		select {
 		case <-ctx.Done():
 			lastErr = ctx.Err()

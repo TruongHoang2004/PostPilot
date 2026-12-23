@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -364,5 +365,78 @@ func TestProcessorSendsImageAttachmentFromMediaAssetAndKeepsAllLinksInMessage(t 
 	}
 	if len(comments) != 1 || comments[0].Status != domain.CommentPosted || len(comments[0].Attachments) != 1 || comments[0].Attachments[0].URL != "https://cdn.example/p.jpg" {
 		t.Fatalf("comment must be POSTED with its resolved attachment, got %+v", comments)
+	}
+}
+
+func TestRetryFailedCommentsPostsOnlyTheFailedOnesOnce(t *testing.T) {
+	old := commentDelays
+	commentDelays = []time.Duration{time.Millisecond}
+	t.Cleanup(func() { commentDelays = old })
+
+	cfg := config.Load()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := database.NewInMemoryStore()
+	cipher, _ := crypto.NewTokenCipher(cfg.TokenEncryptionKey)
+	deny := true
+	var commentCalls []string
+	fbClient := facebook.NewClient("https://graph.facebook.com", "v20.0").WithHTTPClient(&http.Client{
+		Transport: mockRoundTripper{fn: func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if strings.HasSuffix(r.URL.Path, "/comments") {
+				_ = r.ParseForm()
+				msg := r.PostForm.Get("message")
+				commentCalls = append(commentCalls, msg)
+				if msg == "first" && deny {
+					w.WriteHeader(http.StatusForbidden)
+					_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "no permission", "code": 200}})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "c_" + msg})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "321_654"})
+		}},
+	})
+	ctx := domain.WithTenantContext(context.Background(), domain.DefaultTenantContext())
+	enc, _ := cipher.Encrypt("EAAB_token")
+	ch, _ := store.UpsertChannel(ctx, &domain.Channel{Platform: domain.PlatformFacebook, ExternalID: "321", Name: "c", EncryptedAccessToken: enc, TokenStatus: domain.TokenStatusActive, IsActive: true})
+	post, err := store.CreatePost(ctx, &domain.Post{ChannelID: ch.ID, Content: "hello", MediaType: domain.MediaTypeNone, Status: domain.PostStatusScheduled, ScheduledAt: time.Now().UTC().Add(-time.Minute), MaxRetries: 3,
+		Comments: []domain.PostComment{{Content: "first"}, {Content: "second"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proc := NewProcessor(cfg, store, redis.NewInMemoryClient(), cipher, fbClient, notifier.NewTelegramNotifier("", "", logger), logger)
+
+	// Not published yet: nothing to retry.
+	if _, err := proc.RetryFailedComments(ctx, post.ID); !errors.Is(err, ErrCommentsNotRetryable) {
+		t.Fatalf("retry before publishing must be refused, got %v", err)
+	}
+	if err := proc.ProcessPostByID(ctx, post.ID); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := store.ListPostComments(ctx, post.ID); c[0].Status != domain.CommentFailed || c[1].Status != domain.CommentPosted {
+		t.Fatalf("setup: want first FAILED and second POSTED, got %+v", c)
+	}
+
+	deny, commentCalls = false, nil
+	tried, err := proc.RetryFailedComments(ctx, post.ID)
+	if err != nil || tried != 1 || len(commentCalls) != 1 || commentCalls[0] != "first" {
+		t.Fatalf("retry must post only the failed comment, tried=%d calls=%v err=%v", tried, commentCalls, err)
+	}
+	c, _ := store.ListPostComments(ctx, post.ID)
+	if c[0].Status != domain.CommentPosted || c[0].ExternalCommentID != "c_first" || c[0].Error != "" {
+		t.Fatalf("retried comment must be POSTED, got %+v", c[0])
+	}
+	if got, _ := store.GetPostByID(ctx, post.ID); got.Status != domain.PostStatusPublished {
+		t.Fatalf("retry must not touch the post, got %s", got.Status)
+	}
+
+	// Nothing failed any more: a second click does nothing.
+	commentCalls = nil
+	if tried, err := proc.RetryFailedComments(ctx, post.ID); err != nil || tried != 0 || len(commentCalls) != 0 {
+		t.Fatalf("second retry must be a no-op, tried=%d calls=%v err=%v", tried, commentCalls, err)
+	}
+	if ok, _ := store.ClaimFailedComment(ctx, c[0].ID); ok {
+		t.Fatal("a POSTED comment must not be claimable")
 	}
 }

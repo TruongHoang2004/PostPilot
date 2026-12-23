@@ -227,6 +227,30 @@ func TestHostedReelUsesReturnedUploadURL(t *testing.T) {
 		t.Fatalf("Reel protocol failed: %v", err)
 	}
 }
+func TestReelPostIDIsPrefixedWithThePageSoItCanBeCommentedOn(t *testing.T) {
+	client := newMockClient(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Host == "rupload.facebook.com" {
+			_, _ = w.Write([]byte(`{"success":true}`))
+			return
+		}
+		_ = r.ParseForm()
+		if r.FormValue("upload_phase") == "start" {
+			_, _ = w.Write([]byte(`{"video_id":"video-123","upload_url":"https://rupload.facebook.com/video-upload/v20.0/video-123"}`))
+			return
+		}
+		// Real finish response: a bare post id, without the page prefix.
+		_, _ = w.Write([]byte(`{"success":true,"message":"Video is Processing.","post_id":"122109062991578597"}`))
+	})
+	out, err := client.PublishReelByURL(t.Context(), "1484019104798726", "test-token", "caption", "https://cdn.example.com/reel.mp4")
+	if err != nil || out.FBPostID != "1484019104798726_122109062991578597" {
+		t.Fatalf("reel post id must be page-prefixed, got %q err=%v", out.FBPostID, err)
+	}
+	if got := pagePostID("page", "page_1"); got != "page_1" {
+		t.Fatalf("an already prefixed id must stay unchanged, got %q", got)
+	}
+}
+
 func TestReelRejectsUntrustedUploadHost(t *testing.T) {
 	calls := 0
 	client := newMockClient(func(w http.ResponseWriter, r *http.Request) {
@@ -300,5 +324,38 @@ func TestCoverFetchRejectsNonPublicHosts(t *testing.T) {
 		if _, _, err := c.fetchCover(context.Background(), raw); err == nil {
 			t.Fatalf("fetched %s", raw)
 		}
+	}
+}
+
+func TestCommentOnLegacyBareReelIDFallsBackToThePagePrefixedID(t *testing.T) {
+	var paths []string
+	client := newMockClient(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		paths = append(paths, r.URL.Path)
+		if strings.HasSuffix(r.URL.Path, "/122109062991578597/comments") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"(#12) singular statuses API is deprecated for versions v2.4 and higher","type":"OAuthException","code":12}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"comment-1"}`))
+	})
+	res, err := NewPublisherAdapter(client).Comment(t.Context(), domain.CommentRequest{
+		Channel: domain.Channel{ExternalID: "1484019104798726"}, AccessToken: "t", ExternalObjectID: "122109062991578597", Message: "hi",
+	})
+	if err != nil || res.CommentID != "comment-1" || len(paths) != 2 || !strings.HasSuffix(paths[1], "/1484019104798726_122109062991578597/comments") {
+		t.Fatalf("expected one fallback to the page-prefixed id, got paths=%v res=%+v err=%v", paths, res, err)
+	}
+
+	// Any other error is returned as is, without a second call.
+	paths = nil
+	client = newMockClient(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"message":"denied","type":"OAuthException","code":200}}`))
+	})
+	if _, err := NewPublisherAdapter(client).Comment(t.Context(), domain.CommentRequest{
+		Channel: domain.Channel{ExternalID: "page"}, AccessToken: "t", ExternalObjectID: "123", Message: "hi",
+	}); err == nil || len(paths) != 1 {
+		t.Fatalf("a non-12 error must not trigger the fallback, paths=%v err=%v", paths, err)
 	}
 }

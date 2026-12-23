@@ -566,6 +566,12 @@ export const api = {
     return handleResponse<any>(res);
   },
 
+  /** Posts the FAILED comments of a published post again (one attempt each). */
+  async retryPostComments(id: string): Promise<{ tried: number; still_failed: number; post: Post; publish_logs: PublishLog[] }> {
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/posts/${id}/comments/retry`, { method: "POST", headers: getHeaders() });
+    return handleResponse<{ tried: number; still_failed: number; post: Post; publish_logs: PublishLog[] }>(res);
+  },
+
   /** Takes a post off the calendar and returns its content as a draft. */
   async unschedulePost(id: string): Promise<LibraryItem> {
     const res = await fetchWithIdentity(`${API_BASE}/api/v1/posts/${id}/unschedule`, { method: "POST", headers: getHeaders() });

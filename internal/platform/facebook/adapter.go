@@ -2,6 +2,7 @@ package facebook
 
 import (
 	"context"
+	"errors"
 
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 )
@@ -77,6 +78,13 @@ func (a *PublisherAdapter) VerifyToken(ctx context.Context, accessToken string) 
 // Comment posts a comment as the Page under a published object.
 func (a *PublisherAdapter) Comment(ctx context.Context, req domain.CommentRequest) (*domain.CommentResult, error) {
 	id, step, err := a.client.CreateComment(ctx, req.ExternalObjectID, req.AccessToken, req.Message, req.PhotoURL)
+	// Reels published before page-prefixed ids were stored carry a bare post id, which Graph rejects as
+	// a legacy status (code 12). Retry once with the "{page_id}_{post_id}" form.
+	var platErr domain.PublisherError
+	if prefixed := pagePostID(req.Channel.ExternalID, req.ExternalObjectID); err != nil && prefixed != req.ExternalObjectID &&
+		errors.As(err, &platErr) && platErr.ErrorCode() == 12 {
+		id, step, err = a.client.CreateComment(ctx, prefixed, req.AccessToken, req.Message, req.PhotoURL)
+	}
 	return &domain.CommentResult{
 		CommentID: id,
 		Step: domain.PublishStepOutcome{
