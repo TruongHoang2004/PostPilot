@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"time"
 
 	"github.com/TruongHoang2004/PostPilot/internal/crypto"
@@ -78,8 +79,11 @@ func (h *HealthCollector) CollectAll(ctx context.Context) {
 				}
 				continue
 			}
-			h.logger.Info("Page health collected", "channel_id", ch.ID, "posts_checked", res.PostsChecked,
-				"newly_missing", res.NewlyMissing, "errors", len(res.Errors))
+			attrs := []any{"channel_id", ch.ID, "posts_checked", res.PostsChecked, "newly_missing", res.NewlyMissing, "errors", len(res.Errors)}
+			if len(res.Errors) > 0 {
+				attrs = append(attrs, "first_errors", res.Errors[:min(len(res.Errors), 3)])
+			}
+			h.logger.Info("Page health collected", attrs...)
 		}
 	}
 }
@@ -109,7 +113,7 @@ func (h *HealthCollector) CollectChannel(ctx context.Context, ch domain.Channel)
 		if stop := mustStop(err); stop {
 			return nil, err
 		}
-		res.Errors = append(res.Errors, "page: "+err.Error())
+		res.Errors = append(res.Errors, "page: "+safeError(err))
 	} else {
 		if err := h.store.UpsertChannelDailyStat(ctx, &domain.ChannelDailyStat{ChannelID: ch.ID, Date: now.Format("2006-01-02"),
 			Followers: snap.Followers, Fans: snap.Fans, CapturedAt: now}); err != nil {
@@ -149,10 +153,10 @@ func (h *HealthCollector) CollectChannel(ctx context.Context, ch domain.Channel)
 			ExternalPostID: p.ExternalPostID, MediaType: p.MediaType})
 		if err != nil {
 			if mustStop(err) {
-				res.Errors = append(res.Errors, "stopped: "+err.Error())
+				res.Errors = append(res.Errors, "stopped: "+safeError(err))
 				break
 			}
-			res.Errors = append(res.Errors, p.ID+": "+err.Error())
+			res.Errors = append(res.Errors, p.ID+": "+safeError(err))
 			continue
 		}
 		own := 0
@@ -176,6 +180,15 @@ func (h *HealthCollector) CollectChannel(ctx context.Context, ch domain.Channel)
 		}
 	}
 	return res, nil
+}
+
+// safeError drops the request URL from transport errors: Graph calls carry the Page token in the query.
+func safeError(err error) string {
+	var u *url.Error
+	if errors.As(err, &u) {
+		return u.Op + ": " + u.Err.Error()
+	}
+	return err.Error()
 }
 
 // mustStop: rate limits and dead tokens end a Page's run; other errors only skip one read.

@@ -3,10 +3,12 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -141,5 +143,12 @@ func TestHealthCollectorRefusesAPageWithAnInvalidToken(t *testing.T) {
 	_, err := h.CollectChannel(context.Background(), domain.Channel{IsActive: true, TokenStatus: domain.TokenStatusExpired})
 	if err != ErrHealthChannelUnusable {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSafeErrorDropsTheRequestURLWithTheToken(t *testing.T) {
+	err := &url.Error{Op: "Get", URL: "https://graph.facebook.com/v20.0/1?access_token=SECRET", Err: io.ErrUnexpectedEOF}
+	if got := safeError(fmt.Errorf("wrapped: %w", err)); strings.Contains(got, "SECRET") || !strings.Contains(got, "unexpected EOF") {
+		t.Fatalf("got %q", got)
 	}
 }
