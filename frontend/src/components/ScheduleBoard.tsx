@@ -1,10 +1,10 @@
 "use client";
 
 import { CSSProperties, DragEvent, KeyboardEvent, MouseEvent, useCallback, useEffect, useRef, useState } from "react";
-import { Copy, ExternalLink, FileText, Link2, Pencil, Trash2, Undo2 } from "lucide-react";
+import { Clock, Copy, ExternalLink, FileText, Link2, Pencil, Trash2, Undo2 } from "lucide-react";
 import { Channel, LibraryItem, MediaType, Post } from "@/lib/types";
 import { api } from "@/lib/api";
-import { boardHours, boardTime, dateFromKey, EDITABLE_STATUSES, formatDateTimeShort, formatTime, groupPostsByDay, localDateKey, mediaLabels, monthGrid, postDate, postStatusLabels, sameMonth, statusTone, weekDays, weekdayShort } from "@/lib/schedule";
+import { boardHours, boardTime, dateFromKey, EDITABLE_STATUSES, formatDateTimeShort, formatTime, fromLocalInputValue, groupPostsByDay, localDateKey, mediaLabels, monthGrid, postDate, postStatusLabels, sameMonth, statusTone, toLocalInputValue, weekDays, weekdayShort } from "@/lib/schedule";
 import { loadSchedulePrefs } from "@/lib/preferences";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
@@ -63,6 +63,8 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   const [clipboard, setClipboard] = useState<(Content & { source: Ref }) | null>(null);
   const [hover, setHover] = useState<{ item: Content; meta: string } | null>(null);
   const [choose, setChoose] = useState<((channelId: string) => void) | null>(null);
+  /** The scheduled post whose exact time is being changed, with the value typed so far. */
+  const [timing, setTiming] = useState<{ post: Post; value: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const dragged = useRef<Ref | null>(null);
   /** The month day whose full list is unfolded over its cell (days with more posts than the cell shows). */
@@ -155,6 +157,17 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
     return at;
   };
 
+  const reschedule = (post: Post, at: Date) => {
+    if (at.getTime() !== postDate(post).getTime()) void run(`Đã chuyển sang ${formatDateTimeShort(at)}.`, () => api.updatePost(post.id, { scheduled_at: at.toISOString() }));
+  };
+  const saveTime = () => {
+    const at = timing && fromLocalInputValue(timing.value);
+    if (!timing || !at) return;
+    if (at.getTime() <= Date.now()) { refuse("Không thể lên lịch vào thời điểm đã qua."); return; }
+    setTiming(null);
+    reschedule(timing.post, at);
+  };
+
   const move = (ref: Ref, cell: Cell) => {
     if (ref.kind === "draft") {
       const draft = drafts.find(d => d.id === ref.id);
@@ -169,7 +182,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
     if (!post) return;
     if (!EDITABLE_STATUSES.includes(post.status)) { refuse(`Bài “${postStatusLabels[post.status]}” không di chuyển được. Hãy sao chép nếu muốn đăng lại.`); return; }
     const at = timeFor(cell, postDate(post), post.channel_id);
-    if (at && at.getTime() !== postDate(post).getTime()) void run(`Đã chuyển sang ${formatDateTimeShort(at)}.`, () => api.updatePost(post.id, { scheduled_at: at.toISOString() }));
+    if (at) reschedule(post, at);
   };
 
   const paste = (cell: Cell) => {
@@ -196,7 +209,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   };
   const copy = (ref: Ref) => {
     const item = contentOf(ref);
-    if (item) { setClipboard({ ...item, source: ref }); setSelected(null); toast("Đã sao chép. Bấm “Dán” ở ô muốn đặt.", "success"); }
+    if (item) { setClipboard({ ...item, source: ref }); setSelected(null); toast("Đã sao chép.", "success"); }
   };
   const remove = async (ref: Ref) => {
     const item = contentOf(ref);
@@ -235,7 +248,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
         const width = 220;
         const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
         // Open below the card, or above it when the card is near the bottom of the window.
-        setMenuAt(window.innerHeight - r.bottom < 240 ? { left, bottom: window.innerHeight - r.top + 6, width } : { left, top: r.bottom + 6, width });
+        setMenuAt(window.innerHeight - r.bottom < 280 ? { left, bottom: window.innerHeight - r.top + 6, width } : { left, top: r.bottom + 6, width });
         setSelected(ref);
       }}
       onDoubleClick={() => { if (ref.kind === "post") onOpenPost(ref.id); }}
@@ -322,20 +335,26 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
 
     {selected && menuAt && <div ref={menuRef} className="board-menu" role="menu" style={menuAt} aria-label="Thao tác với bài">
       {selectedPost && <button type="button" role="menuitem" onClick={() => { setSelected(null); onOpenPost(selectedPost.id); }}><ExternalLink size={14} aria-hidden="true" />Chi tiết</button>}
+      {selectedPost && EDITABLE_STATUSES.includes(selectedPost.status) && <button type="button" role="menuitem" onClick={() => { setSelected(null); setTiming({ post: selectedPost, value: toLocalInputValue(postDate(selectedPost)) }); }}><Clock size={14} aria-hidden="true" />Sửa giờ</button>}
       {selected.kind === "draft" && <button type="button" role="menuitem" onClick={() => { const draft = drafts.find(d => d.id === selected.id); setSelected(null); if (draft) onEditDraft(draft); }}><Pencil size={14} aria-hidden="true" />Sửa</button>}
       <button type="button" role="menuitem" onClick={() => copy(selected)}><Copy size={14} aria-hidden="true" />Sao chép</button>
       {selectedPost && CANCELLABLE.includes(selectedPost.status) && <button type="button" role="menuitem" onClick={() => unschedule(selected)}><Undo2 size={14} aria-hidden="true" />Gỡ lịch</button>}
       {(!selectedPost || CANCELLABLE.includes(selectedPost.status)) && <button type="button" role="menuitem" className="danger" onClick={() => void remove(selected)}><Trash2 size={14} aria-hidden="true" />Xoá</button>}
-      {placing && <p>Bấm “Chuyển đến” ở một ô để dời lịch.</p>}
     </div>}
     {clipboard && !selected && <div className="board-clipboard" role="status">
-      <span>Đang sao chép “{label(clipboard).slice(0, 40)}”. Bấm “Dán” ở ô muốn đặt.</span>
+      <span>Đang sao chép “{label(clipboard).slice(0, 40)}”</span>
       <button type="button" className="dispatch-button" onClick={() => setClipboard(null)}>Bỏ sao chép</button>
     </div>}
     {hover && mode !== "day" && !selected && <div className="board-preview" aria-hidden="true">
       <Thumbnail item={hover.item} />
       <p><strong>{label(hover.item).slice(0, 120)}</strong><small>{hover.meta}</small></p>
     </div>}
+    {timing && <Modal labelledBy="board-time-heading" onClose={() => setTiming(null)}><form className="dispatch-panel board-time" onSubmit={event => { event.preventDefault(); saveTime(); }}>
+      <h2 id="board-time-heading">Sửa giờ đăng</h2>
+      <p>{label(postContent(timing.post)).slice(0, 80)}</p>
+      <label className="dispatch-field">Giờ đăng<input type="datetime-local" required autoFocus value={timing.value} onChange={event => setTiming({ ...timing, value: event.target.value })} /></label>
+      <div><button type="button" className="dispatch-button" onClick={() => setTiming(null)}>Huỷ</button><button type="submit" className="dispatch-button primary" disabled={busy}>Lưu giờ</button></div>
+    </form></Modal>}
     {choose && <Modal labelledBy="board-channel-heading" onClose={() => setChoose(null)}><section className="dispatch-panel dispatch-create-org">
       <h2 id="board-channel-heading">Đăng lên Fanpage nào?</h2>
       <div className="board-choose">{channels.map(c => <button key={c.id} type="button" className="dispatch-button" onClick={() => { const next = choose; setChoose(null); next(c.id); }}>{c.name}</button>)}</div>

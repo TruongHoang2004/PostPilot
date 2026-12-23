@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Channel, ChannelGroup } from "@/lib/types";
 import { tokenStatus } from "@/lib/pages";
 import { matchesSearch } from "@/lib/utils";
-import { Layers, Search, Users } from "lucide-react";
+import { Search } from "lucide-react";
 import { Select } from "./Select";
 
 export type TargetMode = "MULTI" | "GROUP";
@@ -62,7 +62,6 @@ export function TargetPicker({ channels, channelGroups, value, onChange, idPrefi
   const selectVisible = () => onChange({ ...value, channelIds: [...value.channelIds, ...visibleIds.filter(id => !value.channelIds.includes(id))] });
   const clearVisible = () => onChange({ ...value, channelIds: value.channelIds.filter(id => !visibleIds.includes(id)) });
   const modes: { id: TargetMode; label: string }[] = [{ id: "MULTI", label: "Fanpage" }, { id: "GROUP", label: `Nhóm (${channelGroups.length})` }];
-  const group = channelGroups.find(g => g.id === value.groupId);
   const toggleChannel = (id: string) => {
     const ids = value.channelIds.includes(id) ? value.channelIds.filter(x => x !== id) : [...value.channelIds, id];
     onChange({ ...value, channelIds: ids });
@@ -83,8 +82,6 @@ export function TargetPicker({ channels, channelGroups, value, onChange, idPrefi
     </>)}
     {value.mode === "GROUP" && (channelGroups.length === 0 ? <p className="dispatch-note warning">Chưa có nhóm Fanpage. Tạo nhóm trong tab Đội nhóm.</p> : <>
       <label className="dispatch-field"><span className="sr-only">Nhóm Fanpage</span><Select id={`${idPrefix}-group`} value={value.groupId} onChange={groupId => onChange({ ...value, groupId })}>{channelGroups.map(g => <option key={g.id} value={g.id}>{g.name} ({g.channel_count ?? g.channels?.length ?? 0} Fanpage){g.require_approval ? " · cần duyệt" : ""}</option>)}</Select></label>
-      {group && <p className="dispatch-note"><Users size={14} aria-hidden="true" />Đăng cùng lúc lên {group.channel_count ?? group.channels?.length ?? 0} Fanpage. {group.require_approval ? "Nhóm này yêu cầu phê duyệt trước khi đăng." : "Nhóm này cho phép đăng trực tiếp."}</p>}
     </>)}
-    {value.mode === "MULTI" && value.channelIds.length > 1 && <p className="dispatch-note"><Layers size={14} aria-hidden="true" />Mỗi bài sẽ được tạo riêng cho {value.channelIds.length} Fanpage.</p>}
   </div>;
 }

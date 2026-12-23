@@ -191,7 +191,7 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
                   {post.external_post_id && <div><dt>ID bài Facebook</dt><dd>{post.external_post_id}</dd></div>}
                 </dl>
                 <h3>Nhật ký đăng bài ({logs.length})</h3>
-                {logs.length === 0 ? <p className="dispatch-muted text-xs">Chưa có nhật ký. Nhật ký xuất hiện sau khi hệ thống bắt đầu xử lý.</p>
+                {logs.length === 0 ? <p className="dispatch-muted text-xs">Chưa có nhật ký.</p>
                   : <ol className="detail-logs">{logs.map(log => {
                     const ok = log.http_status >= 200 && log.http_status < 300;
                     return <li key={log.id}>

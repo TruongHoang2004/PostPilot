@@ -153,7 +153,7 @@ export function BulkComposer({ channels, onSuccess }: BulkComposerProps) {
       <section className="dispatch-panel bulk-card bulk-timeline" aria-label="Lịch dự kiến">
         <div className="composer-row-head"><span className="composer-label">Lịch dự kiến</span><span className="dispatch-muted text-xs" aria-live="polite">{preview.loading ? "Đang tính…" : preview.data ? `${preview.data.post_count} bài` : ""}</span></div>
         {preview.error && <p className="dispatch-note warning" role="alert"><AlertTriangle size={14} aria-hidden="true" />{preview.error}</p>}
-        {!preview.error && !preview.data && !preview.loading && <p className="dispatch-note">Thêm nội dung và chọn Fanpage để xem lịch.</p>}
+        {!preview.error && !preview.data && !preview.loading && <p className="dispatch-note">Chưa có lịch.</p>}
         {warnings.map((w, i) => <p key={`${i}-${w}`} className="dispatch-note warning"><AlertTriangle size={14} aria-hidden="true" />{w}</p>)}
         {timeline.map(([day, rows]) => <div key={day} className="timeline-day"><h3>{day}</h3>{rows.map(row => <div key={row.index} className="timeline-row"><time>{formatTime(new Date(row.scheduled_at))}</time><span>Bài {row.item ? items.indexOf(row.item) + 1 : row.index + 1}{row.explicit ? " · giờ riêng" : ""}</span><small>{row.item?.content.trim().slice(0, 36) || "tệp đính kèm"}</small></div>)}</div>)}
         {preview.data && preview.data.channels.some(c => c.require_approval && c.role === "EDITOR") && <p className="dispatch-note warning">Một số Fanpage yêu cầu duyệt với vai trò của bạn: các bài đó sẽ vào hộp phê duyệt.</p>}
@@ -165,7 +165,6 @@ export function BulkComposer({ channels, onSuccess }: BulkComposerProps) {
     </aside>
     {importOpen && <Modal labelledBy="bulk-import-heading" onClose={() => setImportOpen(false)}><section className="dispatch-panel bulk-import">
       <div className="dispatch-section-heading"><h2 id="bulk-import-heading">Tách bài từ văn bản</h2><button className="dispatch-icon-button" onClick={() => setImportOpen(false)} aria-label="Đóng"><X size={20} /></button></div>
-      <p className="dispatch-muted text-sm">Dán nhiều bài, mỗi bài cách nhau một dòng trống. Mỗi đoạn sẽ thành một bài trong danh sách.</p>
       <textarea rows={10} value={importText} onChange={e => setImportText(e.target.value)} aria-label="Văn bản chứa nhiều bài" placeholder={"Bài thứ nhất…\n\nBài thứ hai…"} />
       <div className="composer-actions"><button type="button" className="dispatch-button" onClick={() => setImportOpen(false)}>Huỷ</button><button type="button" className="dispatch-button primary" disabled={!importText.trim()} onClick={importItems}>Thêm {splitChunks(importText).length || ""} bài</button></div>
     </section></Modal>}
@@ -195,8 +194,8 @@ function BulkItemCard({ item, index, total, slot, previewLoading, onChange, onMo
       <textarea aria-label={`Nội dung bài ${index + 1}`} rows={4} value={item.content} onChange={e => onChange({ content: e.target.value })} placeholder="Nội dung bài viết…" />
       <MediaUploader idPrefix={`bulk-${item.key}`} compact mediaType={item.mediaType} onMediaTypeChange={type => onChange({ mediaType: type })} urls={item.urls} onUrlsChange={urls => onChange({ urls })} onUploadingChange={onUploading} />
       <div className="bulk-item-when">
-        <label className="dispatch-field">Giờ riêng cho bài này<input type="datetime-local" value={item.explicitAt} onChange={e => onChange({ explicitAt: e.target.value })} /></label>
-        {item.explicitAt ? <button type="button" className="dispatch-button" onClick={() => onChange({ explicitAt: "" })}><X size={14} />Theo kế hoạch chung</button> : <span className="dispatch-muted text-xs">Để trống để xếp theo khung giờ chung bên phải.</span>}
+        <label className="dispatch-field">Giờ riêng cho bài này (tuỳ chọn)<input type="datetime-local" value={item.explicitAt} onChange={e => onChange({ explicitAt: e.target.value })} /></label>
+        {item.explicitAt && <button type="button" className="dispatch-button" onClick={() => onChange({ explicitAt: "" })}><X size={14} />Theo kế hoạch chung</button>}
       </div>
       {slot?.note_code && <p className="dispatch-note warning"><AlertTriangle size={14} aria-hidden="true" />{describeNote(slot.note_code, slot.note_value, slot.note)}</p>}
     </div>}

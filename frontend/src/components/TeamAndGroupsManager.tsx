@@ -364,9 +364,6 @@ export function TeamAndGroupsManager() {
                   <ShieldCheck className="h-4 w-4 text-blue-500" />
                   <span>Danh Sách Thành Viên ({members.length})</span>
                 </h3>
-                <p className="text-xs text-slate-500">
-                  Phân quyền cấp Tổ chức: OWNER (Chủ sở hữu), ADMIN (Quản trị viên), MEMBER (Thành viên).
-                </p>
               </div>
 
               {canManageOrg && (
@@ -476,9 +473,6 @@ export function TeamAndGroupsManager() {
                   <FolderTree className="h-4 w-4 text-purple-500" />
                   <span>Danh Sách Cụm Kênh Phát Sóng (Channel Groups)</span>
                 </h3>
-                <p className="text-xs text-slate-500">
-                  Nhóm các Fanpage/Kênh lại với nhau, cấu hình quy trình duyệt và gán quyền theo vai trò.
-                </p>
               </div>
 
               {canManageOrg && (
@@ -499,9 +493,6 @@ export function TeamAndGroupsManager() {
                 <h4 className="text-sm font-bold text-slate-800 dark:text-slate-200">
                   Chưa có Cụm kênh nào
                 </h4>
-                <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                  Hãy tạo Cụm kênh để đăng bài đồng thời lên hàng loạt Fanpage hoặc áp dụng chính sách kiểm duyệt bài viết tự động.
-                </p>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -748,9 +739,6 @@ export function TeamAndGroupsManager() {
                   <Sliders className="h-4 w-4 text-blue-500" />
                   <span>Cấu hình Cụm: {configGroup.name}</span>
                 </h3>
-                <p className="text-xs text-slate-500">
-                  Chọn kênh phát sóng và chỉ định phân quyền thành viên trong cụm này
-                </p>
               </div>
               <button
                 type="button"

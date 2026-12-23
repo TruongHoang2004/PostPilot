@@ -112,7 +112,7 @@ export function MediaUploader({ mediaType, onMediaTypeChange, urls, onUrlsChange
       {isVideoPost && hasFiles && <div className="media-cover-row">
         <span className="composer-label">Ảnh bìa video</span>
         {videoCover ? <><img src={videoCover} alt="Ảnh bìa" className="media-cover-preview" /><button type="button" className="dispatch-button" onClick={() => onUrlsChange([urls[0]])}>Bỏ ảnh bìa</button></>
-          : <small className="dispatch-muted">Chưa chọn: Facebook sẽ tự lấy một khung hình. Tải ảnh lên hoặc dán đường dẫn ảnh (JPG/PNG) ở trên để đặt ảnh bìa.</small>}
+          : <small className="dispatch-muted">Tự động</small>}
       </div>}
       {!isVideoPost && hasFiles && urls.length > 1 && <ul className="media-grid" aria-label="Các tệp đính kèm">{urls.map((url, i) => <li key={`${url}-${i}`} className="media-thumb" aria-current={i === Math.min(active, urls.length - 1) ? "true" : undefined}>
         <button type="button" className="media-thumb-pick" aria-label={`Xem tệp ${i + 1}`} onClick={() => setActive(i)}>{isVideoUrl(url) ? <video src={url} preload="metadata" muted /> : <img src={url} alt="" loading="lazy" />}</button>

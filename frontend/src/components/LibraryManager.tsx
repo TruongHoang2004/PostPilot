@@ -116,10 +116,9 @@ export function LibraryManager({ channels, posts, refreshToken, onChanged, onCre
       <label className="dispatch-field">Fanpage<Select aria-label="Fanpage" value={channel} onChange={setChannel}><option value="">Tất cả Fanpage</option>{channels.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></label>
       <label className="dispatch-field schedule-search">Tìm bài viết<div><Search size={16} aria-hidden="true" /><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Tiêu đề hoặc nội dung…" /></div></label>
     </div>
-    {archived && <p className="dispatch-note library-archive-note"><Archive size={14} aria-hidden="true" />Bài “xoá sau khi đăng” nằm ở đây. Giữ lại hoặc xoá.</p>}
     {error && <div className="dispatch-error" role="alert">{error}<button onClick={() => void load("user")}>Thử lại</button></div>}
     {loading && items.length === 0 ? <div className="schedule-empty" role="status" aria-busy="true">Đang tải kho nội dung…</div>
-      : items.length === 0 ? <div className="schedule-empty">{archived ? <Archive size={27} aria-hidden="true" /> : <BookOpen size={27} aria-hidden="true" />}<h3>{archived ? "Chưa có bài nào trong mục Đã đăng." : "Kho chưa có bài nào."}</h3><p>{archived ? "Khi bạn đặt “xoá sau khi đăng” lúc lên lịch, bài sẽ xuất hiện ở đây sau khi đăng xong." : "Soạn trước nội dung bạn hay dùng, rồi chọn bài và giờ đăng ngay trên lịch."}</p>{!archived && canCreatePost && <button className="dispatch-button" onClick={() => onCreate()}>Thêm bài đầu tiên</button>}</div>
+      : items.length === 0 ? <div className="schedule-empty">{archived ? <Archive size={27} aria-hidden="true" /> : <BookOpen size={27} aria-hidden="true" />}<h3>{archived ? "Chưa có bài nào trong mục Đã đăng." : "Kho chưa có bài nào."}</h3>{!archived && canCreatePost && <button className="dispatch-button" onClick={() => onCreate()}>Thêm bài đầu tiên</button>}</div>
       : <ul className="library-grid" role="list">{items.map(item => {
         const preview = ["IMAGE", "ALBUM"].includes(item.media_type) ? item.media_urls?.[0] : undefined;
         const busy = busyId === item.id || loading;

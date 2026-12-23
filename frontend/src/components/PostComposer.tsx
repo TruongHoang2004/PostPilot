@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, BookmarkPlus, Calendar, Clock, Eye, Save, Send, X } from "lucide-react";
+import { AlertTriangle, Calendar, Clock, Eye, Save, Send, X } from "lucide-react";
 import { Channel, LibraryItem, MediaType, Post, PostPatch } from "@/lib/types";
 import { api } from "@/lib/api";
 import { fromLocalInputValue, postDate, toLocalInputValue, validateMedia } from "@/lib/schedule";
@@ -170,7 +170,7 @@ export function PostComposer({ channels, posts, onSuccess, edit, onClose }: Post
       if (libraryItem) { await api.updateLibraryItem(libraryItem.id, payload); toast("Đã cập nhật bài trong kho.", "success"); onClose?.(true); return; }
       await api.createLibraryItem(payload);
       onSuccess();
-      toast("Đã lưu vào Kho nội dung. Bấm vào một ngày trên lịch để lên lịch.", "success");
+      toast("Đã lưu vào Kho nội dung.", "success");
       setContent(""); setTitle(""); setUrls([]); setMediaType("NONE"); setComments([]);
     } catch (err) {
       alert({ title: "Không lưu được vào kho", message: err instanceof Error ? err.message : "Không xác định", variant: "danger" });
@@ -213,7 +213,7 @@ export function PostComposer({ channels, posts, onSuccess, edit, onClose }: Post
         <div className="dispatch-section-heading"><h2 id={`${ids}-route-heading`}>Cấu hình đăng bài</h2></div>
         {editPost ? <div><span className="composer-label">Đăng lên</span><p className="composer-fixed-page"><span className="dispatch-avatar" aria-hidden="true">{pageName.slice(0, 1).toUpperCase()}</span><strong>{pageName}</strong></p></div>
           : <TargetPicker channels={channels} channelGroups={channelGroups} value={target} onChange={setTarget} idPrefix={ids} />}
-        {libraryOnly ? <p className="dispatch-note"><BookmarkPlus size={14} aria-hidden="true" />{libraryItem ? "Chọn Fanpage và giờ đăng nếu muốn lên lịch bài này luôn." : "Chưa chọn Fanpage: bài sẽ được lưu vào Kho nội dung."}</p> : <>
+        {!libraryOnly && <>
           <div aria-label="Thời gian">
             <SchedulePicker compact allowEmpty={!editPost} label={edit ? "Giờ đăng" : "Giờ đăng (tuỳ chọn)"} id={`${ids}-schedule`} value={scheduledAt} onChange={setScheduledAt} posts={otherPosts} channelIds={channelIds} prefs={prefs} />
           </div>
@@ -232,7 +232,7 @@ export function PostComposer({ channels, posts, onSuccess, edit, onClose }: Post
       {["VIDEO", "REEL"].includes(mediaType) && urls[0] && <video className="composer-preview-media" src={urls[0]} controls preload="metadata" />}
       {mediaType === "LINK" && urls[0] && <p className="dispatch-muted text-xs mt-4 break-all">{urls[0]}</p>}
       {previewComments.length > 0 && <section className="detail-comments"><h3>Bình luận tự động ({previewComments.length})</h3><PostCommentList pageName={previewName} comments={previewComments} /></section>}
-      <div className="composer-preview-foot"><p className="text-xs dispatch-muted">{when ? `Dự kiến: ${when.toLocaleString("vi-VN")}` : "Chưa chọn thời gian đăng"}</p><p className="text-xs dispatch-muted mt-3">Bản xem trước nội dung. Hiển thị thực tế trên Facebook có thể khác.</p></div>
+      <div className="composer-preview-foot"><p className="text-xs dispatch-muted">{when ? `Dự kiến: ${when.toLocaleString("vi-VN")}` : "Chưa chọn thời gian đăng"}</p></div>
       </section>
     </Modal>}
   </div>;

@@ -377,7 +377,6 @@ html.dark .calendar-month-post.success { border-left-color: #5fcf8f; } html.dark
 .dispatch-button.danger:hover { background: #b34239; border-color: #b34239; color: #fff; }
 .library-new { margin-left: auto; }
 .library-filters { display: grid; grid-template-columns: minmax(180px, 280px) 1fr; gap: 18px; margin-bottom: 24px; }
-.library-archive-note { margin-bottom: 20px; }
 .library-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; }
 .library-card { height: 100%; display: grid; grid-template-columns: 64px minmax(0, 1fr); grid-template-areas: "media body" "actions actions"; gap: 14px 16px; padding: 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 7px; }
 .library-card.archived { background: var(--subtle); }
@@ -413,7 +412,6 @@ html.dark .calendar-month-post.success { border-left-color: #5fcf8f; } html.dark
 .library-delete-option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
 .library-delete-option input { accent-color: var(--accent); width: 16px; height: 16px; margin-top: 2px; flex-shrink: 0; }
 .library-delete-option strong { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
-.library-delete-option small { display: block; margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--muted); }
 .library-editor { width: min(760px, 100%); padding: 26px; overflow-y: auto; }
 .library-editor-form { display: flex; flex-direction: column; gap: 20px; }
 .library-editor-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
@@ -459,7 +457,6 @@ html.dark .dispatch-button.danger:hover { background: #f08a7e; border-color: #f0
 .board-menu button:hover, .board-menu button:focus-visible { background: var(--subtle); }
 .board-menu button.danger { color: #b42318; }
 html.dark .board-menu button.danger { color: #f29b8f; }
-.board-menu p { margin: 4px 10px 6px; font-size: 11px; color: var(--muted); }
 .board-clipboard { position: fixed; z-index: 40; left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; max-width: calc(100vw - 32px); background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 14px 36px #00000026; font-size: 12px; color: var(--muted); }
 .board-clipboard .dispatch-button { padding: 7px 12px; }
 .board-scroll { overflow-x: auto; }
@@ -508,6 +505,10 @@ html.dark .board-card.danger { background: #442c2c; }
 .board-preview .board-thumb { height: 150px; }
 .board-preview p { padding: 10px 12px; font-size: 13px; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
 .board-preview small { color: var(--muted); }
+.board-time { display: flex; flex-direction: column; gap: 16px; padding: 24px; width: min(400px, calc(100vw - 32px)); }
+.board-time h2 { font-size: 18px; font-weight: 600; }
+.board-time p { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.board-time > div { display: flex; justify-content: flex-end; gap: 10px; }
 .board-choose { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
 
 

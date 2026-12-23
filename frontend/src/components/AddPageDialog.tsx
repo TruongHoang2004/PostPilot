@@ -49,7 +49,6 @@ export function AddPageDialog({ onClose, onAdded }: { onClose: () => void; onAdd
   return <Modal labelledBy="add-page-heading" onClose={onClose} dismissOnBackdrop={false}>
     <section className="dispatch-panel add-page">
       <div className="dispatch-section-heading"><h2 id="add-page-heading">Thêm Page</h2><button type="button" className="dispatch-icon-button" onClick={onClose} aria-label="Đóng"><X size={20} /></button></div>
-      <p className="dispatch-muted text-sm">Đăng nhập Facebook và chọn các Page bạn quản lý. Page sẽ tự xuất hiện trong danh sách.</p>
       <button type="button" className="dispatch-button primary add-page-facebook" onClick={connect} disabled={connecting || busy}>{connecting ? "Đang mở Facebook…" : "Đăng nhập bằng Facebook"}</button>
 
       <details className="detail-tech">
