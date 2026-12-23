@@ -68,3 +68,50 @@ func TestPageSnapshotReadsFollowersAndFans(t *testing.T) {
 		t.Fatalf("%+v %v", s, err)
 	}
 }
+
+func TestBareReelIDIsOnlyMissingWhenEveryFormIsMissing(t *testing.T) {
+	answers := map[string]string{} // path -> "ok" | "missing" | "fail" | "noshares"
+	var paths []string
+	client := newMockClient(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path+"?"+r.URL.Query().Get("fields"))
+		switch answers[r.URL.Path] {
+		case "ok":
+			_ = json.NewEncoder(w).Encode(map[string]any{"reactions": map[string]any{"summary": map[string]any{"total_count": 2}}})
+		case "noshares":
+			if strings.Contains(r.URL.Query().Get("fields"), "shares") {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "(#100) Tried accessing nonexisting field (shares) on node type (Video)", "code": 100}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"reactions": map[string]any{"summary": map[string]any{"total_count": 5}}})
+		case "missing":
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "does not exist", "code": 100, "error_subcode": 33}})
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "unsupported", "code": 1}})
+		}
+	})
+	a := NewPublisherAdapter(client)
+	reel := domain.PostStatsRequest{Channel: domain.Channel{ExternalID: "555"}, AccessToken: "t", ExternalPostID: "777", MediaType: domain.MediaTypeReel}
+
+	answers = map[string]string{"/v20.0/555_777": "missing", "/v20.0/777": "ok"}
+	if e, err := a.PostEngagement(context.Background(), reel); err != nil || e.Missing || e.Reactions != 2 {
+		t.Fatalf("a readable bare id must win over a missing prefixed one: %+v %v", e, err)
+	}
+	if !strings.HasPrefix(paths[0], "/v20.0/555_777") {
+		t.Fatalf("reels must try the page-prefixed id first: %q", paths)
+	}
+	answers = map[string]string{"/v20.0/555_777": "missing", "/v20.0/777": "fail"}
+	if _, err := a.PostEngagement(context.Background(), reel); err == nil {
+		t.Fatal("an error on one form must not become a removed post")
+	}
+	answers = map[string]string{"/v20.0/555_777": "missing", "/v20.0/777": "missing"}
+	if e, err := a.PostEngagement(context.Background(), reel); err != nil || !e.Missing {
+		t.Fatalf("missing in every form: %+v %v", e, err)
+	}
+	answers = map[string]string{"/v20.0/555_777": "fail", "/v20.0/777": "noshares"}
+	if e, err := a.PostEngagement(context.Background(), reel); err != nil || e.Reactions != 5 {
+		t.Fatalf("a node without shares must be re-read without the field: %+v %v", e, err)
+	}
+}

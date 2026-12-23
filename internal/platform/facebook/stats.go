@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strings"
 
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 )
@@ -82,14 +83,47 @@ func (a *PublisherAdapter) PageSnapshot(ctx context.Context, req domain.PageStat
 }
 
 // PostEngagement implements domain.PageStatsReader.
+//
+// Reels published before page-prefixed ids were stored carry a bare post id that Graph does not read as a
+// post, so a bare id is also tried as "{page_id}_{post_id}" (first for reels). Videos from /videos keep
+// their bare video id, which is tried first. The post counts as missing only when every form says so: a
+// form that errors otherwise must not turn into a false "removed" alert.
 func (a *PublisherAdapter) PostEngagement(ctx context.Context, req domain.PostStatsRequest) (*domain.PostEngagement, error) {
-	withShares := req.MediaType != domain.MediaTypeVideo
-	e, err := a.client.GetPostEngagement(ctx, req.ExternalPostID, req.AccessToken, withShares)
-	// Reels stored before page-prefixed ids carry a bare id that Graph resolves as a legacy status (code 12).
-	var g *GraphAPIError
-	if prefixed := pagePostID(req.Channel.ExternalID, req.ExternalPostID); err != nil && prefixed != req.ExternalPostID &&
-		errors.As(err, &g) && g.Code == 12 {
-		e, err = a.client.GetPostEngagement(ctx, prefixed, req.AccessToken, withShares)
+	ids := []string{req.ExternalPostID}
+	if prefixed := pagePostID(req.Channel.ExternalID, req.ExternalPostID); prefixed != req.ExternalPostID {
+		if req.MediaType == domain.MediaTypeReel {
+			ids = []string{prefixed, req.ExternalPostID}
+		} else {
+			ids = append(ids, prefixed)
+		}
 	}
-	return e, err
+	withShares := req.MediaType != domain.MediaTypeVideo
+	var lastErr error
+	for _, id := range ids {
+		e, err := a.client.GetPostEngagement(ctx, id, req.AccessToken, withShares)
+		if err != nil && withShares && isUnknownField(err) {
+			e, err = a.client.GetPostEngagement(ctx, id, req.AccessToken, false)
+		}
+		var g *GraphAPIError
+		switch {
+		case err == nil && !e.Missing:
+			return e, nil
+		case err == nil:
+			continue // missing in this form; try the next
+		case errors.As(err, &g) && (g.IsRateLimited() || g.IsTokenInvalid()):
+			return nil, err
+		default:
+			lastErr = err
+		}
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return &domain.PostEngagement{Missing: true}, nil
+}
+
+// isUnknownField: Graph rejects a field the object type does not have (e.g. shares on a video) with code 100.
+func isUnknownField(err error) bool {
+	var g *GraphAPIError
+	return errors.As(err, &g) && g.Code == 100 && g.ErrorSubcode == 0 && strings.Contains(strings.ToLower(g.Message), "nonexisting field")
 }
