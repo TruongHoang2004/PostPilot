@@ -277,12 +277,8 @@ func TestConnectCallbackFailures(t *testing.T) {
 			if strings.Contains(rec.Header().Get("Location"), connectSecret) || len(f.channels(t)) != 0 {
 				t.Fatal("a failure must store no channel and reveal no provider text")
 			}
-			wantConnections := 0
-			if tc.fail == "accounts" {
-				wantConnections = 1 // the account is recorded before its Pages are listed
-			}
-			if got := f.connections(t); len(got) != wantConnections {
-				t.Fatalf("want %d connections, got %+v", wantConnections, got)
+			if got := f.connections(t); len(got) != 0 {
+				t.Fatalf("a failure must record no connection, got %+v", got)
 			}
 		})
 	}

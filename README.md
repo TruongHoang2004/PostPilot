@@ -56,7 +56,8 @@ PostPilot/
     │   ├── channel.go                 # Thực thể Channel (PlatformType, ExternalID, RateLimitUsage, TokenStatus)
     │   ├── media.go                   # Thực thể MediaAsset, MediaAttachment & phân loại QueueTier (FAST/HEAVY)
     │   ├── post.go                    # Aggregate Root Post, PublishLog, PublishJobPayload & Domain Invariants
-    │   └── ports.go                   # Outbound Port PublisherPort, PublisherError & PublisherRegistry
+    │   ├── ports.go                   # Outbound Port PublisherPort, PublisherError & PublisherRegistry
+    │   └── connector.go               # Outbound Port ConnectorPort (kết nối tài khoản qua OAuth)
     ├── database/
     │   ├── pgdriver/driver.go         # Native PostgreSQL v3 Wire Protocol driver (SCRAM-SHA-256, MD5, Simple Query)
     │   ├── migrator.go                # Engine thực thi SQL Migration tự động bằng Golang
@@ -68,6 +69,7 @@ PostPilot/
     │   ├── notifier/telegram.go       # Gửi cảnh báo thời gian thực qua Telegram Bot
     │   └── ai/gemini.go               # Tích hợp Google Gemini API tự động viết nội dung bài đăng
     ├── platform/                      # Secondary Platform Adapters thực thi domain.PublisherPort
+    │   ├── registry.go                # Đăng ký mọi adapter nền tảng (BuildFromConfig)
     │   └── facebook/                  # Facebook Platform Adapter
     │       ├── adapter.go             # PublisherAdapter cầu nối giữa Core Domain và Meta Graph API
     │       ├── client.go              # HTTP Client gọi Meta Graph API v20.0 & đọc Header X-Page-Usage
@@ -81,7 +83,8 @@ PostPilot/
         ├── server.go                  # HTTP Router, Dependency Injection & Middleware (CORS, Logging, Recovery)
         ├── publishing_handler.go      # Handler quản lý vòng đời bài viết (/api/v1/posts*)
         ├── channel_handler.go         # Handler quản lý Kênh phát sóng (/api/v1/channels*)
-        ├── facebook_handler.go        # Handler tích hợp OAuth2 & Webhook Facebook (/api/v1/auth/facebook/*, /api/v1/webhooks/facebook)
+        ├── connect_handler.go         # Handler kết nối tài khoản theo nền tảng (/api/v1/auth/{platform}/login, /callback)
+        ├── facebook_handler.go        # Handler đăng nhập/liên kết & Webhook Facebook (/api/v1/auth/facebook/{signin,link,exchange-token}, /api/v1/webhooks/facebook)
         ├── media_handler.go           # Handler tải lên & Presign S3 Media (/api/v1/media/*)
         ├── ai_handler.go              # Handler sáng tạo nội dung AI (/api/v1/ai/generate)
         ├── system_handler.go          # Handler Healthcheck & Thống kê hệ thống (/healthz, /api/v1/stats)

@@ -19,7 +19,8 @@ PostPilot/
 │   │   ├── post.go                     # Post Aggregate Root, PublishLog, PublishJobPayload & Invariants (CanEdit/ApplyPatch)
 │   │   ├── schedule.go                 # SchedulePlan, GenerateScheduleSlots, Occupancy, PostQuery, PostBatch, PostPatch
 │   │   ├── library.go                  # LibraryItem (bài soạn sẵn, xoá mềm bằng archived_at), LibraryQuery, LibraryPatch
-│   │   └── ports.go                    # Outbound Ports: PublisherPort, PublisherError, PublisherRegistry
+│   │   ├── ports.go                    # Outbound Ports: PublisherPort, PublisherError, PublisherRegistry
+│   │   └── connector.go                # Outbound Port: ConnectorPort (kết nối tài khoản qua OAuth)
 │   ├── app/publishing/                 # APPLICATION SERVICE: target resolution, RBAC/approval rules, bulk planning, dispatch
 │   │   └── service.go                  # Service.Create / PlanBulk / CreateBulk / Update (dùng chung cho handler đơn & hàng loạt)
 │   ├── api/                            # PRIMARY ADAPTER: Modular HTTP Handlers by Bounded Context
@@ -27,17 +28,21 @@ PostPilot/
 │   │   ├── publishing_handler.go       # Publishing Context (/api/v1/posts*, /posts/bulk, /posts/bulk/preview, PATCH /posts/{id}, /posts/batches/{id})
 │   │   ├── library_handler.go          # Content Library (/api/v1/library*, /library/{id}/schedule, /restore)
 │   │   ├── channel_handler.go          # Channel Context (/api/v1/channels*)
-│   │   ├── facebook_handler.go         # Facebook Auth & Webhook Adapter (/api/v1/auth/facebook/*, /api/v1/webhooks/facebook)
+│   │   ├── connect_handler.go          # Kết nối tài khoản theo nền tảng (/api/v1/auth/{platform}/login, /callback)
+│   │   ├── facebook_handler.go         # Facebook sign-in/link & Webhook (/api/v1/auth/facebook/{signin,link,exchange-token}, /api/v1/webhooks/facebook)
 │   │   ├── media_handler.go            # Media Context (/api/v1/media/*)
 │   │   ├── ai_handler.go               # AI Content Context (/api/v1/ai/generate)
 │   │   ├── system_handler.go           # Observability Context (/healthz, /api/v1/stats)
 │   │   └── ui_dashboard.go             # Embedded HTML Dashboard
-│   ├── facebook/                       # SECONDARY ADAPTER: Meta Graph API v20.0 implementing PublisherPort
-│   │   ├── adapter.go                  # PublisherAdapter (implements domain.PublisherPort)
-│   │   ├── client.go                   # HTTP Client, Rate-Limit Header Parser (X-Page-Usage)
-│   │   ├── auth.go                     # OAuth2, Token Exchange (60 ngày) & Debug Token
-│   │   ├── publisher.go                # Đăng Text, Link, Photo, Album, Chunked Video & Reel
-│   │   └── errors.go                   # GraphAPIError (implements domain.PublisherError)
+│   ├── platform/                       # SECONDARY ADAPTERS
+│   │   ├── registry.go                 # BuildFromConfig: đăng ký mọi adapter nền tảng
+│   │   └── facebook/                   # Meta Graph API v20.0 implementing PublisherPort & ConnectorPort
+│   │       ├── adapter.go              # PublisherAdapter (implements domain.PublisherPort)
+│   │       ├── connector.go            # Kết nối Page (implements domain.ConnectorPort)
+│   │       ├── client.go               # HTTP Client, Rate-Limit Header Parser (X-Page-Usage)
+│   │       ├── auth.go                 # OAuth2, Token Exchange (60 ngày) & Debug Token
+│   │       ├── publisher.go            # Đăng Text, Link, Photo, Album, Chunked Video & Reel
+│   │       └── errors.go               # GraphAPIError (implements domain.PublisherError)
 │   ├── worker/                         # APPLICATION ORCHESTRATION: Queue Worker & Cron Scheduler
 │   │   ├── scheduler.go                # Quét bài đến hạn (FOR UPDATE SKIP LOCKED) & Check Token qua PublisherRegistry
 │   │   └── processor.go                # Worker Pool 2 tầng (FAST / HEAVY) gọi PublisherPort & Exponential Backoff
@@ -95,7 +100,8 @@ flowchart TB
         subgraph API_Handlers ["internal/api (Modular HTTP Handlers)"]
             H_PUB["publishing_handler.go (/api/v1/posts*)"]
             H_CH["channel_handler.go (/api/v1/channels*)"]
-            H_FB["facebook_handler.go (/api/v1/auth/facebook/*)"]
+            H_CONN["connect_handler.go (/api/v1/auth/{platform}/login, /callback)"]
+            H_FB["facebook_handler.go (/api/v1/auth/facebook/signin, /link, /exchange-token)"]
             H_MED["media_handler.go (/api/v1/media/*)"]
             H_AI["ai_handler.go (/api/v1/ai/generate)"]
             H_SYS["system_handler.go (/healthz, /api/v1/stats)"]

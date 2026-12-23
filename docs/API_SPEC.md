@@ -7,7 +7,8 @@ Các HTTP Handlers trong `internal/api/` được phân tách rõ ràng theo t�
 - `channel_handler.go`: `/api/v1/channels`, `/api/v1/channels/{id}`, `/api/v1/channels/{id}/verify-token`
 - `publishing_handler.go`: `/api/v1/posts` (GET có `from/to/channel_id/batch_id/limit/offset`, POST), `/api/v1/posts/bulk`, `/api/v1/posts/bulk/preview`, `/api/v1/posts/{id}` (GET, PATCH), `/api/v1/posts/{id}/publish-now`, `/api/v1/posts/{id}/cancel`, `/api/v1/posts/{id}/submit-approval`, `/api/v1/posts/{id}/review`, `/api/v1/posts/batches/{id}`
 - `library_handler.go`: `/api/v1/library` (GET, POST), `/api/v1/library/{id}` (GET, PATCH, DELETE), `/api/v1/library/{id}/restore`, `/api/v1/library/{id}/schedule`
-- `facebook_handler.go`: `/api/v1/auth/facebook/*`, `/api/v1/webhooks/facebook`
+- `connect_handler.go`: `/api/v1/auth/{platform}/login`, `/api/v1/auth/{platform}/callback`
+- `facebook_handler.go`: `/api/v1/auth/facebook/{signin,link,exchange-token}`, `/api/v1/webhooks/facebook`
 - `media_handler.go`: `/api/v1/media/presign`, `/api/v1/media/upload`, `/api/v1/media`
 - `ai_handler.go`: `/api/v1/ai/generate`
 - `mcp_handler.go`, `oauth_handler.go`: `/mcp`, `/.well-known/oauth-*`, `/oauth/register|authorize|token` (chỉ bật khi có `PUBLIC_API_URL`; xem [MCP_SERVER.md](MCP_SERVER.md#remote-connector-claude-custom-connector))
@@ -84,8 +85,10 @@ curl -X POST http://localhost:8080/api/v1/auth/facebook/exchange-token \
   }'
 ```
 
-### `GET /api/v1/auth/facebook/login` & `GET /api/v1/auth/facebook/callback`
-Khởi tạo luồng đăng nhập OAuth2 1-chạm với Facebook và tự động đồng bộ toàn bộ Fanpage vào bảng `channels`.
+### `GET /api/v1/auth/{platform}/login` & `GET /api/v1/auth/{platform}/callback`
+Kết nối tài khoản của một nền tảng qua OAuth2. `{platform}` là mã nền tảng viết thường; hiện có `facebook` (đồng bộ toàn bộ Fanpage vào bảng `channels`). Nền tảng chưa hỗ trợ trả `404 {"error":"unknown platform"}`.
+- `login` cần quyền OWNER/ADMIN, trả `oauth_login_url` và đặt cookie gắn lần kết nối với trình duyệt.
+- `callback` là đường dẫn công khai mà nền tảng chuyển trình duyệt về; nó kiểm tra cookie, state đã ký (đúng nền tảng, đúng mục đích), state chỉ dùng một lần và quyền của người dùng. Callback của Facebook (`/api/v1/auth/facebook/callback`) cũng phục vụ đăng nhập và liên kết tài khoản Facebook.
 
 ### `GET / POST /api/v1/webhooks/facebook`
 Endpoint xác minh (`hub.challenge`) và tiếp nhận sự kiện Webhook thời gian thực từ Meta.

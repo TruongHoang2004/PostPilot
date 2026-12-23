@@ -193,14 +193,31 @@ func VerifyJWT(tokenStr, secret string) (*JWTClaims, error) {
 
 // oAuthStatePayload represents the payload embedded into OAuth state parameters.
 type oAuthStatePayload struct {
+	Purpose   string `json:"purpose"`
+	Platform  string `json:"platform"`
 	OrgID     string `json:"org_id"`
 	UserID    string `json:"user_id"`
 	Timestamp int64  `json:"ts"`
 	Nonce     string `json:"nonce"`
 }
 
-// SignOAuthState signs orgID and userID with a timestamp and random nonce into a tamper-proof state string.
-func SignOAuthState(orgID, userID, secret string) string {
+// Purposes of an OAuth round trip.
+const (
+	OAuthConnect = "connect" // connect accounts to a workspace
+	OAuthSignIn  = "signin"  // sign in to PostPilot
+	OAuthLink    = "link"    // link a sign-in identity to the signed-in user
+)
+
+// OAuthFlow says what an OAuth round trip is for. The callback must check Purpose and Platform.
+type OAuthFlow struct {
+	Purpose  string
+	Platform string
+	OrgID    string
+	UserID   string
+}
+
+// SignOAuthState signs the flow with a timestamp and random nonce into a tamper-proof state string.
+func SignOAuthState(flow OAuthFlow, secret string) string {
 	if secret == "" {
 		return ""
 	}
@@ -209,8 +226,10 @@ func SignOAuthState(orgID, userID, secret string) string {
 	_, _ = io.ReadFull(rand.Reader, nonceBytes)
 
 	st := oAuthStatePayload{
-		OrgID:     orgID,
-		UserID:    userID,
+		Purpose:   flow.Purpose,
+		Platform:  flow.Platform,
+		OrgID:     flow.OrgID,
+		UserID:    flow.UserID,
 		Timestamp: time.Now().Unix(),
 		Nonce:     hex.EncodeToString(nonceBytes),
 	}
@@ -231,21 +250,21 @@ func SignOAuthState(orgID, userID, secret string) string {
 
 // VerifyOAuthState decodes and verifies a signed OAuth state parameter against the secret.
 // Ensures state was created within 1 hour and not forged.
-func VerifyOAuthState(state, secret string) (orgID, userID string, err error) {
+func VerifyOAuthState(state, secret string) (OAuthFlow, error) {
 	if secret == "" {
-		return "", "", ErrEmptySecret
+		return OAuthFlow{}, ErrEmptySecret
 	}
 
 	parts := strings.Split(state, ".")
 	if len(parts) != 2 {
-		return "", "", ErrInvalidOAuthState
+		return OAuthFlow{}, ErrInvalidOAuthState
 	}
 
 	payloadB64, sigB64 := parts[0], parts[1]
 
 	sig, err := base64.RawURLEncoding.DecodeString(sigB64)
 	if err != nil {
-		return "", "", ErrInvalidOAuthState
+		return OAuthFlow{}, ErrInvalidOAuthState
 	}
 
 	mac := hmac.New(sha256.New, []byte(secret))
@@ -253,24 +272,39 @@ func VerifyOAuthState(state, secret string) (orgID, userID string, err error) {
 	expectedSig := mac.Sum(nil)
 
 	if !hmac.Equal(sig, expectedSig) {
-		return "", "", ErrInvalidOAuthState
+		return OAuthFlow{}, ErrInvalidOAuthState
 	}
 
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(payloadB64)
 	if err != nil {
-		return "", "", ErrInvalidOAuthState
+		return OAuthFlow{}, ErrInvalidOAuthState
 	}
 
 	var st oAuthStatePayload
 	if err := json.Unmarshal(payloadBytes, &st); err != nil {
-		return "", "", ErrInvalidOAuthState
+		return OAuthFlow{}, ErrInvalidOAuthState
 	}
 
 	now := time.Now().Unix()
 	// Valid for 1 hour (3600 seconds), allow 5 minutes clock drift tolerance for future timestamps
 	if now-st.Timestamp > 3600 || st.Timestamp-now > 300 {
-		return "", "", ErrOAuthStateExpired
+		return OAuthFlow{}, ErrOAuthStateExpired
 	}
 
-	return st.OrgID, st.UserID, nil
+	return OAuthFlow{Purpose: st.Purpose, Platform: st.Platform, OrgID: st.OrgID, UserID: st.UserID}, nil
+}
+
+// PKCEVerifier derives the PKCE code verifier of a connect attempt from its state, so it never has to be stored or
+// sent to the browser. Use it only with a state that is consumed once. The prefix cannot occur in a signed JWT or
+// state (their input is base64url and "."), so a verifier is never a valid signature.
+func PKCEVerifier(state, secret string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("pkce:" + state))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// PKCEChallenge is the S256 challenge of a verifier (RFC 7636).
+func PKCEChallenge(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }

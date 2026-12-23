@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/TruongHoang2004/PostPilot/internal/domain"
 )
 
 // Config holds the application configuration.
@@ -196,4 +198,28 @@ func (c *Config) ValidateWorkerRuntime() error {
 		return fmt.Errorf("invalid worker intervals or concurrency")
 	}
 	return nil
+}
+
+// OAuthAppConfig is a platform's application plus the names of the variables it comes from, for operator messages.
+type OAuthAppConfig struct {
+	domain.OAuthApp
+	ClientIDEnv string
+	RedirectEnv string
+}
+
+// OAuthApp returns the application accounts of a platform are connected with. ok is false when the platform has no
+// application settings; a known but unconfigured application has an empty ClientID.
+func (c *Config) OAuthApp(platform domain.PlatformType) (app OAuthAppConfig, ok bool) {
+	switch platform {
+	case domain.PlatformFacebook:
+		app = OAuthAppConfig{
+			OAuthApp:    domain.OAuthApp{ClientID: c.FBAppID, ClientSecret: c.FBAppSecret, RedirectURI: c.FBRedirectURI},
+			ClientIDEnv: "FB_APP_ID", RedirectEnv: "FB_REDIRECT_URI",
+		}
+		if c.FBAppID == "your_facebook_app_id" { // .env.example placeholder
+			app.ClientID, app.ClientSecret = "", ""
+		}
+		return app, true
+	}
+	return OAuthAppConfig{}, false
 }
