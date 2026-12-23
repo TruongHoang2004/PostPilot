@@ -15,6 +15,7 @@ import {
   Sparkles,
   Zap,
   Trash2,
+  Activity,
 } from "lucide-react";
 import { useDialog } from "@/context/DialogContext";
 
@@ -22,9 +23,11 @@ interface PageManagerProps {
   channels: Channel[];
   loading: boolean;
   onRefresh: () => void;
+  /** Opens the Page's statistics and health view. */
+  onOpenHealth?: (channelId: string) => void;
 }
 
-export function PageManager({ channels, loading, onRefresh }: PageManagerProps) {
+export function PageManager({ channels, loading, onRefresh, onOpenHealth }: PageManagerProps) {
   const { confirm, alert, toast } = useDialog();
   const [activeSubTab, setActiveSubTab] = useState<"list" | "manual" | "exchange">("list");
   const [connections, setConnections] = useState<ChannelConnection[]>([]);
@@ -428,6 +431,14 @@ export function PageManager({ channels, loading, onRefresh }: PageManagerProps) 
                         {ch.updated_at ? `Cập nhật ${formatDate(ch.updated_at)}` : ""}
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {onOpenHealth && <button
+                          onClick={() => onOpenHealth(ch.id)}
+                          className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30 transition-all flex items-center gap-1"
+                          title="Thống kê và sức khoẻ của Page"
+                        >
+                          <Activity className="h-3 w-3" />
+                          <span>Sức khoẻ</span>
+                        </button>}
                         <button
                           onClick={() => handleVerifyToken(ch.id)}
                           disabled={isVerifying || deletingId === ch.id}

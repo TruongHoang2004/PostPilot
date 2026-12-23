@@ -19,6 +19,7 @@ import (
 // 1. Periodically scanning due posts (`SCHEDULED` or `FAILED` + `next_retry_at <= NOW()`).
 // 2. Enqueuing jobs into Redis Queues (`FAST` or `HEAVY`).
 // 3. Periodically verifying token health for all active Channels via `domain.PublisherRegistry`.
+// 4. Periodically collecting Page health statistics (HealthCollector).
 type Scheduler struct {
 	cfg      *config.Config
 	store    database.Store
@@ -65,6 +66,34 @@ func (s *Scheduler) WithPublisherRegistry(reg *domain.PublisherRegistry) *Schedu
 func (s *Scheduler) Start(ctx context.Context) {
 	go s.runDuePostScanner(ctx)
 	go s.runTokenHealthChecker(ctx)
+	go s.runPageHealthCollector(ctx)
+}
+
+// HealthCollector returns a Page health collector over the scheduler's adapter registry.
+func (s *Scheduler) HealthCollector() *HealthCollector {
+	return NewHealthCollector(s.store, s.cipher, s.registry, s.notifier, s.cfg.FrontendURL, s.logger)
+}
+
+func (s *Scheduler) runPageHealthCollector(ctx context.Context) {
+	ticker := time.NewTicker(s.cfg.HealthCheckInterval)
+	defer ticker.Stop()
+
+	s.logger.Info("Page Health Collector started", "interval", s.cfg.HealthCheckInterval.String())
+	// First run shortly after startup so a fresh deploy has data without waiting a full interval.
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(time.Minute):
+		s.HealthCollector().CollectAll(ctx)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.HealthCollector().CollectAll(ctx)
+		}
+	}
 }
 
 func (s *Scheduler) runDuePostScanner(ctx context.Context) {

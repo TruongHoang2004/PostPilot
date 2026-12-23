@@ -8,6 +8,7 @@ import { LibraryDraft, PostComposer } from "@/components/PostComposer";
 import { ScheduleView } from "@/components/ScheduleView";
 import { LibraryManager } from "@/components/LibraryManager";
 import { PageManager } from "@/components/PageManager";
+import { PageHealthView } from "@/components/PageHealthView";
 import { ApprovalInbox } from "@/components/ApprovalInbox";
 import { ActivityLog } from "@/components/ActivityLog";
 import { TeamAndGroupsManager } from "@/components/TeamAndGroupsManager";
@@ -28,7 +29,20 @@ function Studio() {
   const { currentOrg } = useOrg();
   const [activeTab, setActiveTabRaw] = useState<NavigationTab>("history");
   const [libraryDraft, setLibraryDraft] = useState<LibraryDraft | null>(null);   // set while the composer writes a library post
-  const setActiveTab = (tab: NavigationTab) => { setLibraryDraft(null); setActiveTabRaw(tab); };
+  // Page health view: one per Page, linkable as ?page=<channel id> inside the Fanpage tab.
+  const [healthPageId, setHealthPageIdRaw] = useState<string | null>(null);
+  const setHealthPageId = useCallback((id: string | null) => {
+    setHealthPageIdRaw(id);
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (id) url.searchParams.set("page", id); else url.searchParams.delete("page");
+    window.history.replaceState({}, "", url.pathname + url.search);
+  }, []);
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("page");
+    if (id) { setHealthPageIdRaw(id); setActiveTabRaw("pages"); }
+  }, []);
+  const setActiveTab = (tab: NavigationTab) => { setLibraryDraft(null); setActiveTabRaw(tab); if (tab !== "pages") setHealthPageId(null); };
   const [health, setHealth] = useState<SystemHealth | null>(null);
   const [stats, setStats] = useState<SystemStats | null>(null);
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -114,7 +128,7 @@ function Studio() {
     library: { title: "Kho nội dung." },
     studio: { title: "Tạo bài viết." },
     approvals: { title: "Sẵn sàng để duyệt." },
-    pages: { title: "Kết nối với độc giả." },
+    pages: { title: healthPageId ? "Sức khoẻ Page." : "Kết nối với độc giả." },
     team: { title: "Cùng nhau làm nội dung." },
     activity: { title: "Nhật ký hoạt động." },
   };
@@ -132,9 +146,10 @@ function Studio() {
         {activeTab === "library" && <LibraryManager channels={channels} posts={upcoming} refreshToken={refreshToken} onChanged={fetchAllData} onEdit={item => { setLibraryDraft({ item }); setActiveTabRaw("studio"); }} />}
         {libraryDraft && activeTab === "studio" && <section aria-label="Soạn bài cho kho"><PostComposer key={libraryDraft.item?.id ?? "new"} channels={channels} posts={upcoming} onSuccess={fetchAllData} libraryDraft={libraryDraft} onLibraryClose={saved => { setLibraryDraft(null); setActiveTabRaw("library"); if (saved) fetchAllData(); }} /></section>}
         <section hidden={activeTab !== "studio" || !!libraryDraft} aria-label="Soạn bài viết"><PostComposer channels={channels} posts={upcoming} onSuccess={fetchAllData} /></section>
+        {activeTab === "pages" && healthPageId && <PageHealthView channelId={healthPageId} channels={channels} onSelect={setHealthPageId} onBack={() => setHealthPageId(null)} />}
         <div className="dispatch-legacy">
           {activeTab === "approvals" && <ApprovalInbox />}
-          {activeTab === "pages" && <PageManager channels={channels} loading={loading} onRefresh={fetchAllData} />}
+          {activeTab === "pages" && !healthPageId && <PageManager channels={channels} loading={loading} onRefresh={fetchAllData} onOpenHealth={setHealthPageId} />}
           {activeTab === "team" && <TeamAndGroupsManager />}
           {activeTab === "activity" && <ActivityLog />}
         </div>

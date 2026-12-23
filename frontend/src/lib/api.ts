@@ -17,6 +17,7 @@ import {
   PostQuery,
   Channel,
   ChannelConnection,
+  ChannelHealthResponse,
   ChannelGroup,
   ChannelGroupPermission,
   GroupRole,
@@ -371,6 +372,20 @@ export const api = {
       headers: getHeaders(),
     });
     return handleResponse<VerifyTokenResponse>(res);
+  },
+
+  /** Statistics and health of one Page; days are bucketed in the browser's time zone. */
+  async getChannelHealth(channelID: string): Promise<ChannelHealthResponse> {
+    const tz = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/channels/${channelID}/health?tz=${tz}`, { cache: "no-store", headers: getHeaders() });
+    return handleResponse<ChannelHealthResponse>(res);
+  },
+
+  /** Reads the Page's numbers from Facebook now (skipped when collected under 2 minutes ago). */
+  async refreshChannelHealth(channelID: string): Promise<ChannelHealthResponse> {
+    const tz = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/channels/${channelID}/health/refresh?tz=${tz}`, { method: "POST", headers: getHeaders() });
+    return handleResponse<ChannelHealthResponse>(res);
   },
 
   async exchangeUserToken(shortLivedUserToken: string): Promise<{
