@@ -227,7 +227,7 @@ func TestHostedReelUsesReturnedUploadURL(t *testing.T) {
 		t.Fatalf("Reel protocol failed: %v", err)
 	}
 }
-func TestReelPostIDIsPrefixedWithThePageSoItCanBeCommentedOn(t *testing.T) {
+func TestReelIsStoredByItsVideoID(t *testing.T) {
 	client := newMockClient(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Host == "rupload.facebook.com" {
@@ -243,8 +243,8 @@ func TestReelPostIDIsPrefixedWithThePageSoItCanBeCommentedOn(t *testing.T) {
 		_, _ = w.Write([]byte(`{"success":true,"message":"Video is Processing.","post_id":"122109062991578597"}`))
 	})
 	out, err := client.PublishReelByURL(t.Context(), "1484019104798726", "test-token", "caption", "https://cdn.example.com/reel.mp4")
-	if err != nil || out.FBPostID != "1484019104798726_122109062991578597" {
-		t.Fatalf("reel post id must be page-prefixed, got %q err=%v", out.FBPostID, err)
+	if err != nil || out.FBPostID != "video-123" {
+		t.Fatalf("reel must be stored by its video id, got %q err=%v", out.FBPostID, err)
 	}
 	if got := pagePostID("page", "page_1"); got != "page_1" {
 		t.Fatalf("an already prefixed id must stay unchanged, got %q", got)

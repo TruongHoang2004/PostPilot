@@ -60,6 +60,7 @@ type Config struct {
 	// Worker & Scheduler
 	SchedulerInterval         time.Duration
 	TokenCheckInterval        time.Duration
+	HealthCheckInterval       time.Duration // Page health collection (audience + post engagement)
 	FastWorkerConcurrency     int
 	HeavyWorkerConcurrency    int
 	RateLimitThresholdPercent int
@@ -115,6 +116,7 @@ func Load() *Config {
 
 		SchedulerInterval:         time.Duration(getEnvInt("SCHEDULER_INTERVAL_SEC", 15)) * time.Second,
 		TokenCheckInterval:        time.Duration(getEnvInt("TOKEN_CHECK_INTERVAL_HOURS", 12)) * time.Hour,
+		HealthCheckInterval:       time.Duration(getEnvInt("HEALTH_CHECK_INTERVAL_HOURS", 6)) * time.Hour,
 		FastWorkerConcurrency:     getEnvInt("FAST_WORKER_CONCURRENCY", 4),
 		HeavyWorkerConcurrency:    getEnvInt("HEAVY_WORKER_CONCURRENCY", 2),
 		RateLimitThresholdPercent: getEnvInt("RATE_LIMIT_THRESHOLD_PERCENT", 80),
@@ -190,7 +192,7 @@ func (c *Config) ValidateWorkerRuntime() error {
 	if c.TokenEncryptionKey == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
 		return fmt.Errorf("set a private TOKEN_ENCRYPTION_KEY before starting")
 	}
-	if c.SchedulerInterval <= 0 || c.TokenCheckInterval <= 0 || c.FastWorkerConcurrency < 1 || c.HeavyWorkerConcurrency < 1 {
+	if c.SchedulerInterval <= 0 || c.TokenCheckInterval <= 0 || c.HealthCheckInterval <= 0 || c.FastWorkerConcurrency < 1 || c.HeavyWorkerConcurrency < 1 {
 		return fmt.Errorf("invalid worker intervals or concurrency")
 	}
 	return nil

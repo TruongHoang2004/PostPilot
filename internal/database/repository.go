@@ -84,6 +84,12 @@ type Store interface {
 	// the comment is not FAILED any more (posted, or already claimed by a concurrent retry).
 	ClaimFailedComment(ctx context.Context, commentID string) (bool, error)
 
+	// Page health (repository_health.go): daily audience snapshots and per-post engagement.
+	UpsertChannelDailyStat(ctx context.Context, st *domain.ChannelDailyStat) error
+	ListChannelDailyStats(ctx context.Context, channelID string, from time.Time) ([]domain.ChannelDailyStat, error)
+	UpsertPostStat(ctx context.Context, st *domain.PostStat) error
+	ListPostStats(ctx context.Context, postIDs []string) (map[string]domain.PostStat, error)
+
 	// Content library (reusable ready-made posts; soft delete via archived_at)
 	CreateLibraryItem(ctx context.Context, item *domain.LibraryItem) (*domain.LibraryItem, error)
 	GetLibraryItem(ctx context.Context, id string) (*domain.LibraryItem, error)
@@ -1668,7 +1674,9 @@ type InMemoryStore struct {
 	postApprovals           map[string][]domain.PostApproval // post.ID -> []PostApproval
 	logs                    map[string][]domain.PublishLog
 	media                   map[string]*domain.MediaAsset
-	auditLogs               map[string][]domain.AuditLog // orgID -> []AuditLog
+	auditLogs               map[string][]domain.AuditLog       // orgID -> []AuditLog
+	dailyStats              map[string]domain.ChannelDailyStat // channelID|date -> snapshot
+	postStats               map[string]domain.PostStat         // post.ID -> latest engagement
 }
 
 func NewInMemoryStore() *InMemoryStore {

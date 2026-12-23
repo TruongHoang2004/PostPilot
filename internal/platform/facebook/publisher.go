@@ -433,7 +433,7 @@ func (c *Client) PublishReelByURL(ctx context.Context, pageID, token, descriptio
 	finishForm.Set("description", description)
 	finishForm.Set("access_token", token)
 
-	finishRes, finishMetrics, err := c.PostForm(ctx, reelsPath, finishForm)
+	_, finishMetrics, err := c.PostForm(ctx, reelsPath, finishForm)
 	outcome.FinalRateLimit = finishMetrics.RateLimitUsage
 	outcome.Steps = append(outcome.Steps, StepExecutionLog{
 		Action:         "REEL_UPLOAD_FINISH",
@@ -445,15 +445,15 @@ func (c *Client) PublishReelByURL(ctx context.Context, pageID, token, descriptio
 		return outcome, err
 	}
 
-	outcome.FBPostID = pagePostID(pageID, extractFBID(finishRes))
-	if outcome.FBPostID == "" {
-		outcome.FBPostID = videoID
-	}
+	// The reel is stored by its video id: the post_id the finish step returns is resolved by Graph as a
+	// legacy status (code 12 on read and on comment, bare or page-prefixed), while the video serves
+	// comments and reactions.
+	outcome.FBPostID = videoID
 	return outcome, nil
 }
 
-// pagePostID returns a Page post id in the "{page_id}_{post_id}" form. The Reels finish step returns a
-// bare post id; Graph resolves a bare id as a legacy status, so `/{id}/comments` fails with code 12.
+// pagePostID returns a Page post id in the "{page_id}_{post_id}" form. Used as a fallback for bare ids
+// stored by older releases, which Graph may resolve as a legacy status (code 12).
 func pagePostID(pageID, postID string) string {
 	if postID == "" || pageID == "" || strings.Contains(postID, "_") {
 		return postID
