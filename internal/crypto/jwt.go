@@ -295,11 +295,13 @@ func VerifyOAuthState(state, secret string) (OAuthFlow, error) {
 }
 
 // PKCEVerifier derives the PKCE code verifier of a connect attempt from its state, so it never has to be stored or
-// sent to the browser. Use it only with a state that is consumed once. The prefix cannot occur in a signed JWT or
-// state (their input is base64url and "."), so a verifier is never a valid signature.
+// sent to the browser. Use it only with a state that is consumed once. The platform sees the verifier, so it is made
+// with its own derived key and can never double as a signature made with secret.
 func PKCEVerifier(state, secret string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte("pkce:" + state))
+	key := hmac.New(sha256.New, []byte(secret))
+	key.Write([]byte("postpilot-pkce-v1"))
+	mac := hmac.New(sha256.New, key.Sum(nil))
+	mac.Write([]byte(state))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 

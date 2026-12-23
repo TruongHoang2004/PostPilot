@@ -29,7 +29,7 @@ func NewRegistry(d Deps) (*domain.PublisherRegistry, error) {
 }
 
 // BuildFromConfig is the single production builder, shared by cmd/api and cmd/worker so both processes enable
-// the same platforms. The Facebook client is also returned for the Facebook connection handlers.
+// the same platforms. The Facebook client is also returned for sign-in, linking and manual Page tokens.
 func BuildFromConfig(cfg *config.Config) (*domain.PublisherRegistry, *facebook.Client, error) {
 	fbClient := facebook.NewClient(cfg.FBGraphBaseURL, cfg.FBGraphVersion)
 	registry, err := NewRegistry(Deps{Facebook: fbClient})

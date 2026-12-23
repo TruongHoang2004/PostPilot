@@ -68,12 +68,13 @@ PostPilot/
     │   ├── storage/provider.go        # Chọn nhà cung cấp lưu trữ: STORAGE_PROVIDER=s3 (mặc định) | r2 (R2_*), không bắt buộc kết nối
     │   ├── notifier/telegram.go       # Gửi cảnh báo thời gian thực qua Telegram Bot
     │   └── ai/gemini.go               # Tích hợp Google Gemini API tự động viết nội dung bài đăng
-    ├── platform/                      # Secondary Platform Adapters thực thi domain.PublisherPort
+    ├── platform/                      # Secondary Platform Adapters thực thi domain.PublisherPort & ConnectorPort
     │   ├── registry.go                # Đăng ký mọi adapter nền tảng (BuildFromConfig)
     │   └── facebook/                  # Facebook Platform Adapter
     │       ├── adapter.go             # PublisherAdapter cầu nối giữa Core Domain và Meta Graph API
     │       ├── client.go              # HTTP Client gọi Meta Graph API v20.0 & đọc Header X-Page-Usage
     │       ├── auth.go                # Luồng OAuth2 & đổi Short-lived -> Long-lived -> Permanent Page Token
+    │       ├── connector.go           # Kết nối Page, thực thi domain.ConnectorPort
     │       ├── publisher.go           # Engine đăng bài: Text, Link, Single Photo, Multi-Photo Album, Chunked Video, Reels
     │       └── errors.go              # Phân loại mã lỗi Meta thực thi domain.PublisherError
     ├── worker/

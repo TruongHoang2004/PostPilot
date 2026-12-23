@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -137,6 +138,63 @@ func TestConnectAnotherPlatformThroughThePort(t *testing.T) {
 	if rec := f.get(t, "MEMBER", "/api/v1/auth/testplat/login", nil); rec.Code != 403 {
 		t.Fatalf("a member must not connect accounts, got %d", rec.Code)
 	}
+}
+
+// The workspace and user come from the signed state, never from the callback request.
+func TestConnectStoresInTheWorkspaceThatStarted(t *testing.T) {
+	f := newPlatformFixture(t)
+	reg := httptest.NewRecorder()
+	f.h.ServeHTTP(reg, httptest.NewRequest("POST", "/api/v1/auth/register", strings.NewReader(`{"email":"second@connect.test","password":"SuperSecretPassword123","full_name":"Second Owner"}`)))
+	var account struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(reg.Body.Bytes(), &account); err != nil || account.Token == "" {
+		t.Fatalf("register: %d %s", reg.Code, reg.Body.String())
+	}
+	claims, err := crypto.VerifyJWT(account.Token, f.s.cfg.APIAdminKey)
+	if err != nil || claims.OrganizationID == "" || claims.OrganizationID == domain.DefaultOrganizationID {
+		t.Fatalf("a second workspace is needed: %+v %v", claims, err)
+	}
+
+	req := httptest.NewRequest("GET", "/api/v1/auth/testplat/login", nil)
+	req.Header.Set("Authorization", "Bearer "+account.Token)
+	rec := httptest.NewRecorder()
+	f.h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("login: %d %s", rec.Code, rec.Body.String())
+	}
+	cookie := rec.Result().Cookies()[0]
+	req = httptest.NewRequest("GET", "/api/v1/auth/testplat/callback?code=c&org_id="+domain.DefaultOrganizationID+"&state="+url.QueryEscape(cookie.Value), nil)
+	req.Header.Set("X-Organization-Id", domain.DefaultOrganizationID)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	f.h.ServeHTTP(rec, req)
+	wantRedirect(t, rec, "/?oauth=success&count=1")
+
+	if len(f.channels(t)) != 0 || len(f.connections(t)) != 0 {
+		t.Fatal("nothing may be stored in the workspace named by the request")
+	}
+	ctx := domain.WithTenantContext(t.Context(), &domain.TenantContext{OrganizationID: claims.OrganizationID, UserID: claims.UserID})
+	channels, _ := f.s.store.ListChannels(ctx)
+	connections, _ := f.s.store.ListConnections(ctx)
+	if len(channels) != 1 || len(connections) != 1 || connections[0].ConnectedByUserID != claims.UserID {
+		t.Fatalf("got channels %+v connections %+v", channels, connections)
+	}
+}
+
+func TestConnectWithoutFacebook(t *testing.T) {
+	f := newPlatformFixture(t)
+	f.s.fbClient = nil
+	state := crypto.SignOAuthState(crypto.OAuthFlow{Purpose: crypto.OAuthSignIn, Platform: "FACEBOOK"}, f.s.cfg.APIAdminKey)
+	cookie := &http.Cookie{Name: "__Host-postpilot-oauth-state", Value: state}
+	wantRedirect(t, f.finish(t, "facebook", "code=c", cookie), connectFailure("facebook client is not configured"))
+
+	registry, err := domain.NewPublisherRegistry(f.plat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.registry = registry
+	wantBody(t, f.exchange(t, "OWNER", `{"short_lived_user_token":"x"}`), 502, `{"error":"facebook client is not configured"}`)
 }
 
 func TestConnectAnotherPlatformWording(t *testing.T) {
