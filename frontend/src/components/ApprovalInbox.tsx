@@ -145,9 +145,6 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
                 <h2 className="text-base font-bold text-slate-900 dark:text-white">
                   Hộp Thư Phê Duyệt Bài Đăng (Approval Inbox)
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Kiểm duyệt nội dung, yêu cầu chỉnh sửa và bảo vệ chất lượng phát sóng đa kênh.
-                </p>
               </div>
             </div>
           </div>
@@ -259,13 +256,6 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
           <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200">
             Không có bài viết nào trong mục này
           </h3>
-          <p className="text-xs text-slate-500 max-w-sm mx-auto">
-            {activeTab === "PENDING_APPROVAL"
-              ? "Tất cả bài viết đã được duyệt hoặc chưa có bài nào cần xử lý."
-              : activeTab === "REJECTED"
-              ? "Không có bài viết nào bị từ chối hoặc cần chỉnh sửa."
-              : "Danh sách hiện tại đang trống."}
-          </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4">
@@ -491,9 +481,6 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
                 />
                 <div className="text-xs text-purple-900 dark:text-purple-300">
                   <span className="font-bold">Áp dụng cho toàn bộ bài cùng nhóm (Batch)</span>
-                  <p className="text-[11px] text-purple-700 dark:text-purple-400">
-                    Tất cả bài viết được tạo chung nhóm với bài này cũng sẽ nhận quyết định tương tự.
-                  </p>
                 </div>
               </label>
             )}

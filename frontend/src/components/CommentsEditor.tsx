@@ -7,7 +7,7 @@ import { useDialog } from "@/context/DialogContext";
 import { CommentInput, PostComment } from "@/lib/types";
 
 /** One comment being written: a message plus at most one uploaded image (a media asset). */
-export interface CommentDraftInput { content: string; asset?: { id: string; url: string; name: string } }
+export interface CommentDraftInput { content: string; asset?: { id: string; url: string } }
 
 export const MAX_COMMENTS = 10;
 
@@ -15,7 +15,7 @@ export const MAX_COMMENTS = 10;
 export const fromStoredComments = (stored: PostComment[] | undefined): CommentDraftInput[] =>
   (stored || []).map(c => {
     const a = c.attachments?.find(x => x.media_asset_id && x.url);
-    return { content: c.content, asset: a ? { id: a.media_asset_id, url: a.url!, name: a.url!.split("/").pop() || "Ảnh" } : undefined };
+    return { content: c.content, asset: a ? { id: a.media_asset_id, url: a.url! } : undefined };
   });
 
 /** Payload shape the API expects; empty comments are dropped. */
@@ -40,7 +40,7 @@ export function CommentsEditor({ value, onChange, onUploadingChange }: Props) {
       const res = await api.uploadMedia(file);
       const asset = res.media_asset;
       if (!asset?.id) throw new Error("Máy chủ không trả về mã tệp");
-      update(i, { asset: { id: asset.id, url: asset.public_url, name: asset.file_name } });
+      update(i, { asset: { id: asset.id, url: asset.public_url } });
     } catch (err) {
       alert({ title: "Tải ảnh thất bại", message: err instanceof Error ? err.message : "Không xác định", variant: "danger" });
     } finally { setUploadingIndex(null); onUploadingChange?.(false); if (fileInput.current) fileInput.current.value = ""; }
@@ -57,7 +57,7 @@ export function CommentsEditor({ value, onChange, onUploadingChange }: Props) {
           </div>
           <div className="flex gap-2 items-center mt-1">
             {c.asset
-              ? <><img src={c.asset.url} alt={c.asset.name} className="h-12 w-12 object-cover rounded" /><span className="dispatch-muted text-xs">{c.asset.name}</span><button type="button" className="dispatch-button" onClick={() => update(i, { asset: undefined })}>Bỏ ảnh</button></>
+              ? <><img src={c.asset.url} alt={`Ảnh của bình luận ${i + 1}`} className="h-16 w-16 shrink-0 object-cover rounded" /><button type="button" className="dispatch-button" aria-label={`Bỏ ảnh của bình luận ${i + 1}`} onClick={() => update(i, { asset: undefined })}>Bỏ ảnh</button></>
               : <label className="dispatch-button"><ImagePlus size={15} />{uploadingIndex === i ? "Đang tải…" : "Đính kèm ảnh"}<input ref={fileInput} type="file" accept="image/*" hidden disabled={uploadingIndex !== null} onChange={e => { const f = e.target.files?.[0]; if (f) void upload(i, f); }} /></label>}
           </div>
         </div>
