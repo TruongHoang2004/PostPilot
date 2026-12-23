@@ -359,3 +359,114 @@ func TestCommentAttachmentMustBeAnImageOfTheSameOrganization(t *testing.T) {
 		t.Fatalf("attachment must resolve to the asset's public_url, got %+v", got)
 	}
 }
+
+func TestLibraryCommentsAreCopiedOnScheduleAndBackOnUnschedule(t *testing.T) {
+	svc, store, _, ctx, ids := newFixture(t, domain.OrgRoleOwner)
+	image, _ := store.CreateMediaAsset(ctx, &domain.MediaAsset{FileName: "a.jpg", StorageKey: "k/a.jpg", PublicURL: "https://cdn.example/a.jpg", MimeType: "image/jpeg"})
+	other := domain.WithTenantContext(context.Background(), &domain.TenantContext{UserID: "u2", OrganizationID: "00000000-0000-0000-0000-0000000000bb", OrgRole: domain.OrgRoleOwner})
+	foreign, _ := store.CreateMediaAsset(other, &domain.MediaAsset{FileName: "f.jpg", StorageKey: "k/f.jpg", PublicURL: "https://cdn.example/f.jpg", MimeType: "image/jpeg"})
+
+	if _, ferr := svc.CreateLibraryItem(ctx, LibraryInput{Content: "x", Comments: []domain.CommentDraft{{Content: "c", Attachments: []domain.CommentAttachment{{MediaAssetID: foreign.ID}}}}}); ferr == nil || ferr.Status != http.StatusBadRequest {
+		t.Fatalf("a library comment with another tenant's image must be rejected, got %v", ferr)
+	}
+	item, ferr := svc.CreateLibraryItem(ctx, LibraryInput{Content: "Bài trong kho", Comments: []domain.CommentDraft{
+		{Content: "Xem https://a.io và https://b.io", Attachments: []domain.CommentAttachment{{MediaAssetID: image.ID}}},
+		{Content: "  "}, // dropped
+		{Content: "Inbox để đặt hàng"},
+	}})
+	if ferr != nil {
+		t.Fatal(ferr)
+	}
+	got, ferr := svc.GetLibraryItem(ctx, item.ID)
+	if ferr != nil || len(got.Comments) != 2 || got.Comments[0].Attachments[0].URL != image.PublicURL || got.Comments[1].Content != "Inbox để đặt hàng" {
+		t.Fatalf("library item must return its comments in order, got %+v err=%v", got.Comments, ferr)
+	}
+
+	res, ferr := svc.ScheduleLibraryItem(ctx, item.ID, Targets{ChannelID: ids[0]}, LibrarySchedule{ScheduledAt: time.Now().Add(time.Hour)})
+	if ferr != nil {
+		t.Fatal(ferr)
+	}
+	postID := res.Posts[0].ID
+	postComments, _ := store.ListPostComments(ctx, postID)
+	if len(postComments) != 2 || postComments[0].PostID != postID || postComments[0].ID == got.Comments[0].ID || postComments[0].Attachments[0].MediaAssetID != image.ID {
+		t.Fatalf("scheduling must copy the comments into new post comments, got %+v", postComments)
+	}
+
+	// Editing the library item afterwards must not change the scheduled post.
+	edited := []domain.CommentDraft{{Content: "chỉ một comment"}}
+	if _, ferr := svc.UpdateLibraryItem(ctx, item.ID, domain.LibraryPatch{Comments: &edited}); ferr != nil {
+		t.Fatal(ferr)
+	}
+	if after, _ := store.ListLibraryItemComments(ctx, item.ID); len(after) != 1 || after[0].Content != "chỉ một comment" {
+		t.Fatalf("an edit must replace the item's comments, got %+v", after)
+	}
+	if still, _ := store.ListPostComments(ctx, postID); len(still) != 2 {
+		t.Fatalf("editing the library item must not touch the scheduled post, got %+v", still)
+	}
+
+	// The comments now differ, so unscheduling creates a new draft that carries the post's comments.
+	draft, ferr := svc.Unschedule(ctx, postID)
+	if ferr != nil {
+		t.Fatal(ferr)
+	}
+	if draft.ID == item.ID {
+		t.Fatal("unschedule must not reuse a library item whose comments differ from the post")
+	}
+	back, _ := store.ListLibraryItemComments(ctx, draft.ID)
+	if len(back) != 2 || back[0].Attachments[0].MediaAssetID != image.ID || back[1].Content != "Inbox để đặt hàng" {
+		t.Fatalf("unschedule must copy the post comments back into the draft, got %+v", back)
+	}
+}
+
+func TestUpdateCommentsReplacesListAndReturnsToReview(t *testing.T) {
+	svc, store, _, ctx, ids := newFixture(t, domain.OrgRoleMember)
+	cg, _ := store.CreateChannelGroup(ctx, &domain.ChannelGroup{Name: "strict", RequireApproval: true})
+	_ = store.SetChannelGroupChannels(ctx, domain.DefaultOrganizationID, cg.ID, []string{ids[0]})
+	when := time.Date(2030, 11, 12, 10, 0, 0, 0, time.UTC)
+	post, _ := store.CreatePost(ctx, &domain.Post{ChannelID: ids[0], Content: "a", Status: domain.PostStatusScheduled, ScheduledAt: when, MediaType: domain.MediaTypeNone,
+		Comments: []domain.PostComment{{Content: "one"}, {Content: "two"}}})
+
+	unknown := []domain.CommentDraft{{Content: "c", Attachments: []domain.CommentAttachment{{MediaAssetID: "does-not-exist"}}}}
+	if _, ferr := svc.Update(ctx, post.ID, domain.PostPatch{Comments: &unknown}); ferr == nil || ferr.Status != http.StatusBadRequest {
+		t.Fatalf("unknown asset must be 400, got %v", ferr)
+	}
+	later := when.Add(time.Hour)
+	if up, ferr := svc.Update(ctx, post.ID, domain.PostPatch{ScheduledAt: &later}); ferr != nil || up.Status != domain.PostStatusScheduled {
+		t.Fatalf("reschedule must keep the status: %+v %v", up, ferr)
+	}
+	if kept, _ := store.ListPostComments(ctx, post.ID); len(kept) != 2 {
+		t.Fatalf("a patch without comments must keep them, got %+v", kept)
+	}
+	// Comments are part of what a reviewer approved: an EDITOR changing them sends the post back to review.
+	edited := []domain.CommentDraft{{Content: " new "}, {Content: "  "}}
+	up, ferr := svc.Update(ctx, post.ID, domain.PostPatch{Comments: &edited})
+	if ferr != nil || up.Status != domain.PostStatusPendingApproval || len(up.Comments) != 1 || up.Comments[0].Content != "new" {
+		t.Fatalf("comment edit wrong: %+v %v", up, ferr)
+	}
+	none := []domain.CommentDraft{}
+	if _, ferr := svc.Update(ctx, post.ID, domain.PostPatch{Comments: &none}); ferr != nil {
+		t.Fatal(ferr)
+	}
+	if left, _ := store.ListPostComments(ctx, post.ID); len(left) != 0 {
+		t.Fatalf("an empty list must remove every comment, got %+v", left)
+	}
+}
+
+func TestResubmitSavesEveryFieldAndOnlyAcceptsDraftOrRejected(t *testing.T) {
+	svc, store, _, ctx, ids := newFixture(t, domain.OrgRoleOwner)
+	when := time.Date(2030, 11, 12, 10, 0, 0, 0, time.UTC)
+	rejected, _ := store.CreatePost(ctx, &domain.Post{ChannelID: ids[0], Content: "a", Status: domain.PostStatusRejected, RejectionNote: "fix it", ScheduledAt: when, MediaType: domain.MediaTypeNone})
+	content, link, media, comments := "b", "https://example.com", domain.MediaTypeLink, []domain.CommentDraft{{Content: "c"}}
+	up, ferr := svc.Resubmit(ctx, rejected.ID, domain.PostPatch{Content: &content, LinkURL: &link, MediaType: &media, Comments: &comments})
+	if ferr != nil || up.Status != domain.PostStatusPendingApproval || up.RejectionNote != "" || up.Content != "b" || up.LinkURL != link || len(up.Comments) != 1 {
+		t.Fatalf("resubmit wrong: %+v %v", up, ferr)
+	}
+	if _, ferr := svc.Resubmit(ctx, rejected.ID, domain.PostPatch{}); ferr == nil || ferr.Status != http.StatusBadRequest {
+		t.Fatalf("a pending post cannot be resubmitted, got %v", ferr)
+	}
+	// The plain edit endpoint still refuses rejected posts: saving one must go through review.
+	other, _ := store.CreatePost(ctx, &domain.Post{ChannelID: ids[0], Content: "a", Status: domain.PostStatusRejected, ScheduledAt: when, MediaType: domain.MediaTypeNone})
+	if _, ferr := svc.Update(ctx, other.ID, domain.PostPatch{Content: &content, Resubmit: true}); ferr == nil || ferr.Status != http.StatusConflict {
+		t.Fatalf("editing a rejected post must be 409, got %v", ferr)
+	}
+}

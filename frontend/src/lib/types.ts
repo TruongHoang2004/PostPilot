@@ -83,6 +83,9 @@ export interface CommentAttachment {
   mime_type?: string;
 }
 
+/** Author input for one comment: a message plus at most one uploaded image (media asset id). */
+export interface CommentInput { content: string; attachments?: { media_asset_id: string }[] }
+
 export interface PostComment {
   id: string;
   position: number;
@@ -369,6 +372,7 @@ export interface PostPatch {
   link_url?: string;
   media_type?: MediaType;
   media_urls?: string[];
+  comments?: CommentInput[];  // replaces every comment of the post when present
 }
 
 // Content library ("Kho nội dung") — reusable ready-made posts; archived_at = soft delete ("Đã đăng" section)
@@ -385,6 +389,7 @@ export interface LibraryItem {
   publish_count: number;
   last_published_at?: string;
   archived_at?: string;
+  comments?: PostComment[];   // single-item reads only; copied onto the post when scheduled
   created_by?: string;
   created_at: string;
   updated_at: string;
@@ -408,6 +413,7 @@ export interface LibraryInput {
   link_url?: string;
   media_type?: MediaType;
   media_urls?: string[];
+  comments?: CommentInput[];  // replaces every comment of the item when present
 }
 
 export interface LibraryScheduleRequest {

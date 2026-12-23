@@ -18,6 +18,7 @@ type LibraryInput struct {
 	LinkURL   string
 	MediaType string
 	MediaURLs []string
+	Comments  []domain.CommentDraft
 }
 
 // libraryFailure maps store sentinels to HTTP errors; anything else is an opaque 500.
@@ -118,7 +119,28 @@ func (s *Service) requireChannel(ctx context.Context, channelID string) *Error {
 
 // GetLibraryItem returns one visible library item.
 func (s *Service) GetLibraryItem(ctx context.Context, id string) (*domain.LibraryItem, *Error) {
-	return s.loadVisible(ctx, id)
+	item, ferr := s.loadVisible(ctx, id)
+	if ferr != nil {
+		return nil, ferr
+	}
+	comments, err := s.store.ListLibraryItemComments(ctx, item.ID)
+	if err != nil {
+		return nil, s.libraryFailure("loading library comments", err)
+	}
+	item.Comments = comments
+	return item, nil
+}
+
+// normalizeComments applies the post comment rules (limits, same-tenant images).
+func (s *Service) normalizeComments(ctx context.Context, in []domain.CommentDraft) ([]domain.CommentDraft, *Error) {
+	comments, err := domain.NormalizeCommentDrafts(in)
+	if err != nil {
+		return nil, fail(http.StatusBadRequest, "%s", err.Error())
+	}
+	if ferr := s.checkCommentAssets(ctx, comments); ferr != nil {
+		return nil, ferr
+	}
+	return comments, nil
 }
 
 // CreateLibraryItem stores reusable content after validating it with the shared draft rules.
@@ -138,8 +160,12 @@ func (s *Service) CreateLibraryItem(ctx context.Context, in LibraryInput) (*doma
 	if ferr := s.requireChannel(ctx, channelID); ferr != nil {
 		return nil, ferr
 	}
+	comments, ferr := s.normalizeComments(ctx, in.Comments)
+	if ferr != nil {
+		return nil, ferr
+	}
 	tc := domain.TenantFromContext(ctx)
-	created, serr := s.store.CreateLibraryItem(ctx, &domain.LibraryItem{ChannelID: channelID, Title: title, Content: content, LinkURL: link, MediaType: mediaType, MediaURLs: urls, CreatedBy: tc.UserID})
+	created, serr := s.store.CreateLibraryItem(ctx, &domain.LibraryItem{ChannelID: channelID, Title: title, Content: content, LinkURL: link, MediaType: mediaType, MediaURLs: urls, Comments: toPostComments(comments), CreatedBy: tc.UserID})
 	if serr != nil {
 		return nil, s.libraryFailure("creating library item", serr)
 	}
@@ -179,6 +205,13 @@ func (s *Service) UpdateLibraryItem(ctx context.Context, id string, patch domain
 		}
 		patch.Title = &title
 	}
+	if patch.Comments != nil {
+		comments, ferr := s.normalizeComments(ctx, *patch.Comments)
+		if ferr != nil {
+			return nil, ferr
+		}
+		patch.Comments = &comments
+	}
 	merged := *item
 	if patch.Content != nil {
 		merged.Content = *patch.Content
@@ -203,7 +236,7 @@ func (s *Service) UpdateLibraryItem(ctx context.Context, id string, patch domain
 	if serr != nil {
 		return nil, s.libraryFailure("updating library item", serr)
 	}
-	s.audit(ctx, "LIBRARY_UPDATE", "LIBRARY_ITEM", item.ID, map[string]any{"content_changed": patch.ChangesContent()})
+	s.audit(ctx, "LIBRARY_UPDATE", "LIBRARY_ITEM", item.ID, map[string]any{"content_changed": patch.ChangesContent(), "comments_changed": patch.Comments != nil})
 	return updated, nil
 }
 
@@ -272,8 +305,13 @@ func (s *Service) ScheduleLibraryItem(ctx context.Context, id string, targets Ta
 	if strings.TrimSpace(targets.ChannelID) == "" && len(targets.ChannelIDs) == 0 && strings.TrimSpace(targets.ChannelGroupID) == "" {
 		targets.ChannelID = item.ChannelID
 	}
+	comments, err := s.store.ListLibraryItemComments(ctx, item.ID)
+	if err != nil {
+		return nil, s.libraryFailure("loading library comments", err)
+	}
 	draft := Draft{
 		Content: item.Content, LinkURL: item.LinkURL, MediaType: item.MediaType, MediaURLs: item.MediaURLs,
+		Comments:    domain.CommentDrafts(comments), // copied: later edits to the item never change this post
 		ScheduledAt: sched.ScheduledAt.UTC(), MaxRetries: sched.MaxRetries,
 		LibraryItemID: item.ID, DeleteAfterPublish: sched.DeleteAfterPublish,
 	}

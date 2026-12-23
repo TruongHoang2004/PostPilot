@@ -1,10 +1,10 @@
 "use client";
 
-import { Modal } from "@/components/Modal";
+import { ConfirmDialog, type DialogVariant } from "@/components/ConfirmDialog";
 import React, { createContext, useContext, useState, useCallback, useRef } from "react";
-import { AlertTriangle, AlertCircle, CheckCircle2, Info, X } from "lucide-react";
+import { AlertTriangle, AlertCircle, CheckCircle2, Info } from "lucide-react";
 
-export type DialogVariant = "danger" | "warning" | "info" | "success";
+export type { DialogVariant };
 
 export interface ConfirmOptions {
   title?: string;
@@ -108,85 +108,20 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const renderIcon = (variant: DialogVariant) => {
-    switch (variant) {
-      case "danger":
-        return (
-          <div className="w-12 h-12 rounded-2xl bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-400 shrink-0 shadow-lg shadow-red-500/10">
-            <AlertTriangle className="w-6 h-6 animate-pulse" />
-          </div>
-        );
-      case "warning":
-        return (
-          <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0 shadow-lg shadow-amber-500/10">
-            <AlertCircle className="w-6 h-6" />
-          </div>
-        );
-      case "success":
-        return (
-          <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0 shadow-lg shadow-emerald-500/10">
-            <CheckCircle2 className="w-6 h-6" />
-          </div>
-        );
-      default:
-        return (
-          <div className="w-12 h-12 rounded-2xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0 shadow-lg shadow-blue-500/10">
-            <Info className="w-6 h-6" />
-          </div>
-        );
-    }
-  };
-
-  const getConfirmButtonClasses = (variant: DialogVariant) => variant === "danger"
-    ? "bg-red-700 hover:bg-red-800 text-white" : "bg-blue-600 hover:bg-blue-700 text-white";
-
   return (
     <DialogContext.Provider value={{ confirm, alert, toast }}>
       {children}
 
-      {/* Modern Confirm / Alert Box Modal */}
       {dialogState.isOpen && (
-        <Modal labelledBy="confirmation-heading" onClose={() => handleClose(false)}>
-          <div
-            className="dispatch-panel w-full max-w-md p-6 overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="relative flex items-start gap-4">
-              {renderIcon(dialogState.variant)}
-              <div className="flex-1 min-w-0 pt-0.5">
-                <h3 id="confirmation-heading" className="text-lg font-bold text-slate-900 dark:text-white tracking-tight mb-1">
-                  {dialogState.title}
-                </h3>
-                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-                  {dialogState.message}
-                </p>
-              </div>
-            </div>
-
-            {/* Action buttons */}
-            <div className="mt-6 flex items-center justify-end gap-3">
-              {dialogState.isConfirm && (
-                <button
-                  type="button"
-                  onClick={() => handleClose(false)}
-                  className="px-4 py-2.5 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-300 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/90 dark:hover:bg-slate-700/90 border border-slate-200 dark:border-slate-700/80 transition-all hover:scale-[1.02] active:scale-[0.98]"
-                >
-                  {dialogState.cancelText}
-                </button>
-              )}
-              <button
-                type="button"
-                autoFocus
-                onClick={() => handleClose(true)}
-                className={`px-5 py-2.5 rounded-xl text-sm font-semibold transition-all hover:scale-[1.02] active:scale-[0.98] ${getConfirmButtonClasses(
-                  dialogState.variant
-                )}`}
-              >
-                {dialogState.confirmText}
-              </button>
-            </div>
-          </div>
-        </Modal>
+        <ConfirmDialog
+          title={dialogState.title}
+          message={dialogState.message}
+          variant={dialogState.variant}
+          confirmText={dialogState.confirmText}
+          cancelText={dialogState.isConfirm ? dialogState.cancelText : undefined}
+          onConfirm={() => handleClose(true)}
+          onCancel={() => handleClose(false)}
+        />
       )}
 
       {/* Floating Toast Notifications */}

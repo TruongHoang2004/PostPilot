@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, CalendarClock, FileText, Search, Trash2, X } from "lucide-react";
 import { Channel, LibraryItem, Post } from "@/lib/types";
 import { api } from "@/lib/api";
+import { useDebouncedSearch } from "@/lib/useDebouncedSearch";
 import { dateFromKey, defaultSlotForDay, formatDayLong, fromLocalInputValue, mediaLabels, toLocalInputValue } from "@/lib/schedule";
 import { loadSchedulePrefs, saveSchedulePrefs, SchedulePrefs } from "@/lib/preferences";
 import { useDialog } from "@/context/DialogContext";
@@ -34,6 +35,7 @@ export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const query = useDebouncedSearch(search);
   const [selected, setSelected] = useState<LibraryItem | null>(initialItem || null);   // kept apart from the search results
   const [target, setTarget] = useState<TargetSelection>(() => {
     const base = defaultTarget(channels, channelGroups);
@@ -53,20 +55,21 @@ export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, 
   // Server-side search (debounced); the initial item stays pinned so the library tab can open any item.
   useEffect(() => {
     let cancelled = false;
-    const timer = setTimeout(async () => {
+    const load = async () => {
       setLoading(true);
       try {
-        const page = await api.getLibrary({ q: search, limit: 100 });
+        const page = await api.getLibrary({ q: query, limit: 100 });
         if (cancelled) return;
-        setItems(initialItem && !search.trim() && !page.items.some(i => i.id === initialItem.id) ? [initialItem, ...page.items] : page.items);
+        setItems(initialItem && !query && !page.items.some(i => i.id === initialItem.id) ? [initialItem, ...page.items] : page.items);
         setHasMore(page.has_more);
         setLoadError(null);
       } catch (err) {
         if (!cancelled) setLoadError(err instanceof Error ? err.message : "Không tải được kho nội dung");
       } finally { if (!cancelled) setLoading(false); }
-    }, search ? 250 : 0);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [search, initialItem]);
+    };
+    void load();
+    return () => { cancelled = true; };
+  }, [query, initialItem]);
 
   const channelIds = useMemo(() => targetChannelIds(target, channels, channelGroups), [target, channels, channelGroups]);
   const selectedGroup = channelGroups.find(g => g.id === target.groupId);

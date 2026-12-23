@@ -423,6 +423,10 @@ type PostPatch struct {
 	LinkURL     *string
 	MediaType   *string
 	MediaURLs   *[]string
+	Comments    *[]CommentDraft // replaces every comment of the post when set
+	// Resubmit marks an author sending a DRAFT or REJECTED post (back) to review: those two statuses
+	// are accepted instead of the editable ones. Always combined with RequireReview.
+	Resubmit bool
 	// RequireReview sends the post back to PENDING_APPROVAL (reviewer cleared); set by the
 	// application layer when an EDITOR edits content on an approval-required channel.
 	RequireReview bool
@@ -430,12 +434,12 @@ type PostPatch struct {
 	SubmittedBy string
 }
 
-// ChangesContent reports whether the patch touches what a reviewer approved (text, link or media).
+// ChangesContent reports whether the patch touches what a reviewer approved (text, link, media or comments).
 func (p PostPatch) ChangesContent() bool {
-	return p.Content != nil || p.LinkURL != nil || p.MediaType != nil || p.MediaURLs != nil
+	return p.Content != nil || p.LinkURL != nil || p.MediaType != nil || p.MediaURLs != nil || p.Comments != nil
 }
 
 // IsEmpty reports whether the patch changes nothing.
 func (p PostPatch) IsEmpty() bool {
-	return p.ScheduledAt == nil && p.Content == nil && p.LinkURL == nil && p.MediaType == nil && p.MediaURLs == nil
+	return p.ScheduledAt == nil && p.Content == nil && p.LinkURL == nil && p.MediaType == nil && p.MediaURLs == nil && p.Comments == nil
 }

@@ -2,11 +2,13 @@
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
+import { Plus } from "lucide-react";
 import { AuthGate } from "@/components/AuthGate";
 import { Sidebar, NavigationTab } from "@/components/Sidebar";
-import { LibraryDraft, PostComposer } from "@/components/PostComposer";
+import { ComposerEdit, PostComposer } from "@/components/PostComposer";
 import { ScheduleView } from "@/components/ScheduleView";
 import { LibraryManager } from "@/components/LibraryManager";
+import { AddPageDialog } from "@/components/AddPageDialog";
 import { PageManager } from "@/components/PageManager";
 import { PageHealthView } from "@/components/PageHealthView";
 import { ApprovalInbox } from "@/components/ApprovalInbox";
@@ -26,9 +28,13 @@ export default function Home() {
 
 function Studio() {
   const { alert, toast } = useDialog();
-  const { currentOrg } = useOrg();
+  const { currentOrg, canManageOrg } = useOrg();
+  const [addingPage, setAddingPage] = useState(false);
   const [activeTab, setActiveTabRaw] = useState<NavigationTab>("history");
-  const [libraryDraft, setLibraryDraft] = useState<LibraryDraft | null>(null);   // set while the composer writes a library post
+  // Everything that exists is edited in the composer too. The tab it was opened from stays mounted (hidden), so
+  // closing the editor returns to the same filters and position.
+  const [editing, setEditing] = useState<{ target: ComposerEdit; from: NavigationTab } | null>(null);
+  const [savedCount, setSavedCount] = useState(0);
   // Page health view: one per Page, linkable as ?page=<channel id> inside the Fanpage tab.
   const [healthPageId, setHealthPageIdRaw] = useState<string | null>(null);
   const setHealthPageId = useCallback((id: string | null) => {
@@ -42,7 +48,10 @@ function Studio() {
     const id = new URLSearchParams(window.location.search).get("page");
     if (id) { setHealthPageIdRaw(id); setActiveTabRaw("pages"); }
   }, []);
-  const setActiveTab = (tab: NavigationTab) => { setLibraryDraft(null); setActiveTabRaw(tab); if (tab !== "pages") setHealthPageId(null); };
+  const setActiveTab = (tab: NavigationTab) => { setEditing(null); setActiveTabRaw(tab); if (tab !== "pages") setHealthPageId(null); };
+  const openEditor = (target: ComposerEdit) => { setEditing({ target, from: activeTab }); setActiveTabRaw("studio"); window.scrollTo(0, 0); };
+  const closeEditor = (saved: boolean) => { setActiveTabRaw(editing?.from ?? "history"); setEditing(null); if (saved) { setSavedCount(n => n + 1); void fetchAllData(); } };
+  const mounted = (tab: NavigationTab) => activeTab === tab || editing?.from === tab;
   const [health, setHealth] = useState<SystemHealth | null>(null);
   const [stats, setStats] = useState<SystemStats | null>(null);
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -126,9 +135,9 @@ function Studio() {
   const headings: Record<NavigationTab, { title: string }> = {
     history: { title: "Lịch đăng của bạn." },
     library: { title: "Kho nội dung." },
-    studio: { title: "Tạo bài viết." },
+    studio: { title: editing ? "Sửa bài viết." : "Tạo bài viết." },
     approvals: { title: "Sẵn sàng để duyệt." },
-    pages: { title: healthPageId ? "Sức khoẻ Page." : "Kết nối với độc giả." },
+    pages: { title: healthPageId ? "Sức khoẻ Page." : "Fanpage." },
     team: { title: "Cùng nhau làm nội dung." },
     activity: { title: "Nhật ký hoạt động." },
   };
@@ -140,16 +149,18 @@ function Studio() {
       <div className="dispatch-content">
       <main className="dispatch-main">
         <div className="dispatch-page-heading"><div><h1>{headings[activeTab].title}</h1></div>
+          {activeTab === "pages" && !healthPageId && canManageOrg && <button type="button" className="dispatch-button primary" onClick={() => setAddingPage(true)}><Plus size={16} aria-hidden="true" />Thêm Page</button>}
         </div>
         {dataError && <div className="dispatch-error" role="alert">{dataError}<button onClick={fetchAllData}>Thử lại</button></div>}
-        {activeTab === "history" && <><ScheduleView channels={channels} refreshToken={refreshToken} onRefresh={fetchAllData} onCompose={() => setActiveTab("studio")} onOpenLibrary={() => setActiveTab("library")} /></>}
-        {activeTab === "library" && <LibraryManager channels={channels} posts={upcoming} refreshToken={refreshToken} onChanged={fetchAllData} onEdit={item => { setLibraryDraft({ item }); setActiveTabRaw("studio"); }} />}
-        {libraryDraft && activeTab === "studio" && <section aria-label="Soạn bài cho kho"><PostComposer key={libraryDraft.item?.id ?? "new"} channels={channels} posts={upcoming} onSuccess={fetchAllData} libraryDraft={libraryDraft} onLibraryClose={saved => { setLibraryDraft(null); setActiveTabRaw("library"); if (saved) fetchAllData(); }} /></section>}
-        <section hidden={activeTab !== "studio" || !!libraryDraft} aria-label="Soạn bài viết"><PostComposer channels={channels} posts={upcoming} onSuccess={fetchAllData} /></section>
+        {mounted("history") && <div hidden={activeTab !== "history"}><ScheduleView channels={channels} refreshToken={refreshToken} onRefresh={fetchAllData} onCompose={() => setActiveTab("studio")} onOpenLibrary={() => setActiveTab("library")} onEditPost={post => openEditor({ kind: "post", post })} onEditDraft={item => openEditor({ kind: "library", item })} /></div>}
+        {mounted("library") && <div hidden={activeTab !== "library"}><LibraryManager channels={channels} posts={upcoming} refreshToken={refreshToken} onChanged={fetchAllData} onCreate={() => setActiveTab("studio")} onEdit={item => openEditor({ kind: "library", item })} /></div>}
+        {editing && activeTab === "studio" && <section aria-label="Sửa bài viết"><PostComposer channels={channels} posts={upcoming} onSuccess={fetchAllData} edit={editing.target} onClose={closeEditor} /></section>}
+        <section hidden={activeTab !== "studio" || !!editing} aria-label="Soạn bài viết"><PostComposer channels={channels} posts={upcoming} onSuccess={fetchAllData} /></section>
         {activeTab === "pages" && healthPageId && <PageHealthView channelId={healthPageId} channels={channels} onSelect={setHealthPageId} onBack={() => setHealthPageId(null)} />}
+        {activeTab === "pages" && !healthPageId && <PageManager channels={channels} loading={loading} onRefresh={fetchAllData} onAdd={() => setAddingPage(true)} onOpenHealth={setHealthPageId} />}
+        {addingPage && <AddPageDialog onClose={() => setAddingPage(false)} onAdded={fetchAllData} />}
         <div className="dispatch-legacy">
-          {activeTab === "approvals" && <ApprovalInbox />}
-          {activeTab === "pages" && !healthPageId && <PageManager channels={channels} loading={loading} onRefresh={fetchAllData} onOpenHealth={setHealthPageId} />}
+          {mounted("approvals") && <div hidden={activeTab !== "approvals"}><ApprovalInbox onEditPost={post => openEditor({ kind: "post", post })} reloadKey={savedCount} /></div>}
           {activeTab === "team" && <TeamAndGroupsManager />}
           {activeTab === "activity" && <ActivityLog />}
         </div>
