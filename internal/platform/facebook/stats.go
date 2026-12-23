@@ -24,6 +24,7 @@ func (c *Client) GetPageSnapshot(ctx context.Context, pageID, token string) (*do
 }
 
 // GetPostEngagement reads reactions, comments and (for feed posts) shares of a published object.
+// Reactions and comments are user content: Graph requires pages_read_user_content (code 10 without it).
 // Videos published through /videos are stored by video id, which has no shares field.
 func (c *Client) GetPostEngagement(ctx context.Context, objectID, token string, withShares bool) (*domain.PostEngagement, error) {
 	fields := "reactions.limit(0).summary(total_count),comments.limit(0).summary(total_count)"

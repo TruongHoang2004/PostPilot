@@ -566,7 +566,7 @@ export function PageManager({ channels, loading, onRefresh, onOpenHealth }: Page
             <p className="font-semibold">💡 Cách lấy Short-lived User Token trong 10 giây:</p>
             <ol className="list-decimal pl-4 space-y-0.5 text-slate-600 dark:text-slate-300 text-[11px]">
               <li>Vào Facebook Graph API Explorer (developers.facebook.com/tools/explorer).</li>
-              <li>Chọn Facebook App của bạn và cấp các quyền: <code>pages_manage_posts</code>, <code>pages_read_engagement</code>, <code>pages_show_list</code>.</li>
+              <li>Chọn Facebook App của bạn và cấp các quyền: <code>pages_manage_posts</code>, <code>pages_read_engagement</code>, <code>pages_show_list</code>, <code>pages_manage_engagement</code>, <code>pages_read_user_content</code>.</li>
               <li>Bấm <strong>Generate Access Token</strong> và copy đoạn mã token dán vào ô bên dưới.</li>
             </ol>
           </div>
