@@ -5,6 +5,7 @@ import { Archive, BookOpen, CalendarClock, FileText, Pencil, Plus, RotateCcw, Se
 import { Channel, LibraryItem, Post } from "@/lib/types";
 import { api } from "@/lib/api";
 import { localDateKey, mediaLabels } from "@/lib/schedule";
+import { useDebouncedSearch } from "@/lib/useDebouncedSearch";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
 import { LibrarySchedulerDialog } from "./LibrarySchedulerDialog";
@@ -12,16 +13,16 @@ import { Select } from "./Select";
 
 const PAGE = 50;
 const formatWhen = (iso?: string) => iso ? new Date(iso).toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
-interface LibraryManagerProps { channels: Channel[]; posts: Post[]; refreshToken: number; onChanged: () => void; onEdit: (item: LibraryItem | null) => void }
+interface LibraryManagerProps { channels: Channel[]; posts: Post[]; refreshToken: number; onChanged: () => void; onCreate: () => void; onEdit: (item: LibraryItem) => void }
 
 /** Part 1 of the studio: ready-made posts. "Kho nội dung" holds reusable content; "Đã đăng" holds items soft-deleted after publishing. */
-export function LibraryManager({ channels, posts, refreshToken, onChanged, onEdit }: LibraryManagerProps) {
+export function LibraryManager({ channels, posts, refreshToken, onChanged, onCreate, onEdit }: LibraryManagerProps) {
   const { confirm, alert, toast } = useDialog();
   const { canCreatePost } = useOrg();
   const [view, setView] = useState<"active" | "archived">("active");
   const [channel, setChannel] = useState("");
   const [query, setQuery] = useState("");
-  const [debounced, setDebounced] = useState("");
+  const debounced = useDebouncedSearch(query);
   const [items, setItems] = useState<LibraryItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -32,8 +33,6 @@ export function LibraryManager({ channels, posts, refreshToken, onChanged, onEdi
   const epoch = useRef(0);
   const loaded = useRef(0);
   const appendingRef = useRef(false);
-
-  useEffect(() => { const timer = setTimeout(() => setDebounced(query), 250); return () => clearTimeout(timer); }, [query]);
 
   /**
    * user: filters changed (spinner, first page). periodic: 5s refresh, silent and skipped while a page is being
@@ -93,7 +92,7 @@ export function LibraryManager({ channels, posts, refreshToken, onChanged, onEdi
     onChanged();
   };
   const remove = async (item: LibraryItem) => {
-    const ok = await confirm({ title: "Xoá vĩnh viễn", message: `Xoá hẳn “${(item.title || item.content).slice(0, 60)}”? Các bài đã lên lịch từ mục này vẫn được giữ nguyên. Hành động này không thể hoàn tác.`, confirmText: "Xoá vĩnh viễn", variant: "danger" });
+    const ok = await confirm({ title: "Xoá bài khỏi kho", message: `Xoá “${(item.title || item.content).slice(0, 60)}”? Các bài đã lên lịch từ mục này vẫn được giữ nguyên. Hành động này không thể hoàn tác.`, confirmText: "Xoá", variant: "danger" });
     if (!ok) return;
     setBusyId(item.id);
     try { await api.deleteLibraryItem(item.id); toast("Đã xoá bài trong kho.", "success"); patchList({ remove: item.id }); }
@@ -111,16 +110,16 @@ export function LibraryManager({ channels, posts, refreshToken, onChanged, onEdi
   return <section aria-label="Kho nội dung">
     <div className="schedule-toolbar">
       <div className="schedule-range" role="group" aria-label="Mục trong kho"><button aria-pressed={!archived} onClick={() => setView("active")}>Đang lưu</button><button aria-pressed={archived} onClick={() => setView("archived")}>Đã đăng</button></div>
-      {canCreatePost && <button className="dispatch-button primary library-new" onClick={() => onEdit(null)}><Plus size={16} aria-hidden="true" />Thêm vào kho</button>}
+      {canCreatePost && <button className="dispatch-button primary library-new" onClick={() => onCreate()}><Plus size={16} aria-hidden="true" />Thêm vào kho</button>}
     </div>
     <div className="library-filters">
       <label className="dispatch-field">Fanpage<Select aria-label="Fanpage" value={channel} onChange={setChannel}><option value="">Tất cả Fanpage</option>{channels.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></label>
       <label className="dispatch-field schedule-search">Tìm bài viết<div><Search size={16} aria-hidden="true" /><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Tiêu đề hoặc nội dung…" /></div></label>
     </div>
-    {archived && <p className="dispatch-note library-archive-note"><Archive size={14} aria-hidden="true" />Bài “xoá sau khi đăng” nằm ở đây. Giữ lại hoặc xoá vĩnh viễn.</p>}
+    {archived && <p className="dispatch-note library-archive-note"><Archive size={14} aria-hidden="true" />Bài “xoá sau khi đăng” nằm ở đây. Giữ lại hoặc xoá.</p>}
     {error && <div className="dispatch-error" role="alert">{error}<button onClick={() => void load("user")}>Thử lại</button></div>}
     {loading && items.length === 0 ? <div className="schedule-empty" role="status" aria-busy="true">Đang tải kho nội dung…</div>
-      : items.length === 0 ? <div className="schedule-empty">{archived ? <Archive size={27} aria-hidden="true" /> : <BookOpen size={27} aria-hidden="true" />}<h3>{archived ? "Chưa có bài nào trong mục Đã đăng." : "Kho chưa có bài nào."}</h3><p>{archived ? "Khi bạn đặt “xoá sau khi đăng” lúc lên lịch, bài sẽ xuất hiện ở đây sau khi đăng xong." : "Soạn trước nội dung bạn hay dùng, rồi chọn bài và giờ đăng ngay trên lịch."}</p>{!archived && canCreatePost && <button className="dispatch-button" onClick={() => onEdit(null)}>Thêm bài đầu tiên</button>}</div>
+      : items.length === 0 ? <div className="schedule-empty">{archived ? <Archive size={27} aria-hidden="true" /> : <BookOpen size={27} aria-hidden="true" />}<h3>{archived ? "Chưa có bài nào trong mục Đã đăng." : "Kho chưa có bài nào."}</h3><p>{archived ? "Khi bạn đặt “xoá sau khi đăng” lúc lên lịch, bài sẽ xuất hiện ở đây sau khi đăng xong." : "Soạn trước nội dung bạn hay dùng, rồi chọn bài và giờ đăng ngay trên lịch."}</p>{!archived && canCreatePost && <button className="dispatch-button" onClick={() => onCreate()}>Thêm bài đầu tiên</button>}</div>
       : <ul className="library-grid" role="list">{items.map(item => {
         const preview = ["IMAGE", "ALBUM"].includes(item.media_type) ? item.media_urls?.[0] : undefined;
         const busy = busyId === item.id || loading;
@@ -138,7 +137,7 @@ export function LibraryManager({ channels, posts, refreshToken, onChanged, onEdi
           <div className="library-card-actions">
             {itemArchived ? <>
               {canCreatePost && <button className="dispatch-button" disabled={busy} aria-label={`Giữ lại bài ${label}`} onClick={() => restore(item)}><RotateCcw size={15} aria-hidden="true" />Giữ lại</button>}
-              {canCreatePost && <button className="dispatch-button danger" disabled={busy} aria-label={`Xoá vĩnh viễn bài ${label}`} onClick={() => remove(item)}><Trash2 size={15} aria-hidden="true" />Xoá vĩnh viễn</button>}
+              {canCreatePost && <button className="dispatch-button danger" disabled={busy} aria-label={`Xoá bài ${label}`} onClick={() => remove(item)}><Trash2 size={15} aria-hidden="true" />Xoá</button>}
             </> : <>
               {canCreatePost && <button className="dispatch-button primary" disabled={busy} aria-label={`Lên lịch bài ${label}`} onClick={() => setScheduling(item)}><CalendarClock size={15} aria-hidden="true" />Lên lịch</button>}
               {canCreatePost && <button className="dispatch-button" disabled={busy} aria-label={`Sửa bài ${label}`} onClick={() => onEdit(item)}><Pencil size={15} aria-hidden="true" />Sửa</button>}

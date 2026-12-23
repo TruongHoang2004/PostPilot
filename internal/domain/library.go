@@ -35,9 +35,12 @@ type LibraryItem struct {
 	PublishCount    int        `json:"publish_count"`
 	LastPublishedAt *time.Time `json:"last_published_at,omitempty"`
 	ArchivedAt      *time.Time `json:"archived_at,omitempty"`
-	CreatedBy       string     `json:"created_by"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	// Comments are copied into the post's own comments when the item is scheduled. Loaded on demand
+	// (single item reads), not in listings.
+	Comments  []PostComment `json:"comments,omitempty"`
+	CreatedBy string        `json:"created_by"`
+	CreatedAt time.Time     `json:"created_at"`
+	UpdatedAt time.Time     `json:"updated_at"`
 }
 
 // Archived reports whether the item was soft-deleted.
@@ -51,11 +54,12 @@ type LibraryPatch struct {
 	LinkURL   *string
 	MediaType *string
 	MediaURLs *[]string
+	Comments  *[]CommentDraft // replaces every comment of the item when set
 }
 
 // IsEmpty reports whether the patch changes nothing.
 func (p LibraryPatch) IsEmpty() bool {
-	return p.Title == nil && p.ChannelID == nil && p.Content == nil && p.LinkURL == nil && p.MediaType == nil && p.MediaURLs == nil
+	return p.Title == nil && p.ChannelID == nil && p.Content == nil && p.LinkURL == nil && p.MediaType == nil && p.MediaURLs == nil && p.Comments == nil
 }
 
 // ChangesContent reports whether the patch touches post content (as opposed to labels only).

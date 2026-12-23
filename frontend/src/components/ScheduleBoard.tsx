@@ -1,13 +1,14 @@
 "use client";
 
 import { CSSProperties, DragEvent, KeyboardEvent, MouseEvent, useCallback, useEffect, useRef, useState } from "react";
-import { Copy, ExternalLink, FileText, Link2, Trash2, Undo2 } from "lucide-react";
+import { Copy, ExternalLink, FileText, Link2, Pencil, Trash2, Undo2 } from "lucide-react";
 import { Channel, LibraryItem, MediaType, Post } from "@/lib/types";
 import { api } from "@/lib/api";
 import { boardHours, boardTime, dateFromKey, EDITABLE_STATUSES, formatDateTimeShort, formatTime, groupPostsByDay, localDateKey, mediaLabels, monthGrid, postDate, postStatusLabels, sameMonth, statusTone, weekDays, weekdayShort } from "@/lib/schedule";
 import { loadSchedulePrefs } from "@/lib/preferences";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
+import { fromStoredComments, toCommentPayload } from "./CommentsEditor";
 import { Modal } from "./Modal";
 
 const MONTH_CARDS = 3;
@@ -20,6 +21,8 @@ interface Cell { day: string; hour: number | null }
 
 const postContent = (p: Post): Content => ({ title: "", content: p.content, media_type: p.media_type, media_urls: p.media_urls || [], link_url: p.link_url || "", channelId: p.channel_id, at: postDate(p) });
 const draftContent = (d: LibraryItem): Content => ({ title: d.title, content: d.content, media_type: d.media_type, media_urls: d.media_urls || [], link_url: d.link_url || "", channelId: d.channel_id || "", at: null });
+/** Listings omit comments, so a copy reads them from its source; a failed read must not create a copy without them. */
+const commentsOf = async (ref: Ref) => toCommentPayload(fromStoredComments((ref.kind === "post" ? (await api.getPostDetail(ref.id)).post : await api.getLibraryItem(ref.id)).comments));
 const label = (c: Content) => (c.title || c.content || mediaLabels[c.media_type] || "Bài viết").trim();
 
 export function Thumbnail({ item }: { item: Content }) {
@@ -38,6 +41,7 @@ interface ScheduleBoardProps {
   channelFilter: string;
   refreshToken: number;
   onOpenPost: (postId: string) => void;
+  onEditDraft: (item: LibraryItem) => void;
   onOpenDay: (dateKey: string) => void;
   onChanged: () => void;
 }
@@ -46,7 +50,7 @@ interface ScheduleBoardProps {
  * Drafts and scheduled posts as cards that can be dragged, copied, pasted and previewed. A draft leaves the tray
  * while it is on the calendar and comes back when it is unscheduled; a pasted card is always independent.
  */
-export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, refreshToken, onOpenPost, onOpenDay, onChanged }: ScheduleBoardProps) {
+export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, refreshToken, onOpenPost, onEditDraft, onOpenDay, onChanged }: ScheduleBoardProps) {
   const { alert, confirm, toast } = useDialog();
   const { canCreatePost, canManageOrg, channelRoles, channelGroups, currentOrg } = useOrg();
   const [drafts, setDrafts] = useState<LibraryItem[]>([]);
@@ -56,11 +60,16 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   /** Where the selected card's action menu floats (fixed to the viewport, so the calendar never shifts). */
   const [menuAt, setMenuAt] = useState<CSSProperties | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const [clipboard, setClipboard] = useState<Content | null>(null);
+  const [clipboard, setClipboard] = useState<(Content & { source: Ref }) | null>(null);
   const [hover, setHover] = useState<{ item: Content; meta: string } | null>(null);
   const [choose, setChoose] = useState<((channelId: string) => void) | null>(null);
   const [busy, setBusy] = useState(false);
   const dragged = useRef<Ref | null>(null);
+  /** The month day whose full list is unfolded over its cell (days with more posts than the cell shows). */
+  const [openDay, setOpenDay] = useState<{ day: string; style: CSSProperties } | null>(null);
+  const [draggingOut, setDraggingOut] = useState(false);
+  const dayTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dayListRef = useRef<HTMLDivElement>(null);
   const prefs = loadSchedulePrefs(currentOrg?.id || "");
   const visible = posts.filter(p => p.status !== "CANCELLED");
 
@@ -94,6 +103,36 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
       window.removeEventListener("resize", close);
     };
   }, [selected]);
+
+  const unfold = (day: string, count: number, element: HTMLElement, delay: number) => {
+    if (dayTimer.current) clearTimeout(dayTimer.current);
+    if (dragged.current) return;   // while dragging, the cells stay free as drop targets
+    dayTimer.current = setTimeout(() => {
+      const r = element.getBoundingClientRect();
+      const width = Math.min(Math.max(r.width, 270), window.innerWidth - 16);
+      const maxHeight = Math.min(420, window.innerHeight - 16);
+      const height = Math.min(maxHeight, 44 + count * 50);
+      setDraggingOut(false);
+      setOpenDay({ day, style: { width, maxHeight, left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)), top: Math.max(8, Math.min(r.top, window.innerHeight - height - 8)) } });
+    }, delay);
+  };
+  const fold = (delay = 0) => {
+    if (dayTimer.current) clearTimeout(dayTimer.current);
+    // Removing the card being dragged would cancel the drag: dragend closes the list then.
+    dayTimer.current = setTimeout(() => { if (!dragged.current) setOpenDay(null); }, delay);
+  };
+  useEffect(() => () => { if (dayTimer.current) clearTimeout(dayTimer.current); }, []);
+  // The list is fixed to the viewport: it folds on Escape, resizing or scrolling anything but itself.
+  useEffect(() => {
+    if (!openDay) return;
+    const close = () => { if (!dragged.current) setOpenDay(null); };
+    const onScroll = (event: Event) => { if (!(event.target instanceof Node && dayListRef.current?.contains(event.target))) close(); };
+    const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") close(); };
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", close);
+    document.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("scroll", onScroll, true); window.removeEventListener("resize", close); document.removeEventListener("keydown", onKey); };
+  }, [openDay]);
 
   const run = async (done: string, action: () => Promise<unknown>) => {
     if (busy) return;   // one change at a time: a double drop must not schedule twice
@@ -138,12 +177,12 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
     if (!source) return;
     withChannel(source.channelId, channelId => {
       const at = timeFor(cell, source.at, channelId);
-      if (at) void run(`Đã dán một bản sao vào ${formatDateTimeShort(at)}.`, () => api.createPost({ channel_id: channelId, content: source.content, media_type: source.media_type, media_urls: source.media_urls, link_url: source.link_url, scheduled_at: at.toISOString(), submit_for_approval: needsApproval(channelId) }));
+      if (at) void run(`Đã dán một bản sao vào ${formatDateTimeShort(at)}.`, async () => api.createPost({ channel_id: channelId, content: source.content, media_type: source.media_type, media_urls: source.media_urls, link_url: source.link_url, comments: await commentsOf(source.source), scheduled_at: at.toISOString(), submit_for_approval: needsApproval(channelId) }));
     });
   };
   const pasteDraft = () => {
     const source = clipboard;
-    if (source) void run("Đã tạo một bản nháp mới.", () => api.createLibraryItem({ channel_id: source.channelId, title: source.title, content: source.content, media_type: source.media_type, media_urls: source.media_urls, link_url: source.link_url }));
+    if (source) void run("Đã tạo một bản nháp mới.", async () => api.createLibraryItem({ channel_id: source.channelId, title: source.title, content: source.content, media_type: source.media_type, media_urls: source.media_urls, link_url: source.link_url, comments: await commentsOf(source.source) }));
   };
   const unschedule = (ref: Ref) => {
     const post = ref.kind === "post" ? visible.find(p => p.id === ref.id) : undefined;
@@ -157,7 +196,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   };
   const copy = (ref: Ref) => {
     const item = contentOf(ref);
-    if (item) { setClipboard(item); setSelected(null); toast("Đã sao chép. Bấm “Dán” ở ô muốn đặt.", "success"); }
+    if (item) { setClipboard({ ...item, source: ref }); setSelected(null); toast("Đã sao chép. Bấm “Dán” ở ô muốn đặt.", "success"); }
   };
   const remove = async (ref: Ref) => {
     const item = contentOf(ref);
@@ -245,11 +284,21 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
         {monthGrid(dateKey).map(day => {
           const items = inCell(day, null);
           return <div key={day} role="group" aria-label={`${dayLabel(day)}, ${items.length} bài`} className={`board-cell${sameMonth(day, dateKey) ? "" : " outside"}${day === today ? " today" : ""}`}
-            onDragOver={allow} onDrop={drop(ref => move(ref, { day, hour: null }))}>
+            onDragOver={allow} onDrop={drop(ref => move(ref, { day, hour: null }))}
+            onMouseEnter={items.length > MONTH_CARDS ? event => unfold(day, items.length, event.currentTarget, 180) : undefined}
+            onMouseLeave={items.length > MONTH_CARDS ? () => fold(150) : undefined}
+            onBlur={event => { if (openDay?.day === day && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) fold(); }}>
             <button type="button" className="board-daynum" onClick={() => onOpenDay(day)} aria-label={`Xem ${dayLabel(day)}`}>{dateFromKey(day).getDate()}</button>
             {items.slice(0, MONTH_CARDS).map(post => postCard(post, "small", { day, hour: null }))}
-            {items.length > MONTH_CARDS && <button type="button" className="board-more" onClick={() => onOpenDay(day)}>+{items.length - MONTH_CARDS} bài khác</button>}
+            {items.length > MONTH_CARDS && <button type="button" className="board-more" aria-expanded={openDay?.day === day} onClick={() => onOpenDay(day)}
+              onFocus={event => { const cell = event.currentTarget.parentElement; if (cell) unfold(day, items.length, cell, 0); }}>+{items.length - MONTH_CARDS} bài khác</button>}
             {placeButton({ day, hour: null })}
+            {openDay?.day === day && items.length > MONTH_CARDS && <div ref={dayListRef} role="group" aria-label={`Tất cả bài ${dayLabel(day)}`} className={`board-day-list${draggingOut ? " dragging" : ""}`} style={openDay.style}
+              onDragStart={() => { setTimeout(() => setDraggingOut(true), 0); /* hidden, not removed: removing the source cancels the drag */ }} onDragEnd={() => setOpenDay(null)}>
+              <button type="button" className="board-day-head" onClick={() => onOpenDay(day)}><strong>{dayLabel(day)}</strong><span>{items.length} bài</span></button>
+              <div className="board-day-cards">{items.map(post => postCard(post, "small", { day, hour: null }))}</div>
+              {placeButton({ day, hour: null })}
+            </div>}
           </div>;
         })}
       </div></div> : <div className="board-scroll"><div className={`board-times ${mode}`}>
@@ -273,6 +322,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
 
     {selected && menuAt && <div ref={menuRef} className="board-menu" role="menu" style={menuAt} aria-label="Thao tác với bài">
       {selectedPost && <button type="button" role="menuitem" onClick={() => { setSelected(null); onOpenPost(selectedPost.id); }}><ExternalLink size={14} aria-hidden="true" />Chi tiết</button>}
+      {selected.kind === "draft" && <button type="button" role="menuitem" onClick={() => { const draft = drafts.find(d => d.id === selected.id); setSelected(null); if (draft) onEditDraft(draft); }}><Pencil size={14} aria-hidden="true" />Sửa</button>}
       <button type="button" role="menuitem" onClick={() => copy(selected)}><Copy size={14} aria-hidden="true" />Sao chép</button>
       {selectedPost && CANCELLABLE.includes(selectedPost.status) && <button type="button" role="menuitem" onClick={() => unschedule(selected)}><Undo2 size={14} aria-hidden="true" />Gỡ lịch</button>}
       {(!selectedPost || CANCELLABLE.includes(selectedPost.status)) && <button type="button" role="menuitem" className="danger" onClick={() => void remove(selected)}><Trash2 size={14} aria-hidden="true" />Xoá</button>}

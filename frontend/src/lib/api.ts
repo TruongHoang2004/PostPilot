@@ -7,6 +7,7 @@ import {
   BulkRequest,
   LibraryInput,
   LibraryItem,
+  CommentInput,
   LibraryPage,
   LibraryQuery,
   LibraryScheduleRequest,
@@ -513,6 +514,11 @@ export const api = {
     return handleResponse<LibraryItem>(res);
   },
 
+  async getLibraryItem(id: string): Promise<LibraryItem> {
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/library/${id}`, { headers: getHeaders() });
+    return handleResponse<LibraryItem>(res);
+  },
+
   async updateLibraryItem(id: string, patch: LibraryInput): Promise<LibraryItem> {
     const res = await fetchWithIdentity(`${API_BASE}/api/v1/library/${id}`, { method: "PATCH", headers: getHeaders({ "Content-Type": "application/json" }), body: JSON.stringify(patch) });
     return handleResponse<LibraryItem>(res);
@@ -559,7 +565,7 @@ export const api = {
     media_type: string;
     link_url?: string;
     media_urls?: string[];
-    comments?: { content: string; attachments?: { media_asset_id: string }[] }[];
+    comments?: CommentInput[];
     scheduled_at?: string;
     publish_now?: boolean;
     submit_for_approval?: boolean;
@@ -603,7 +609,7 @@ export const api = {
 
   async submitPostForApproval(
     id: string,
-    payload?: { content?: string; scheduled_at?: string }
+    payload?: PostPatch
   ): Promise<Post> {
     const res = await fetchWithIdentity(`${API_BASE}/api/v1/posts/${id}/submit-approval`, {
       method: "POST",

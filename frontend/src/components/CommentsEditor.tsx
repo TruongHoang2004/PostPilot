@@ -4,14 +4,22 @@ import { useRef, useState } from "react";
 import { ImagePlus, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { useDialog } from "@/context/DialogContext";
+import { CommentInput, PostComment } from "@/lib/types";
 
 /** One comment being written: a message plus at most one uploaded image (a media asset). */
 export interface CommentDraftInput { content: string; asset?: { id: string; url: string; name: string } }
 
 export const MAX_COMMENTS = 10;
 
+/** Editor state from stored comments (editing a library item); an attachment whose asset was deleted is dropped. */
+export const fromStoredComments = (stored: PostComment[] | undefined): CommentDraftInput[] =>
+  (stored || []).map(c => {
+    const a = c.attachments?.find(x => x.media_asset_id && x.url);
+    return { content: c.content, asset: a ? { id: a.media_asset_id, url: a.url!, name: a.url!.split("/").pop() || "Ảnh" } : undefined };
+  });
+
 /** Payload shape the API expects; empty comments are dropped. */
-export const toCommentPayload = (drafts: CommentDraftInput[]) =>
+export const toCommentPayload = (drafts: CommentDraftInput[]): CommentInput[] =>
   drafts.map(d => ({ content: d.content.trim(), attachments: d.asset ? [{ media_asset_id: d.asset.id }] : [] }))
     .filter(c => c.content || c.attachments.length);
 

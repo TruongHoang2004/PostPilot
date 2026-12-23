@@ -22,10 +22,12 @@ type libraryBody struct {
 	LinkURL   *string   `json:"link_url"`
 	MediaType *string   `json:"media_type"`
 	MediaURLs *[]string `json:"media_urls"`
+	// Comments replace every comment of the item when present (create or edit).
+	Comments *[]domain.CommentDraft `json:"comments"`
 }
 
 func (b libraryBody) patch() domain.LibraryPatch {
-	return domain.LibraryPatch{Title: b.Title, ChannelID: b.ChannelID, Content: b.Content, LinkURL: b.LinkURL, MediaType: b.MediaType, MediaURLs: b.MediaURLs}
+	return domain.LibraryPatch{Title: b.Title, ChannelID: b.ChannelID, Content: b.Content, LinkURL: b.LinkURL, MediaType: b.MediaType, MediaURLs: b.MediaURLs, Comments: b.Comments}
 }
 
 func deref(s *string) string {
@@ -102,6 +104,9 @@ func (s *Server) handleCreateLibraryItem(w http.ResponseWriter, r *http.Request)
 	in := publishing.LibraryInput{Title: deref(body.Title), ChannelID: deref(body.ChannelID), Content: deref(body.Content), LinkURL: deref(body.LinkURL), MediaType: deref(body.MediaType)}
 	if body.MediaURLs != nil {
 		in.MediaURLs = *body.MediaURLs
+	}
+	if body.Comments != nil {
+		in.Comments = *body.Comments
 	}
 	item, ferr := s.publishing.CreateLibraryItem(r.Context(), in)
 	if ferr != nil {

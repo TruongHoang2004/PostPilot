@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, CalendarDays, ChevronLeft, ChevronRight, FileText, List, Search } from "lucide-react";
-import { Channel, Post } from "@/lib/types";
+import { Channel, LibraryItem, Post } from "@/lib/types";
 import { api } from "@/lib/api";
 import { dateFromKey, formatDayLong, formatTime, groupPostsByDay, localDateKey, MAX_POST_QUERY_LIMIT, mediaLabels, postDate, postStatusLabels, rangeBounds, ScheduleRange, selectSchedulePosts, shiftMonth, willDeleteAfterPublish } from "@/lib/schedule";
 import { useOrg } from "@/context/OrgContext";
@@ -13,10 +13,10 @@ import { LibrarySchedulerDialog } from "./LibrarySchedulerDialog";
 import { Select } from "./Select";
 
 const PAGE = 200;
-interface ScheduleViewProps { channels: Channel[]; refreshToken: number; onRefresh: () => void; onCompose: () => void; onOpenLibrary: () => void }
+interface ScheduleViewProps { channels: Channel[]; refreshToken: number; onRefresh: () => void; onCompose: () => void; onOpenLibrary: () => void; onEditPost: (post: Post) => void; onEditDraft: (item: LibraryItem) => void }
 
 /** Schedule-first home: loads the visible range from the server (day/week) or pages through everything, with list or week-grid views. */
-export function ScheduleView({ channels, refreshToken, onRefresh, onCompose, onOpenLibrary }: ScheduleViewProps) {
+export function ScheduleView({ channels, refreshToken, onRefresh, onCompose, onOpenLibrary, onEditPost, onEditDraft }: ScheduleViewProps) {
   const { canCreatePost } = useOrg();
   const [range, setRange] = useState<ScheduleRange>("month");
   const [scheduleDay, setScheduleDay] = useState<string | null>(null);
@@ -124,7 +124,7 @@ export function ScheduleView({ channels, refreshToken, onRefresh, onCompose, onO
     </div>
     {error && <div className="dispatch-error" role="alert">{error}<button onClick={() => load("user")}>Thử lại</button></div>}
     {loading && posts.length === 0 ? <div className="schedule-empty" role="status">Đang tải lịch đăng…</div>
-      : showBoard ? <ScheduleBoard mode={range as "day" | "week" | "month"} dateKey={date} posts={filtered} channels={channels} channelFilter={channel} refreshToken={refreshToken} onOpenPost={setSelectedId} onOpenDay={day => { setDate(day); setRange("day"); }} onChanged={() => { onRefresh(); void load("background"); }} />
+      : showBoard ? <ScheduleBoard mode={range as "day" | "week" | "month"} dateKey={date} posts={filtered} channels={channels} channelFilter={channel} refreshToken={refreshToken} onOpenPost={setSelectedId} onEditDraft={onEditDraft} onOpenDay={day => { setDate(day); setRange("day"); }} onChanged={() => { onRefresh(); void load("background"); }} />
       : groups.length === 0 ? <div className="schedule-empty"><FileText size={27} aria-hidden="true" /><h3>Chưa có bài phù hợp.</h3><button className="dispatch-button" onClick={onCompose}>Tạo bài<ArrowRight size={16} /></button></div>
       : groups.map(([key, items]) => <section key={key} className="schedule-day" aria-label={key === "unknown" ? "Chưa có thời gian" : key}>
         <div className="schedule-day-title"><h3>{key === "unknown" ? "Chưa có thời gian" : formatDayLong(dateFromKey(key))}</h3><span>{items.length} bài</span></div>
@@ -144,6 +144,6 @@ export function ScheduleView({ channels, refreshToken, onRefresh, onCompose, onO
     {range === "all" && hasMore && <div className="schedule-more"><button className="dispatch-button" onClick={() => load("append")} disabled={loading || appending} aria-busy={appending}>{appending ? "Đang tải…" : "Tải thêm bài cũ hơn"}</button></div>}
     <p className="schedule-result-note">{truncated ? `Có hơn ${MAX_POST_QUERY_LIMIT} bài trong khoảng này; hãy thu hẹp phạm vi hoặc lọc theo Fanpage.` : ""}</p>
     {scheduleDay && <LibrarySchedulerDialog key={scheduleDay} dateKey={scheduleDay} channels={channels} posts={posts} onClose={() => setScheduleDay(null)} onDone={refreshAfterSchedule} onOpenLibrary={() => { setScheduleDay(null); onOpenLibrary(); }} />}
-    {selectedId && <div className="dispatch-legacy"><PostDetailModal key={selectedId} postId={selectedId} posts={posts} onClose={() => setSelectedId(null)} onRefresh={() => { onRefresh(); void load("background"); }} /></div>}
+    {selectedId && <div className="dispatch-legacy"><PostDetailModal key={selectedId} postId={selectedId} onEdit={post => { setSelectedId(null); onEditPost(post); }} onClose={() => setSelectedId(null)} onRefresh={() => { onRefresh(); void load("background"); }} /></div>}
   </section>;
 }

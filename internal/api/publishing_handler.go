@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -337,26 +338,9 @@ func (s *Server) handleBulkCreatePosts(w http.ResponseWriter, r *http.Request) {
 
 // handleUpdatePost edits content or schedule of an editable post (DRAFT, SCHEDULED, PENDING_APPROVAL, FAILED).
 func (s *Server) handleUpdatePost(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ScheduledAt *string   `json:"scheduled_at"`
-		Content     *string   `json:"content"`
-		LinkURL     *string   `json:"link_url"`
-		MediaType   *string   `json:"media_type"`
-		MediaURLs   *[]string `json:"media_urls"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+	patch, ok := decodePostPatch(w, r)
+	if !ok {
 		return
-	}
-	patch := domain.PostPatch{Content: body.Content, LinkURL: body.LinkURL, MediaType: body.MediaType, MediaURLs: body.MediaURLs}
-	if body.ScheduledAt != nil {
-		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(*body.ScheduledAt))
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid scheduled_at format, expected RFC3339"})
-			return
-		}
-		at := parsed.UTC()
-		patch.ScheduledAt = &at
 	}
 	updated, ferr := s.publishing.Update(r.Context(), r.PathValue("id"), patch)
 	if ferr != nil {
@@ -364,6 +348,34 @@ func (s *Server) handleUpdatePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
+}
+
+// decodePostPatch reads the edits shared by "update" and "submit for approval". An empty body or an
+// empty scheduled_at changes nothing; comments replace every comment of the post when present.
+func decodePostPatch(w http.ResponseWriter, r *http.Request) (domain.PostPatch, bool) {
+	var body struct {
+		ScheduledAt *string                `json:"scheduled_at"`
+		Content     *string                `json:"content"`
+		LinkURL     *string                `json:"link_url"`
+		MediaType   *string                `json:"media_type"`
+		MediaURLs   *[]string              `json:"media_urls"`
+		Comments    *[]domain.CommentDraft `json:"comments"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return domain.PostPatch{}, false
+	}
+	patch := domain.PostPatch{Content: body.Content, LinkURL: body.LinkURL, MediaType: body.MediaType, MediaURLs: body.MediaURLs, Comments: body.Comments}
+	if body.ScheduledAt != nil && strings.TrimSpace(*body.ScheduledAt) != "" {
+		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(*body.ScheduledAt))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid scheduled_at format, expected RFC3339"})
+			return domain.PostPatch{}, false
+		}
+		at := parsed.UTC()
+		patch.ScheduledAt = &at
+	}
+	return patch, true
 }
 
 // handleGetPostBatch returns a batch and its posts visible to the caller.
@@ -391,62 +403,18 @@ func (s *Server) handleGetPostBatch(w http.ResponseWriter, r *http.Request) {
 
 // handlePostSubmitApproval resubmits a draft or rejected post for editorial approval.
 func (s *Server) handlePostSubmitApproval(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	tc := domain.TenantFromContext(ctx)
-	postID := r.PathValue("id")
-
-	post, err := s.store.GetPostByID(ctx, postID)
-	if err != nil || post == nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "post not found"})
+	patch, ok := decodePostPatch(w, r)
+	if !ok {
 		return
 	}
-
-	if !s.requireChannelRole(w, r, post.ChannelID, domain.CanCreatePost, "forbidden: insufficient permission to submit post for approval") {
+	if patch.Content != nil && *patch.Content == "" {
+		patch.Content = nil // "" has always meant "keep the current text" on this endpoint
+	}
+	updated, ferr := s.publishing.Resubmit(r.Context(), r.PathValue("id"), patch)
+	if ferr != nil {
+		writePublishingError(w, ferr)
 		return
 	}
-
-	if post.Status != domain.PostStatusDraft && post.Status != domain.PostStatusRejected {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("only draft or rejected posts can be submitted for approval (status: %s)", post.Status)})
-		return
-	}
-
-	var req struct {
-		Content     string `json:"content"`
-		ScheduledAt string `json:"scheduled_at"`
-	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req)
-	if len([]rune(req.Content)) > domain.MaxContentLength {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("content exceeds %d characters", domain.MaxContentLength)})
-		return
-	}
-
-	var schedTime time.Time
-	if req.ScheduledAt != "" {
-		if parsed, err := time.Parse(time.RFC3339, req.ScheduledAt); err == nil {
-			schedTime = parsed.UTC()
-		}
-	}
-
-	content := req.Content
-	if content == "" {
-		content = post.Content
-	}
-
-	updated, err := s.store.ResubmitPost(ctx, postID, content, schedTime)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-
-	_ = s.store.InsertAuditLog(ctx, &domain.AuditLog{
-		OrganizationID: tc.OrganizationID,
-		UserID:         &tc.UserID,
-		Action:         "POST_SUBMIT_APPROVAL",
-		EntityType:     "POST",
-		EntityID:       postID,
-		Details:        json.RawMessage(`{"status":"PENDING_APPROVAL"}`),
-	})
-
 	writeJSON(w, http.StatusOK, map[string]any{
 		"message": "post submitted for approval successfully",
 		"post":    updated,

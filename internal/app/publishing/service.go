@@ -561,6 +561,7 @@ func (s *Service) Update(ctx context.Context, postID string, patch domain.PostPa
 	if !post.CanEdit() {
 		return nil, fail(http.StatusConflict, "post cannot be edited in status %s", post.Status)
 	}
+	patch.Resubmit = false
 	// Re-review applies to posts that carry (or can carry) a decision: SCHEDULED/FAILED/PENDING_APPROVAL.
 	// Drafts stay drafts so editors can iterate before submitting explicitly.
 	patch.RequireReview, patch.SubmittedBy = false, ""
@@ -574,7 +575,37 @@ func (s *Service) Update(ctx context.Context, postID string, patch domain.PostPa
 			patch.RequireReview, patch.SubmittedBy = true, tc.UserID
 		}
 	}
-	// Validate and normalise the merged result with the shared draft rules, then persist the normalised values.
+	return s.savePatch(ctx, post, patch, "POST_UPDATE")
+}
+
+// Resubmit saves optional edits to a DRAFT or REJECTED post and sends it to review.
+func (s *Service) Resubmit(ctx context.Context, postID string, patch domain.PostPatch) (*domain.Post, *Error) {
+	tc := domain.TenantFromContext(ctx)
+	post, err := s.store.GetPostByID(ctx, postID)
+	if err != nil || post == nil {
+		return nil, fail(http.StatusNotFound, "post not found")
+	}
+	role, ok := s.perms.ResolveChannelPermission(ctx, post.ChannelID)
+	if !ok || !tc.CanCreatePost(role) {
+		return nil, fail(http.StatusForbidden, "forbidden: insufficient permission to submit post for approval")
+	}
+	if !post.CanResubmit() {
+		return nil, fail(http.StatusBadRequest, "only draft or rejected posts can be submitted for approval (status: %s)", post.Status)
+	}
+	patch.Resubmit, patch.RequireReview, patch.SubmittedBy = true, true, ""
+	return s.savePatch(ctx, post, patch, "POST_SUBMIT_APPROVAL")
+}
+
+// savePatch validates and normalises the merged result with the shared draft rules, persists the
+// normalised values and records the change.
+func (s *Service) savePatch(ctx context.Context, post *domain.Post, patch domain.PostPatch, action string) (*domain.Post, *Error) {
+	if patch.Comments != nil {
+		comments, ferr := s.normalizeComments(ctx, *patch.Comments)
+		if ferr != nil {
+			return nil, ferr
+		}
+		patch.Comments = &comments
+	}
 	preview := *post
 	if err := preview.ApplyPatch(patch, s.now()); err != nil {
 		return nil, fail(http.StatusConflict, "%s", err.Error())
@@ -595,21 +626,21 @@ func (s *Service) Update(ctx context.Context, postID string, patch domain.PostPa
 	if patch.MediaURLs != nil {
 		patch.MediaURLs = &urls
 	}
-	updated, err := s.store.UpdatePost(ctx, postID, patch)
+	updated, err := s.store.UpdatePost(ctx, post.ID, patch)
 	if err != nil {
 		if errors.Is(err, domain.ErrPostNotEditable) {
 			return nil, fail(http.StatusConflict, "post changed state and can no longer be edited")
 		}
 		return nil, s.storageFailure("updating post", err)
 	}
-	changed := make([]string, 0, 5)
-	for name, set := range map[string]bool{"content": patch.Content != nil, "link_url": patch.LinkURL != nil, "media_type": patch.MediaType != nil, "media_urls": patch.MediaURLs != nil, "scheduled_at": patch.ScheduledAt != nil} {
+	changed := make([]string, 0, 6)
+	for name, set := range map[string]bool{"content": patch.Content != nil, "link_url": patch.LinkURL != nil, "media_type": patch.MediaType != nil, "media_urls": patch.MediaURLs != nil, "comments": patch.Comments != nil, "scheduled_at": patch.ScheduledAt != nil} {
 		if set {
 			changed = append(changed, name)
 		}
 	}
 	sort.Strings(changed)
-	s.audit(ctx, "POST_UPDATE", "POST", postID, map[string]any{"changed": changed, "previous_status": post.Status, "status": updated.Status, "scheduled_at": updated.ScheduledAt, "previous_scheduled_at": post.ScheduledAt, "require_review": patch.RequireReview})
+	s.audit(ctx, action, "POST", post.ID, map[string]any{"changed": changed, "previous_status": post.Status, "status": updated.Status, "scheduled_at": updated.ScheduledAt, "previous_scheduled_at": post.ScheduledAt, "require_review": patch.RequireReview})
 	return updated, nil
 }
 
