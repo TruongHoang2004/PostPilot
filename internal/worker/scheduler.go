@@ -182,11 +182,9 @@ func (s *Scheduler) checkOrganizationTokens(ctx context.Context) {
 		health, err := publisher.VerifyToken(ctx, rawToken)
 		if err != nil || health == nil || !health.IsValid {
 			_ = s.store.UpdateChannelTokenStatus(ctx, channel.ID, domain.TokenStatusExpired, now)
-			_ = s.notifier.SendAlert(
-				ctx,
-				"Channel Access Token Expired or Revoked",
-				fmt.Sprintf("Channel: *%s* (`%s` - `%s`)%s\nReason: Access token is no longer valid. Please reconnect OAuth on the dashboard.", channel.Name, channel.ExternalID, channel.Platform, connectionNote(channel)),
-			)
+			_ = s.notifier.SendAlert(ctx, "Token Page hết hạn hoặc bị thu hồi",
+				fmt.Sprintf("Page: %s (%s, %s)%s\nToken không còn hợp lệ. Cần kết nối lại Facebook cho Page này trong PostPilot.",
+					channel.Name, channel.ExternalID, channel.Platform, connectionNote(channel)))
 			continue
 		}
 
@@ -199,5 +197,5 @@ func connectionNote(c domain.Channel) string {
 	if c.ConnectedAccountName == "" {
 		return ""
 	}
-	return fmt.Sprintf("\nConnected via: %s", c.ConnectedAccountName)
+	return fmt.Sprintf("\nKết nối qua: %s", c.ConnectedAccountName)
 }
