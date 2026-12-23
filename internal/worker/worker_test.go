@@ -440,3 +440,57 @@ func TestRetryFailedCommentsPostsOnlyTheFailedOnesOnce(t *testing.T) {
 		t.Fatal("a POSTED comment must not be claimable")
 	}
 }
+
+func TestPublishSendsASuccessNoticeAndASeparateCommentFailureAlert(t *testing.T) {
+	var texts []string
+	tg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		texts = append(texts, body["text"].(string))
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer tg.Close()
+	old := commentDelays
+	commentDelays = []time.Duration{time.Millisecond}
+	t.Cleanup(func() { commentDelays = old })
+
+	cfg := config.Load()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := database.NewInMemoryStore()
+	cipher, _ := crypto.NewTokenCipher(cfg.TokenEncryptionKey)
+	fbClient := facebook.NewClient("https://graph.facebook.com", "v20.0").WithHTTPClient(&http.Client{
+		Transport: mockRoundTripper{fn: func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if strings.HasSuffix(r.URL.Path, "/comments") {
+				_ = r.ParseForm()
+				if r.PostForm.Get("message") == "first" {
+					w.WriteHeader(http.StatusForbidden)
+					_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "no permission", "code": 200}})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "c1"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "321_654"})
+		}},
+	})
+	ctx := domain.WithTenantContext(context.Background(), domain.DefaultTenantContext())
+	enc, _ := cipher.Encrypt("EAAB_token")
+	ch, _ := store.UpsertChannel(ctx, &domain.Channel{Platform: domain.PlatformFacebook, ExternalID: "321", Name: "Shop A", EncryptedAccessToken: enc, TokenStatus: domain.TokenStatusActive, IsActive: true})
+	post, _ := store.CreatePost(ctx, &domain.Post{ChannelID: ch.ID, Content: "hello\nworld", MediaType: domain.MediaTypeNone, Status: domain.PostStatusScheduled, ScheduledAt: time.Now().UTC().Add(-time.Minute), MaxRetries: 3,
+		Comments: []domain.PostComment{{Content: "first"}, {Content: "second"}}})
+	notif := notifier.NewTelegramNotifier("1:t", "-100", logger).WithAPIBase(tg.URL)
+	if err := NewProcessor(cfg, store, redis.NewInMemoryClient(), cipher, fbClient, notif, logger).ProcessPostByID(ctx, post.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(texts) != 2 {
+		t.Fatalf("want a success notice and a comment alert, got %q", texts)
+	}
+	if !strings.HasPrefix(texts[0], "✅ [PostPilot] Đã đăng bài") || !strings.Contains(texts[0], "Shop A") || !strings.Contains(texts[0], "hello world") ||
+		!strings.Contains(texts[0], "https://facebook.com/321_654") || !strings.Contains(texts[0], "Bình luận: 1/2 đã đăng") {
+		t.Fatalf("unexpected success notice %q", texts[0])
+	}
+	if !strings.HasPrefix(texts[1], "🚨 [PostPilot] Bình luận tự động lỗi") || !strings.Contains(texts[1], "#1 “first”") || strings.Contains(texts[1], "second") {
+		t.Fatalf("unexpected comment alert %q", texts[1])
+	}
+}

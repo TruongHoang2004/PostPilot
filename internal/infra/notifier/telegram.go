@@ -4,19 +4,27 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
-// TelegramNotifier sends real-time alert messages to operators on issues:
-// 1. Post publishing failure after exhausting retries.
-// 2. Access token expiration or revocation (e.g. Error Code 190).
-// 3. API rate limit exceeding warning thresholds.
+// telegramMaxText is Telegram's limit for one message text (in characters).
+const telegramMaxText = 4096
+
+// TelegramNotifier sends operator notifications to one Telegram chat (TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID):
+// publish failures, comment failures, expired Page tokens and successful publishes.
+// Messages are plain text: post content, ids ("{page}_{post}") and Meta errors contain characters that
+// Markdown would parse, and Telegram rejects the whole message on a parse error.
 type TelegramNotifier struct {
 	botToken   string
 	chatID     string
+	apiBase    string
 	httpClient *http.Client
 	logger     *slog.Logger
 }
@@ -24,47 +32,67 @@ type TelegramNotifier struct {
 // NewTelegramNotifier initializes a new Telegram notification service.
 func NewTelegramNotifier(botToken, chatID string, logger *slog.Logger) *TelegramNotifier {
 	return &TelegramNotifier{
-		botToken: botToken,
-		chatID:   chatID,
-		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
-		},
-		logger: logger,
+		botToken:   botToken,
+		chatID:     chatID,
+		apiBase:    "https://api.telegram.org",
+		httpClient: &http.Client{Timeout: 10 * time.Second},
+		logger:     logger,
 	}
+}
+
+// WithAPIBase points the notifier at another Bot API base URL (tests).
+func (t *TelegramNotifier) WithAPIBase(base string) *TelegramNotifier {
+	t.apiBase = strings.TrimRight(base, "/")
+	return t
 }
 
 // Enabled checks whether the Telegram notifier is configured.
 func (t *TelegramNotifier) Enabled() bool {
-	return t.botToken != "" && t.chatID != ""
+	return t != nil && t.botToken != "" && t.chatID != ""
 }
 
-// SendAlert sends a Markdown-formatted alert to the configured Telegram chat.
-func (t *TelegramNotifier) SendAlert(ctx context.Context, title string, details string) error {
+// SendAlert sends a problem that needs an operator (failure, expired token).
+func (t *TelegramNotifier) SendAlert(ctx context.Context, title, details string) error {
+	return t.send(ctx, "🚨", title, details)
+}
+
+// SendNotice sends an informational event (a post went live).
+func (t *TelegramNotifier) SendNotice(ctx context.Context, title, details string) error {
+	return t.send(ctx, "✅", title, details)
+}
+
+func (t *TelegramNotifier) send(ctx context.Context, icon, title, details string) error {
 	if !t.Enabled() {
-		return fmt.Errorf("Telegram notifications disabled: configure bot token and chat ID")
+		return errors.New("telegram notifications disabled: configure bot token and chat ID")
 	}
-
-	apiURL := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", t.botToken)
-	body := map[string]any{
-		"chat_id":    t.chatID,
-		"text":       fmt.Sprintf("🚨 *[PostPilot Alert]*\n*%s*\n\n%s", title, details),
-		"parse_mode": "Markdown",
+	text := fmt.Sprintf("%s [PostPilot] %s\n\n%s", icon, title, details)
+	if utf8.RuneCountInString(text) > telegramMaxText {
+		text = string([]rune(text)[:telegramMaxText-1]) + "…"
 	}
-
-	raw, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(raw))
+	raw, _ := json.Marshal(map[string]any{
+		"chat_id":              t.chatID,
+		"text":                 text,
+		"link_preview_options": map[string]any{"is_disabled": true},
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.apiBase+"/bot"+t.botToken+"/sendMessage", bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
+		// The URL embeds the bot token: log only the error kind, never the request URL.
+		var urlErr interface{ Unwrap() error }
+		if errors.As(err, &urlErr) && urlErr.Unwrap() != nil {
+			err = urlErr.Unwrap()
+		}
+		t.logger.Warn("telegram notification not sent", "title", title, "error", err)
 		return err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		t.logger.Warn("telegram notification rejected", "title", title, "status", resp.StatusCode, "response", string(body))
 		return fmt.Errorf("telegram api returned status %d", resp.StatusCode)
 	}
 	return nil
