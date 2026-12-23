@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CalendarClock, CalendarDays, ChevronLeft, ChevronRight, FileText, List, Search } from "lucide-react";
 import { Channel, LibraryItem, Post } from "@/lib/types";
 import { api } from "@/lib/api";
+import { postPath, urlParam } from "@/lib/links";
 import { dateFromKey, formatDayLong, formatTime, groupPostsByDay, localDateKey, MAX_POST_QUERY_LIMIT, mediaLabels, postDate, postStatusLabels, rangeBounds, ScheduleRange, selectSchedulePosts, shiftMonth, willDeleteAfterPublish } from "@/lib/schedule";
 import { useOrg } from "@/context/OrgContext";
 import { PostDetailModal } from "./PostDetailModal";
@@ -17,7 +18,8 @@ interface ScheduleViewProps { channels: Channel[]; refreshToken: number; onRefre
 
 /** Schedule-first home: loads the visible range from the server (day/week) or pages through everything, with list or week-grid views. */
 export function ScheduleView({ channels, refreshToken, onRefresh, onCompose, onOpenLibrary, onEditPost, onEditDraft }: ScheduleViewProps) {
-  const { canCreatePost } = useOrg();
+  const { canCreatePost, currentOrg } = useOrg();
+  const orgId = currentOrg?.id || "";
   const [range, setRange] = useState<ScheduleRange>("month");
   const [scheduleDay, setScheduleDay] = useState<string | null>(null);
   const [view, setView] = useState<"list" | "grid">("grid");
@@ -25,7 +27,13 @@ export function ScheduleView({ channels, refreshToken, onRefresh, onCompose, onO
   const [channel, setChannel] = useState("");
   const [status, setStatus] = useState("");
   const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => urlParam("post"));
+  // The open post is the page's address, so it can be shared, bookmarked and reloaded.
+  useEffect(() => {
+    if (!selectedId) return;
+    window.history.replaceState({}, "", postPath(selectedId, orgId));
+    return () => window.history.replaceState({}, "", window.location.pathname);
+  }, [selectedId, orgId]);
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { rememberAddress } from "@/lib/links";
 import { FACEBOOK_SIGNIN_ENABLED } from "@/lib/features";
 import { useOrg } from "@/context/OrgContext";
 
@@ -44,7 +45,7 @@ export function AuthGate() {
         <div className="flex items-center gap-3 text-xs text-slate-500"><span className="h-px flex-1 bg-slate-200" />hoặc<span className="h-px flex-1 bg-slate-200" /></div>
         <button type="button" disabled={busy} onClick={async () => {
           setBusy(true); setError("");
-          try { window.location.href = await api.getFBSignInUrl(); }
+          try { const target = await api.getFBSignInUrl(); rememberAddress(); window.location.href = target; }
           catch (e) { setError(e instanceof Error ? e.message : "Không thể bắt đầu đăng nhập Facebook"); setBusy(false); }
         }} className="w-full rounded-md border p-3 font-medium">Tiếp tục với Facebook</button>
         </>}

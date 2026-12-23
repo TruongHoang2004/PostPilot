@@ -198,12 +198,8 @@ func mustStop(err error) bool {
 }
 
 func (h *HealthCollector) alertMissing(ctx context.Context, ch domain.Channel, p *domain.Post) {
-	link := ""
-	if h.frontendURL != "" {
-		link = "\nXem sức khoẻ Page: " + h.frontendURL + "/?page=" + ch.ID
-	}
-	_ = h.notifier.SendAlert(ctx, "Bài đăng không còn trên Facebook", fmt.Sprintf(
-		"Page: %s (%s)\nBài: %s\nĐăng lúc: %s\nMã bài PostPilot: %s\n\nFacebook báo bài không còn tồn tại ở %d lần kiểm tra liên tiếp: "+
-			"bài có thể đã bị gỡ vì vi phạm (bản quyền, spam…) hoặc bị xoá thủ công. Hãy xem Trạng thái tài khoản của Page.%s",
-		ch.Name, ch.ExternalID, snippet(p.Content), p.PublishedAt.Format(time.RFC3339), p.ID, domain.HealthMissingConfirm, link))
+	_ = h.notifier.Send(ctx, notifier.Message{
+		Text:       "⚠️ Bài không còn trên Facebook · " + ch.Name + "\n" + snippet(p.Content) + "\nCó thể đã bị gỡ hoặc bị xoá thủ công",
+		ButtonText: openPostLabel, ButtonURL: studioLink(h.frontendURL, p.OrganizationID, "post", p.ID),
+	})
 }

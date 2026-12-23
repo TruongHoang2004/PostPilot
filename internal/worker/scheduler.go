@@ -211,9 +211,10 @@ func (s *Scheduler) checkOrganizationTokens(ctx context.Context) {
 		health, err := publisher.VerifyToken(ctx, rawToken)
 		if err != nil || health == nil || !health.IsValid {
 			_ = s.store.UpdateChannelTokenStatus(ctx, channel.ID, domain.TokenStatusExpired, now)
-			_ = s.notifier.SendAlert(ctx, "Token Page hết hạn hoặc bị thu hồi",
-				fmt.Sprintf("Page: %s (%s, %s)%s\nToken không còn hợp lệ. Cần kết nối lại Facebook cho Page này trong PostPilot.",
-					channel.Name, channel.ExternalID, channel.Platform, connectionNote(channel)))
+			_ = s.notifier.Send(ctx, notifier.Message{
+				Text:       "❌ Page mất kết nối · " + channel.Name + connectionNote(channel) + "\nCần kết nối lại Facebook",
+				ButtonText: openPostLabel, ButtonURL: studioLink(s.cfg.FrontendURL, channel.OrganizationID, "page", channel.ID),
+			})
 			continue
 		}
 

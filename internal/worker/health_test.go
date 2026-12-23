@@ -26,7 +26,8 @@ func TestHealthCollectorStoresStatsAndAlertsOnceWhenAPostIsConfirmedMissing(t *t
 	tg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		alerts = append(alerts, body["text"].(string))
+		markup, _ := json.Marshal(body["reply_markup"])
+		alerts = append(alerts, body["text"].(string)+string(markup))
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer tg.Close()
@@ -115,8 +116,8 @@ func TestHealthCollectorStoresStatsAndAlertsOnceWhenAPostIsConfirmedMissing(t *t
 	if res, err = h.CollectChannel(ctx, *ch); err != nil || res.NewlyMissing != 1 {
 		t.Fatalf("second run: %+v %v", res, err)
 	}
-	if len(alerts) != 1 || !strings.Contains(alerts[0], "Bài đăng không còn trên Facebook") || !strings.Contains(alerts[0], "Shop A") ||
-		!strings.Contains(alerts[0], "https://pp.example/?page="+ch.ID) {
+	if len(alerts) != 1 || !strings.Contains(alerts[0], "Bài không còn trên Facebook") || !strings.Contains(alerts[0], "Shop A") ||
+		!strings.Contains(alerts[0], "post="+gone.ID) {
 		t.Fatalf("missing alert: %q", alerts)
 	}
 
