@@ -84,18 +84,13 @@ func (a *PublisherAdapter) PageSnapshot(ctx context.Context, req domain.PageStat
 
 // PostEngagement implements domain.PageStatsReader.
 //
-// Reels published before page-prefixed ids were stored carry a bare post id that Graph does not read as a
-// post, so a bare id is also tried as "{page_id}_{post_id}" (first for reels). Videos from /videos keep
-// their bare video id, which is tried first. The post counts as missing only when every form says so: a
-// form that errors otherwise must not turn into a false "removed" alert.
+// The stored id is tried first (feed posts are "{page}_{post}", videos and reels their video id); a bare id
+// is then also tried in the "{page_id}_{id}" form. The post counts as missing only when every form says
+// so: a form that errors otherwise must not turn into a false "removed" alert.
 func (a *PublisherAdapter) PostEngagement(ctx context.Context, req domain.PostStatsRequest) (*domain.PostEngagement, error) {
 	ids := []string{req.ExternalPostID}
 	if prefixed := pagePostID(req.Channel.ExternalID, req.ExternalPostID); prefixed != req.ExternalPostID {
-		if req.MediaType == domain.MediaTypeReel {
-			ids = []string{prefixed, req.ExternalPostID}
-		} else {
-			ids = append(ids, prefixed)
-		}
+		ids = append(ids, prefixed)
 	}
 	withShares := req.MediaType != domain.MediaTypeVideo
 	var lastErr error

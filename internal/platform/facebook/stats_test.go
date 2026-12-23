@@ -35,7 +35,7 @@ func TestPostEngagementForVideosSkipsSharesAndBareReelIDsFallBackToThePagePrefix
 		t.Fatalf("video: %+v %v fields=%q", e, err, fields[0])
 	}
 	e, err = a.PostEngagement(context.Background(), domain.PostStatsRequest{Channel: page, AccessToken: "t", ExternalPostID: "777", MediaType: domain.MediaTypeReel})
-	if err != nil || e.Shares != 3 || paths[len(paths)-1] != "/v20.0/555_777" {
+	if err != nil || e.Shares != 3 || paths[len(paths)-1] != "/v20.0/555_777" || paths[len(paths)-2] != "/v20.0/777" {
 		t.Fatalf("reel fallback: %+v %v paths=%q", e, err, paths)
 	}
 }
@@ -99,8 +99,8 @@ func TestBareReelIDIsOnlyMissingWhenEveryFormIsMissing(t *testing.T) {
 	if e, err := a.PostEngagement(context.Background(), reel); err != nil || e.Missing || e.Reactions != 2 {
 		t.Fatalf("a readable bare id must win over a missing prefixed one: %+v %v", e, err)
 	}
-	if !strings.HasPrefix(paths[0], "/v20.0/555_777") {
-		t.Fatalf("reels must try the page-prefixed id first: %q", paths)
+	if !strings.HasPrefix(paths[0], "/v20.0/777") {
+		t.Fatalf("the stored id must be tried first: %q", paths)
 	}
 	answers = map[string]string{"/v20.0/555_777": "missing", "/v20.0/777": "fail"}
 	if _, err := a.PostEngagement(context.Background(), reel); err == nil {
