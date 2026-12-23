@@ -747,6 +747,49 @@ func (s *PostgresStore) SetPostCommentResult(ctx context.Context, commentID, sta
 	return nil
 }
 
+// ClaimFailedComment moves a FAILED comment back to PENDING; the conditional UPDATE lets only one
+// concurrent manual retry post it.
+func (s *PostgresStore) ClaimFailedComment(ctx context.Context, commentID string) (bool, error) {
+	if err := requireOrganization(ctx); err != nil {
+		return false, err
+	}
+	if !isUUID(commentID) {
+		return false, nil
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE post_comments SET status = 'PENDING', error_message = '', updated_at = NOW()
+		WHERE id = $1::uuid AND organization_id = $2 AND status = 'FAILED';`, commentID, TenantFromContext(ctx).OrganizationID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// ClaimFailedComment is the in-memory twin of the PostgreSQL implementation.
+func (m *InMemoryStore) ClaimFailedComment(ctx context.Context, commentID string) (bool, error) {
+	if err := requireOrganization(ctx); err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	orgID := TenantFromContext(ctx).OrganizationID
+	for _, p := range m.posts {
+		if p.OrganizationID != orgID {
+			continue
+		}
+		for i := range p.Comments {
+			if c := &p.Comments[i]; c.ID == commentID {
+				if c.Status != domain.CommentFailed {
+					return false, nil
+				}
+				c.Status, c.Error = domain.CommentPending, ""
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // ListPostComments is the in-memory twin of the PostgreSQL implementation.
 func (m *InMemoryStore) ListPostComments(ctx context.Context, postID string) ([]domain.PostComment, error) {
 	if err := requireOrganization(ctx); err != nil {

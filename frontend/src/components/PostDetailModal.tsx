@@ -34,6 +34,7 @@ export function PostDetailModal({ postId, onClose, onRefresh, posts = [] }: Post
   const [logs, setLogs] = useState<PublishLog[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
+  const [retryingComments, setRetryingComments] = useState(false);
   const [actionMessage, setActionMessage] = useState("");
 
   useEffect(() => {
@@ -58,10 +59,13 @@ export function PostDetailModal({ postId, onClose, onRefresh, posts = [] }: Post
 
   const handlePublishNow = async (sync: boolean) => {
     if (!post) return;
+    const isRetry = post.status === "FAILED";
     const ok = await confirm({
-      title: "Xác nhận phát sóng ngay",
-      message: "Hệ thống sẽ đẩy bài viết này lên Facebook ngay lập tức. Tiếp tục?",
-      confirmText: "Đăng ngay",
+      title: isRetry ? "Thử lại đăng bài" : "Xác nhận phát sóng ngay",
+      message: isRetry
+        ? (sync ? "Hệ thống sẽ đăng lại bài viết này lên Facebook ngay bây giờ. Tiếp tục?" : "Bài viết sẽ được đưa lại vào hàng đợi để đăng. Tiếp tục?")
+        : "Hệ thống sẽ đẩy bài viết này lên Facebook ngay lập tức. Tiếp tục?",
+      confirmText: isRetry ? "Thử lại" : "Đăng ngay",
       variant: "info",
     });
     if (!ok) return;
@@ -82,6 +86,25 @@ export function PostDetailModal({ postId, onClose, onRefresh, posts = [] }: Post
       });
     } finally {
       setPublishing(false);
+    }
+  };
+
+  const handleRetryComments = async () => {
+    if (!post) return;
+    setRetryingComments(true);
+    try {
+      const res = await api.retryPostComments(post.id);
+      setPost(res.post);
+      setLogs(res.publish_logs || []);
+      if (res.still_failed > 0) {
+        toast(`${res.still_failed} bình luận vẫn chưa đăng được. Xem lỗi bên dưới.`, "danger");
+      } else {
+        toast(res.tried > 0 ? "Đã đăng lại các bình luận lỗi." : "Không còn bình luận nào lỗi.", "success");
+      }
+    } catch (err: any) {
+      alert({ title: "Không thử lại được bình luận", message: err.message || "Không xác định", variant: "danger" });
+    } finally {
+      setRetryingComments(false);
     }
   };
 
@@ -240,6 +263,12 @@ export function PostDetailModal({ postId, onClose, onRefresh, posts = [] }: Post
                     <ol className="list-decimal ml-4">
                       {post.comments.map(c => <li key={c.id}>{c.status === "POSTED" ? "đã đăng" : c.status === "FAILED" ? `không đăng được${c.error ? ` (${c.error})` : ""}; bài viết vẫn được đăng bình thường` : "chờ đăng"} — “{c.content}”{c.attachments?.map(a => a.url && <a key={a.id || a.media_asset_id} href={a.url} target="_blank" rel="noreferrer" className="ml-1 underline">[ảnh đính kèm]</a>)}</li>)}
                     </ol>
+                    {canPublish && post.status === "PUBLISHED" && post.comments.some(c => c.status === "FAILED") && (
+                      <button type="button" onClick={handleRetryComments} disabled={retryingComments}
+                        className="mt-2 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-white transition-all disabled:opacity-50">
+                        {retryingComments ? "Đang đăng lại bình luận…" : "Thử lại bình luận lỗi"}
+                      </button>
+                    )}
                   </div>
                 )}
                 {post.library_item_id && <p className="dispatch-muted text-xs mt-2">Lên lịch từ Kho nội dung{willDeleteAfterPublish(post) ? " · sẽ xoá mềm sang mục Đã đăng sau khi đăng" : post.delete_after_publish && post.status === "PUBLISHED" ? " · đã được đặt xoá mềm sau khi đăng (xem mục Đã đăng của Kho nội dung)" : " · giữ lại trong Kho nội dung"}.</p>}
@@ -359,14 +388,14 @@ export function PostDetailModal({ postId, onClose, onRefresh, posts = [] }: Post
                 disabled={publishing}
                 className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-purple-600 hover:bg-purple-500 text-white transition-all disabled:opacity-50"
               >
-                {publishing ? "Đang đẩy..." : "Đưa vào hàng đợi"}
+                {publishing ? "Đang đẩy..." : post.status === "FAILED" ? "Thử lại qua hàng đợi" : "Đưa vào hàng đợi"}
               </button>
               <button
                 onClick={() => handlePublishNow(true)}
                 disabled={publishing}
                 className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20 transition-all disabled:opacity-50 flex items-center gap-1.5"
               >
-                {publishing ? "Đang xử lý..." : "Đăng ngay"}
+                {publishing ? "Đang xử lý..." : post.status === "FAILED" ? "Thử lại ngay" : "Đăng ngay"}
               </button>
             </div>}
           </div>

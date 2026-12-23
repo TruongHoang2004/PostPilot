@@ -87,6 +87,16 @@ func TestPostgresCommentAttachments(t *testing.T) {
 	if _, err := db.ExecContext(ctx, "DELETE FROM media_assets WHERE id=$1", asset.ID); err == nil {
 		t.Fatal("deleting an asset used by a failed (retryable) comment must fail")
 	}
+	// A manual retry claims a FAILED comment once; a concurrent second claim gets nothing.
+	if ok, err := store.ClaimFailedComment(ctx, comments[0].ID); err != nil || !ok {
+		t.Fatalf("claiming a failed comment must succeed, ok=%v err=%v", ok, err)
+	}
+	if ok, _ := store.ClaimFailedComment(ctx, comments[0].ID); ok {
+		t.Fatal("a comment already claimed must not be claimed twice")
+	}
+	if ok, _ := store.ClaimFailedComment(other, comments[0].ID); ok {
+		t.Fatal("another tenant must not claim the comment")
+	}
 
 	// Once posted, the platform holds its own copy: the delete succeeds and the attachment stays, unlinked.
 	if err := store.SetPostCommentResult(ctx, comments[0].ID, domain.CommentPosted, "fb_1", ""); err != nil {

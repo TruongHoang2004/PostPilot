@@ -326,3 +326,36 @@ func TestCoverFetchRejectsNonPublicHosts(t *testing.T) {
 		}
 	}
 }
+
+func TestCommentOnLegacyBareReelIDFallsBackToThePagePrefixedID(t *testing.T) {
+	var paths []string
+	client := newMockClient(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		paths = append(paths, r.URL.Path)
+		if strings.HasSuffix(r.URL.Path, "/122109062991578597/comments") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"(#12) singular statuses API is deprecated for versions v2.4 and higher","type":"OAuthException","code":12}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"comment-1"}`))
+	})
+	res, err := NewPublisherAdapter(client).Comment(t.Context(), domain.CommentRequest{
+		Channel: domain.Channel{ExternalID: "1484019104798726"}, AccessToken: "t", ExternalObjectID: "122109062991578597", Message: "hi",
+	})
+	if err != nil || res.CommentID != "comment-1" || len(paths) != 2 || !strings.HasSuffix(paths[1], "/1484019104798726_122109062991578597/comments") {
+		t.Fatalf("expected one fallback to the page-prefixed id, got paths=%v res=%+v err=%v", paths, res, err)
+	}
+
+	// Any other error is returned as is, without a second call.
+	paths = nil
+	client = newMockClient(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"message":"denied","type":"OAuthException","code":200}}`))
+	})
+	if _, err := NewPublisherAdapter(client).Comment(t.Context(), domain.CommentRequest{
+		Channel: domain.Channel{ExternalID: "page"}, AccessToken: "t", ExternalObjectID: "123", Message: "hi",
+	}); err == nil || len(paths) != 1 {
+		t.Fatalf("a non-12 error must not trigger the fallback, paths=%v err=%v", paths, err)
+	}
+}

@@ -120,6 +120,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/posts/{id}", s.handleGetPostDetail)
 	mux.HandleFunc("PATCH /api/v1/posts/{id}", s.handleUpdatePost)
 	mux.HandleFunc("POST /api/v1/posts/{id}/publish-now", s.handlePublishPostNow)
+	mux.HandleFunc("POST /api/v1/posts/{id}/comments/retry", s.handleRetryPostComments)
 	mux.HandleFunc("POST /api/v1/posts/{id}/cancel", s.handleCancelPost)
 	mux.HandleFunc("POST /api/v1/posts/{id}/unschedule", s.handleUnschedulePost)
 	mux.HandleFunc("POST /api/v1/posts/{id}/submit-approval", s.handlePostSubmitApproval)

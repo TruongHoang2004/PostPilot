@@ -80,6 +80,9 @@ type Store interface {
 	ListPostComments(ctx context.Context, postID string) ([]domain.PostComment, error)
 	GetMediaAsset(ctx context.Context, id string) (*domain.MediaAsset, error)
 	SetPostCommentResult(ctx context.Context, commentID, status, externalID, errMsg string) error
+	// ClaimFailedComment moves one FAILED comment back to PENDING for a manual retry. It reports false when
+	// the comment is not FAILED any more (posted, or already claimed by a concurrent retry).
+	ClaimFailedComment(ctx context.Context, commentID string) (bool, error)
 
 	// Content library (reusable ready-made posts; soft delete via archived_at)
 	CreateLibraryItem(ctx context.Context, item *domain.LibraryItem) (*domain.LibraryItem, error)
