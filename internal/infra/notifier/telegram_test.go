@@ -20,7 +20,7 @@ func TestTelegramSendsPlainTextSoIDsWithUnderscoresDoNotBreakTheMessage(t *testi
 	}))
 	defer srv.Close()
 	n := NewTelegramNotifier("123:secret", "-100", slog.New(slog.DiscardHandler)).WithAPIBase(srv.URL)
-	if err := n.SendAlert(t.Context(), "Đăng bài thất bại", "Bài: 1484019104798726_122109062991578597 *x* `y`"); err != nil {
+	if err := n.Send(t.Context(), Message{Text: "❌ Đăng lỗi\n1484019104798726_122109062991578597 *x* `y`", ButtonText: "Mở bài", ButtonURL: "https://pp.example/?post=1"}); err != nil {
 		t.Fatal(err)
 	}
 	if path != "/bot123:secret/sendMessage" || got["chat_id"] != "-100" {
@@ -29,8 +29,18 @@ func TestTelegramSendsPlainTextSoIDsWithUnderscoresDoNotBreakTheMessage(t *testi
 	if _, ok := got["parse_mode"]; ok {
 		t.Fatal("messages must be plain text (no parse_mode)")
 	}
-	if text, _ := got["text"].(string); !strings.HasPrefix(text, "🚨 [PostPilot] Đăng bài thất bại") || !strings.Contains(text, "1484019104798726_122109062991578597 *x* `y`") {
+	if text, _ := got["text"].(string); text != "❌ Đăng lỗi\n1484019104798726_122109062991578597 *x* `y`" {
 		t.Fatalf("unexpected text %q", got["text"])
+	}
+	if markup, _ := json.Marshal(got["reply_markup"]); string(markup) != `{"inline_keyboard":[[{"text":"Mở bài","url":"https://pp.example/?post=1"}]]}` {
+		t.Fatalf("unexpected button %s", markup)
+	}
+	got = nil
+	if err := n.Send(t.Context(), Message{Text: "x", ButtonText: "Mở bài", ButtonURL: "http://localhost:3000/?post=1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["reply_markup"]; ok {
+		t.Fatal("Telegram refuses local button URLs, so the button must be left out")
 	}
 }
 
@@ -42,13 +52,13 @@ func TestTelegramLogsRejectionWithoutTheBotToken(t *testing.T) {
 	defer srv.Close()
 	var logs bytes.Buffer
 	n := NewTelegramNotifier("123:secret", "-100", slog.New(slog.NewTextHandler(&logs, nil))).WithAPIBase(srv.URL)
-	if err := n.SendNotice(t.Context(), "Đã đăng bài", strings.Repeat("x", 5000)); err == nil {
+	if err := n.Send(t.Context(), Message{Text: strings.Repeat("x", 5000)}); err == nil {
 		t.Fatal("a rejected message must return an error")
 	}
 	if !strings.Contains(logs.String(), "chat not found") || strings.Contains(logs.String(), "secret") {
 		t.Fatalf("log must carry the reason and never the token: %s", logs.String())
 	}
-	if NewTelegramNotifier("", "", slog.New(slog.DiscardHandler)).SendAlert(t.Context(), "t", "d") == nil {
+	if NewTelegramNotifier("", "", slog.New(slog.DiscardHandler)).Send(t.Context(), Message{Text: "t"}) == nil {
 		t.Fatal("an unconfigured notifier must report it is disabled")
 	}
 }

@@ -21,6 +21,11 @@ func (e *GraphAPIError) Error() string {
 		e.HTTPStatus, e.Code, e.ErrorSubcode, e.Type, e.FBTraceID, e.Message)
 }
 
+// Reason is Meta's own message, without the technical details that Error adds.
+func (e *GraphAPIError) Reason() string {
+	return e.Message
+}
+
 // ErrorCode returns the standardized error code from the platform (implements domain.PublisherError).
 func (e *GraphAPIError) ErrorCode() int {
 	return e.Code

@@ -1,0 +1,146 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+
+	"github.com/TruongHoang2004/PostPilot/internal/domain"
+	"github.com/TruongHoang2004/PostPilot/internal/infra/notifier"
+)
+
+// Notifications are read at a glance on a phone: the result, the Page, and for a failure the stage and the
+// reason. Everything else is one tap away behind the button.
+
+const openPostLabel = "Mở trong PostPilot"
+
+// studioLink opens one post (key "post") or one Page's health (key "page") in the studio, in the right workspace.
+func studioLink(frontendURL, orgID, key, id string) string {
+	if frontendURL == "" {
+		return ""
+	}
+	q := url.Values{key: {id}}
+	if orgID != "" {
+		q.Set("org", orgID)
+	}
+	return frontendURL + "/?" + q.Encode()
+}
+
+// commentFailure is one automatic comment that could not be posted.
+type commentFailure struct {
+	position int
+	err      error
+}
+
+// notifyPublished reports a post that went live, with the outcome of its comments in the same message.
+func (p *Processor) notifyPublished(ctx context.Context, post *domain.Post, channel domain.Channel, externalPostID string, posted int, failures []commentFailure) {
+	icon := "✅"
+	if len(failures) > 0 {
+		icon = "⚠️"
+	}
+	lines := []string{icon + " Đã đăng · " + channel.Name, "https://facebook.com/" + externalPostID}
+	if total := posted + len(failures); total > 0 {
+		lines = append(lines, fmt.Sprintf("Bình luận: %d/%d", posted, total))
+	}
+	for _, f := range failures {
+		if f.position == 0 {
+			lines = append(lines, "Lỗi tải danh sách bình luận: "+failureReason(f.err))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("Lỗi bình luận %d: %s", f.position, failureReason(f.err)))
+	}
+	p.notifyPost(ctx, post, lines)
+}
+
+// notifyFailed reports a post that will not be tried again.
+func (p *Processor) notifyFailed(ctx context.Context, post *domain.Post, channel domain.Channel, stage string, attempt int, err error) {
+	lines := []string{"❌ Đăng lỗi · " + channel.Name, "Khâu: " + stage, "Lý do: " + failureReason(err)}
+	if attempt > 1 {
+		lines = append(lines, fmt.Sprintf("Đã thử %d lần", attempt))
+	}
+	p.notifyPost(ctx, post, lines)
+}
+
+func (p *Processor) notifyPost(ctx context.Context, post *domain.Post, lines []string) {
+	_ = p.notifier.Send(ctx, notifier.Message{
+		Text: strings.Join(lines, "\n"), ButtonText: openPostLabel,
+		ButtonURL: studioLink(p.cfg.FrontendURL, post.OrganizationID, "post", post.ID),
+	})
+}
+
+const (
+	stageConnection = "Kiểm tra kết nối Page"
+	stageContent    = "Kiểm tra nội dung"
+)
+
+// failedStage names the publishing step that failed. Without any step, nothing was sent to the platform yet.
+func failedStage(outcome *domain.PublishResult) string {
+	if outcome == nil || len(outcome.Steps) == 0 {
+		return stageContent
+	}
+	// A step can succeed and still return an unusable answer: then the last one is where it stopped.
+	action := outcome.Steps[len(outcome.Steps)-1].Action
+	for _, s := range outcome.Steps {
+		if s.Error != nil {
+			action = s.Action
+			break
+		}
+	}
+	if n, ok := strings.CutPrefix(action, "UPLOAD_ALBUM_PHOTO_"); ok {
+		return "Tải ảnh " + n + " của album"
+	}
+	switch {
+	case action == "PUBLISH_FEED":
+		return "Đăng bài viết"
+	case strings.HasPrefix(action, "PUBLISH_SINGLE_PHOTO"):
+		return "Đăng ảnh"
+	case action == "PUBLISH_ALBUM_FEED":
+		return "Đăng album"
+	case action == "PUBLISH_VIDEO_URL":
+		return "Đăng video"
+	case action == "REEL_UPLOAD_START", action == "CHUNK_VIDEO_START":
+		return "Mở phiên tải video"
+	case action == "REEL_UPLOAD_TRANSFER", strings.HasPrefix(action, "CHUNK_VIDEO_TRANSFER"):
+		return "Tải video lên Facebook"
+	case action == "REEL_UPLOAD_FINISH", action == "CHUNK_VIDEO_FINISH":
+		return "Xuất bản video"
+	}
+	return action
+}
+
+// failureReason is one short line: plain words for the errors that need a known action, else the platform's message.
+func failureReason(err error) string {
+	var platErr domain.PublisherError
+	if !errors.As(err, &platErr) {
+		return snippet(err.Error())
+	}
+	code := platErr.ErrorCode()
+	switch {
+	case platErr.IsTokenInvalid():
+		return "Page mất kết nối, cần kết nối lại Facebook"
+	case platErr.IsRateLimited():
+		return "đã chạm giới hạn của Facebook"
+	case code == 368:
+		return "Facebook đang tạm chặn Page"
+	case code == 10 || (code >= 200 && code < 300):
+		return "Page thiếu quyền, cần kết nối lại Facebook"
+	}
+	msg := err.Error()
+	var r interface{ Reason() string }
+	if errors.As(err, &r) {
+		msg = r.Reason()
+	}
+	return fmt.Sprintf("%s (mã %d)", snippet(msg), code)
+}
+
+// snippet is a one-line preview of a longer text.
+func snippet(text string) string {
+	const max = 120
+	text = strings.Join(strings.Fields(text), " ")
+	if r := []rune(text); len(r) > max {
+		return string(r[:max]) + "…"
+	}
+	return text
+}

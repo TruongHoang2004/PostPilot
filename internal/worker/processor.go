@@ -140,6 +140,7 @@ func (p *Processor) ProcessPostByID(ctx context.Context, postID string) error {
 	if !channel.IsUsable() {
 		errMsg := fmt.Sprintf("channel %s (%s) is inactive or token status is %s", channel.Name, channel.ExternalID, channel.TokenStatus)
 		_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, post.RetryCount, nil, domain.PostStatusFailed, 190, errMsg)
+		p.notifyFailed(ctx, post, *channel, stageConnection, 1, errPageDisconnected)
 		return errors.New(errMsg)
 	}
 
@@ -155,6 +156,7 @@ func (p *Processor) ProcessPostByID(ctx context.Context, postID string) error {
 	publisher, err := p.registry.Get(channel.Platform)
 	if err != nil {
 		_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, post.RetryCount, nil, domain.PostStatusFailed, 0, err.Error())
+		p.notifyFailed(ctx, post, *channel, stageConnection, 1, err)
 		return err
 	}
 
@@ -166,6 +168,7 @@ func (p *Processor) ProcessPostByID(ctx context.Context, postID string) error {
 	accessToken, err := p.cipher.Decrypt(channel.EncryptedAccessToken)
 	if err != nil {
 		_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, post.RetryCount, nil, domain.PostStatusFailed, 0, "token decryption error: "+err.Error())
+		p.notifyFailed(ctx, post, *channel, stageConnection, 1, errPageDisconnected)
 		return err
 	}
 
@@ -221,10 +224,10 @@ func (p *Processor) ProcessPostByID(ctx context.Context, postID string) error {
 	}
 
 	// Handle error classification and exponential backoff retry
-	return p.handlePublishFailure(ctx, post, *channel, attemptNumber, pubErr)
+	return p.handlePublishFailure(ctx, post, *channel, attemptNumber, outcome, pubErr)
 }
 
-func (p *Processor) handlePublishFailure(ctx context.Context, post *domain.Post, channel domain.Channel, attempt int, pubErr error) error {
+func (p *Processor) handlePublishFailure(ctx context.Context, post *domain.Post, channel domain.Channel, attempt int, outcome *domain.PublishResult, pubErr error) error {
 	if pubErr == nil {
 		pubErr = errors.New("publisher returned empty result without error")
 	}
@@ -240,9 +243,6 @@ func (p *Processor) handlePublishFailure(ctx context.Context, post *domain.Post,
 		if platErr.IsTokenInvalid() {
 			now := time.Now().UTC()
 			_ = p.store.UpdateChannelTokenStatus(ctx, channel.ID, domain.TokenStatusExpired, now)
-			_ = p.notifier.SendAlert(ctx, "Token Page hết hạn khi đăng bài",
-				fmt.Sprintf("Page: %s (%s, %s)\nBài: %s\nLỗi: %s\n\nCần kết nối lại Facebook cho Page này.",
-					channel.Name, channel.ExternalID, channel.Platform, p.postRef(post), platErr.Error()))
 		}
 	}
 
@@ -262,9 +262,7 @@ func (p *Processor) handlePublishFailure(ctx context.Context, post *domain.Post,
 
 	// Permanent Failure -> Mark post FAILED and send Telegram alert
 	_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, attempt, nil, domain.PostStatusFailed, errCode, pubErr.Error())
-	_ = p.notifier.SendAlert(ctx, "Đăng bài thất bại",
-		fmt.Sprintf("Page: %s (%s)\nBài: %s\nNội dung: %s\nLần thử: %d/%d\nLỗi: %s",
-			channel.Name, channel.ExternalID, p.postRef(post), snippet(post.Content), attempt, post.MaxRetries, pubErr.Error()))
+	p.notifyFailed(ctx, post, channel, failedStage(outcome), attempt, pubErr)
 	return pubErr
 }
 
@@ -283,6 +281,8 @@ func ComputeBackoffDuration(attempt int) time.Duration {
 	}
 }
 
+var errPageDisconnected = errors.New("Page mất kết nối, cần kết nối lại Facebook")
+
 // commentDelays are the waits before each attempt at one comment: Meta may need a moment before a
 // freshly published post (especially video/reel) accepts comments.
 var commentDelays = []time.Duration{2 * time.Second, 8 * time.Second, 20 * time.Second}
@@ -290,67 +290,32 @@ var commentDelays = []time.Duration{2 * time.Second, 8 * time.Second, 20 * time.
 // postComments posts the post's pending comments in order. It is best effort: the post is already
 // PUBLISHED, so a failure is recorded on that comment and never fails or re-publishes the post.
 // A comment failing does not stop the following ones (each is judged on its own).
-// It returns how many comments were posted and one line per comment that failed.
-func (p *Processor) postComments(ctx context.Context, post *domain.Post, channel domain.Channel, publisher domain.PublisherPort, token, externalPostID string, attempt int) (int, []string) {
+// It returns how many comments were posted and which ones failed.
+func (p *Processor) postComments(ctx context.Context, post *domain.Post, channel domain.Channel, publisher domain.PublisherPort, token, externalPostID string, attempt int) (int, []commentFailure) {
 	comments, err := p.store.ListPostComments(ctx, post.ID)
 	if err != nil {
 		p.logger.Error("cannot load post comments", "post_id", post.ID, "error", err)
-		return 0, []string{"không tải được danh sách bình luận: " + err.Error()}
+		return 0, []commentFailure{{err: err}}
 	}
 	commenter, supported := publisher.(domain.CommenterPort)
-	posted, failures := 0, []string{}
+	posted, failures := 0, []commentFailure{}
 	for _, c := range comments {
 		if c.Status == domain.CommentPosted {
 			continue
 		}
-		msg := "platform " + string(channel.Platform) + " does not support comments"
+		err := fmt.Errorf("platform %s does not support comments", channel.Platform)
 		if supported {
-			msg = p.postOneComment(ctx, post, channel, commenter, token, externalPostID, c, attempt, commentDelays)
+			err = p.postOneComment(ctx, post, channel, commenter, token, externalPostID, c, attempt, commentDelays)
 		} else {
-			p.recordComment(ctx, post.ID, c.ID, domain.CommentFailed, "", msg)
+			p.recordComment(ctx, post.ID, c.ID, domain.CommentFailed, "", err.Error())
 		}
-		if msg == "" {
+		if err == nil {
 			posted++
 			continue
 		}
-		failures = append(failures, fmt.Sprintf("#%d “%s”: %s", c.Position, snippet(c.Content), msg))
+		failures = append(failures, commentFailure{position: c.Position, err: err})
 	}
 	return posted, failures
-}
-
-// notifyPublished tells the operator chat that a post went live and, separately, which comments failed.
-func (p *Processor) notifyPublished(ctx context.Context, post *domain.Post, channel domain.Channel, externalPostID string, posted int, failures []string) {
-	details := fmt.Sprintf("Page: %s\nNội dung: %s\nFacebook: https://facebook.com/%s\nPostPilot: %s", channel.Name, snippet(post.Content), externalPostID, p.postRef(post))
-	if total := posted + len(failures); total > 0 {
-		details += fmt.Sprintf("\nBình luận: %d/%d đã đăng", posted, total)
-	}
-	_ = p.notifier.SendNotice(ctx, "Đã đăng bài", details)
-	if len(failures) > 0 {
-		_ = p.notifier.SendAlert(ctx, "Bình luận tự động lỗi",
-			fmt.Sprintf("Page: %s\nBài: %s\nFacebook: https://facebook.com/%s\n\n%s\n\nBài vẫn đã đăng. Mở bài trong PostPilot và bấm \"Thử lại bình luận lỗi\".",
-				channel.Name, p.postRef(post), externalPostID, strings.Join(failures, "\n")))
-	}
-}
-
-// postRef identifies a post for an operator: its id and the studio URL.
-func (p *Processor) postRef(post *domain.Post) string {
-	if p.cfg.FrontendURL == "" {
-		return post.ID
-	}
-	return post.ID + " (" + p.cfg.FrontendURL + ")"
-}
-
-// snippet is a one-line preview of user text for a notification.
-func snippet(text string) string {
-	const max = 120
-	text = strings.Join(strings.Fields(text), " ")
-	if r := []rune(text); len(r) > max {
-		return string(r[:max]) + "…"
-	}
-	if text == "" {
-		return "(trống)"
-	}
-	return text
 }
 
 // ErrCommentsNotRetryable is returned by RetryFailedComments when the post is not published yet.
@@ -419,7 +384,7 @@ func (p *Processor) recordComment(ctx context.Context, postID, commentID, status
 	}
 }
 
-func (p *Processor) postOneComment(ctx context.Context, post *domain.Post, channel domain.Channel, commenter domain.CommenterPort, token, externalPostID string, c domain.PostComment, attempt int, delays []time.Duration) string {
+func (p *Processor) postOneComment(ctx context.Context, post *domain.Post, channel domain.Channel, commenter domain.CommenterPort, token, externalPostID string, c domain.PostComment, attempt int, delays []time.Duration) error {
 	var lastErr error
 attempts:
 	for _, delay := range delays {
@@ -445,20 +410,19 @@ attempts:
 		}
 		if err == nil && res != nil && res.CommentID != "" {
 			p.recordComment(ctx, post.ID, c.ID, domain.CommentPosted, res.CommentID, "")
-			return ""
+			return nil
 		}
 		lastErr = err
 		if isPlatErr && !platErr.IsRetryable() {
 			break // permanent (e.g. missing pages_manage_engagement): retrying cannot help
 		}
 	}
-	msg := "comment failed"
-	if lastErr != nil {
-		msg = lastErr.Error()
+	if lastErr == nil {
+		lastErr = errors.New("comment failed")
 	}
-	p.recordComment(ctx, post.ID, c.ID, domain.CommentFailed, "", msg)
-	p.logger.Warn("comment failed; post stays published", "post_id", post.ID, "comment_id", c.ID, "error", msg)
-	return msg
+	p.recordComment(ctx, post.ID, c.ID, domain.CommentFailed, "", lastErr.Error())
+	p.logger.Warn("comment failed; post stays published", "post_id", post.ID, "comment_id", c.ID, "error", lastErr)
+	return lastErr
 }
 
 // commentPhotoURL is the public URL of the comment's image attachment (Facebook takes one per comment).

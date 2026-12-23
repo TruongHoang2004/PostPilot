@@ -41,7 +41,7 @@ function Studio() {
     setHealthPageIdRaw(id);
     if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
-    if (id) url.searchParams.set("page", id); else url.searchParams.delete("page");
+    if (id) url.searchParams.set("page", id); else { url.searchParams.delete("page"); url.searchParams.delete("org"); }
     window.history.replaceState({}, "", url.pathname + url.search);
   }, []);
   useEffect(() => {

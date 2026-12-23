@@ -4,7 +4,8 @@ import React, { useEffect, useState } from "react";
 import { Post, PublishLog } from "@/lib/types";
 import { api } from "@/lib/api";
 import { formatDate } from "@/lib/utils";
-import { X, ExternalLink, AlertCircle, CalendarClock, ChevronDown, MessageCircle, Pencil, Wrench } from "lucide-react";
+import { postPath } from "@/lib/links";
+import { X, ExternalLink, AlertCircle, CalendarClock, ChevronDown, Link2, MessageCircle, Pencil, Wrench } from "lucide-react";
 import { useOrg } from "@/context/OrgContext";
 import { Modal } from "./Modal";
 import { PostCommentList, toCommentViews } from "./PostCommentList";
@@ -22,7 +23,7 @@ interface PostDetailModalProps {
 
 export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDetailModalProps) {
   const { confirm, alert, toast } = useDialog();
-  const { canManageOrg, channelRoles } = useOrg();
+  const { canManageOrg, channelRoles, currentOrg } = useOrg();
   const [loading, setLoading] = useState(true);
   const [post, setPost] = useState<Post | null>(null);
   const [logs, setLogs] = useState<PublishLog[]>([]);
@@ -42,7 +43,7 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
         setLogs(data.publish_logs || []);
       })
       .catch((err) => {
-        setError(err.message || "Không thể tải chi tiết bài viết");
+        setError(err.message === "post not found" ? "Không tìm thấy bài này trong workspace." : err.message || "Không thể tải chi tiết bài viết");
       })
       .finally(() => {
         setLoading(false);
@@ -50,6 +51,11 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
   }, [postId]);
 
   if (!postId) return null;
+
+  const copyLink = async () => {
+    try { await navigator.clipboard.writeText(window.location.origin + postPath(postId, currentOrg?.id || "")); toast("Đã sao chép link.", "success"); }
+    catch { alert({ title: "Chưa sao chép được", message: "Trình duyệt không cho phép truy cập bộ nhớ tạm.", variant: "warning" }); }
+  };
 
   const handlePublishNow = async (sync: boolean) => {
     if (!post) return;
@@ -144,6 +150,7 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
         <header className="detail-head">
           <h2 id="post-detail-heading">Chi tiết bài viết</h2>
           {post && <PostStatusBadge status={post.status} />}
+          <button type="button" className="dispatch-icon-button" aria-label="Sao chép link bài viết" title="Sao chép link" onClick={() => void copyLink()}><Link2 size={18} /></button>
           <button type="button" className="dispatch-icon-button" aria-label="Đóng chi tiết bài viết" onClick={onClose}><X size={20} /></button>
         </header>
 

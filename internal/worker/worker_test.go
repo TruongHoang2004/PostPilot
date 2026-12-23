@@ -441,7 +441,7 @@ func TestRetryFailedCommentsPostsOnlyTheFailedOnesOnce(t *testing.T) {
 	}
 }
 
-func TestPublishSendsASuccessNoticeAndASeparateCommentFailureAlert(t *testing.T) {
+func TestPublishSendsOneShortNoticeWithTheCommentResult(t *testing.T) {
 	var texts []string
 	tg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -483,14 +483,8 @@ func TestPublishSendsASuccessNoticeAndASeparateCommentFailureAlert(t *testing.T)
 	if err := NewProcessor(cfg, store, redis.NewInMemoryClient(), cipher, fbClient, notif, logger).ProcessPostByID(ctx, post.ID); err != nil {
 		t.Fatal(err)
 	}
-	if len(texts) != 2 {
-		t.Fatalf("want a success notice and a comment alert, got %q", texts)
-	}
-	if !strings.HasPrefix(texts[0], "✅ [PostPilot] Đã đăng bài") || !strings.Contains(texts[0], "Shop A") || !strings.Contains(texts[0], "hello world") ||
-		!strings.Contains(texts[0], "https://facebook.com/321_654") || !strings.Contains(texts[0], "Bình luận: 1/2 đã đăng") {
-		t.Fatalf("unexpected success notice %q", texts[0])
-	}
-	if !strings.HasPrefix(texts[1], "🚨 [PostPilot] Bình luận tự động lỗi") || !strings.Contains(texts[1], "#1 “first”") || strings.Contains(texts[1], "second") {
-		t.Fatalf("unexpected comment alert %q", texts[1])
+	want := "⚠️ Đã đăng · Shop A\nhttps://facebook.com/321_654\nBình luận: 1/2\nLỗi bình luận 1: Page thiếu quyền, cần kết nối lại Facebook"
+	if len(texts) != 1 || texts[0] != want {
+		t.Fatalf("want one message %q, got %q", want, texts)
 	}
 }
