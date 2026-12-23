@@ -115,3 +115,15 @@ func TestBareReelIDIsOnlyMissingWhenEveryFormIsMissing(t *testing.T) {
 		t.Fatalf("a node without shares must be re-read without the field: %+v %v", e, err)
 	}
 }
+
+func TestOAuthLoginAsksForEngagementAndUserContentPermissions(t *testing.T) {
+	u := NewClient("", "v20.0").BuildOAuthLoginURL("app", "https://pp.example/cb", "st")
+	for _, scope := range []string{"pages_manage_posts", "pages_manage_engagement", "pages_read_user_content"} {
+		if !strings.Contains(u, scope) {
+			t.Fatalf("login URL misses %s: %s", scope, u)
+		}
+	}
+	if !strings.Contains(u, "auth_type=rerequest") {
+		t.Fatalf("login URL must re-ask declined permissions: %s", u)
+	}
+}
