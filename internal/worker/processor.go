@@ -15,7 +15,6 @@ import (
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/notifier"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/redis"
-	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
 )
 
 // Processor manages worker pools consuming from `FAST` and `HEAVY` queues,
@@ -36,31 +35,22 @@ func NewProcessor(
 	store database.Store,
 	redisClient *redis.Client,
 	cipher *crypto.TokenCipher,
-	fbClient *facebook.Client,
+	registry *domain.PublisherRegistry,
 	notif *notifier.TelegramNotifier,
 	logger *slog.Logger,
 ) *Processor {
-	reg := domain.NewPublisherRegistry()
-	if fbClient != nil {
-		reg.Register(facebook.NewPublisherAdapter(fbClient))
+	if registry == nil {
+		panic("worker.NewProcessor: nil publisher registry")
 	}
 	return &Processor{
 		cfg:      cfg,
 		store:    store,
 		redis:    redisClient,
 		cipher:   cipher,
-		registry: reg,
+		registry: registry,
 		notifier: notif,
 		logger:   logger,
 	}
-}
-
-// WithPublisherRegistry allows injecting a custom multi-platform adapter registry.
-func (p *Processor) WithPublisherRegistry(reg *domain.PublisherRegistry) *Processor {
-	if reg != nil {
-		p.registry = reg
-	}
-	return p
 }
 
 // Start launches worker goroutines for both FAST and HEAVY queues.
@@ -216,15 +206,15 @@ func (p *Processor) ProcessPostByID(ctx context.Context, postID string) error {
 			"external_post_id", outcome.ExternalPostID,
 		)
 		posted, failures := p.postComments(ctx, post, *channel, publisher, accessToken, outcome.ExternalPostID, attemptNumber)
-		p.notifyPublished(ctx, post, *channel, outcome.ExternalPostID, posted, failures)
+		p.notifyPublished(ctx, post, *channel, publisher, outcome.ExternalPostID, posted, failures)
 		return nil
 	}
 
 	// Handle error classification and exponential backoff retry
-	return p.handlePublishFailure(ctx, post, *channel, attemptNumber, pubErr)
+	return p.handlePublishFailure(ctx, post, *channel, publisher.Describe(), attemptNumber, pubErr)
 }
 
-func (p *Processor) handlePublishFailure(ctx context.Context, post *domain.Post, channel domain.Channel, attempt int, pubErr error) error {
+func (p *Processor) handlePublishFailure(ctx context.Context, post *domain.Post, channel domain.Channel, desc domain.PlatformDescriptor, attempt int, pubErr error) error {
 	if pubErr == nil {
 		pubErr = errors.New("publisher returned empty result without error")
 	}
@@ -240,9 +230,9 @@ func (p *Processor) handlePublishFailure(ctx context.Context, post *domain.Post,
 		if platErr.IsTokenInvalid() {
 			now := time.Now().UTC()
 			_ = p.store.UpdateChannelTokenStatus(ctx, channel.ID, domain.TokenStatusExpired, now)
-			_ = p.notifier.SendAlert(ctx, "Token Page hết hạn khi đăng bài",
-				fmt.Sprintf("Page: %s (%s, %s)\nBài: %s\nLỗi: %s\n\nCần kết nối lại Facebook cho Page này.",
-					channel.Name, channel.ExternalID, channel.Platform, p.postRef(post), platErr.Error()))
+			_ = p.notifier.SendAlert(ctx, fmt.Sprintf("Token %s hết hạn khi đăng bài", desc.AccountNoun),
+				fmt.Sprintf("%s: %s (%s, %s)\nBài: %s\nLỗi: %s\n\nCần kết nối lại %s cho %s này.",
+					desc.AccountNoun, channel.Name, channel.ExternalID, channel.Platform, p.postRef(post), platErr.Error(), desc.DisplayName, desc.AccountNoun))
 		}
 	}
 
@@ -263,8 +253,8 @@ func (p *Processor) handlePublishFailure(ctx context.Context, post *domain.Post,
 	// Permanent Failure -> Mark post FAILED and send Telegram alert
 	_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, attempt, nil, domain.PostStatusFailed, errCode, pubErr.Error())
 	_ = p.notifier.SendAlert(ctx, "Đăng bài thất bại",
-		fmt.Sprintf("Page: %s (%s)\nBài: %s\nNội dung: %s\nLần thử: %d/%d\nLỗi: %s",
-			channel.Name, channel.ExternalID, p.postRef(post), snippet(post.Content), attempt, post.MaxRetries, pubErr.Error()))
+		fmt.Sprintf("%s: %s (%s)\nBài: %s\nNội dung: %s\nLần thử: %d/%d\nLỗi: %s",
+			desc.AccountNoun, channel.Name, channel.ExternalID, p.postRef(post), snippet(post.Content), attempt, post.MaxRetries, pubErr.Error()))
 	return pubErr
 }
 
@@ -319,17 +309,28 @@ func (p *Processor) postComments(ctx context.Context, post *domain.Post, channel
 }
 
 // notifyPublished tells the operator chat that a post went live and, separately, which comments failed.
-func (p *Processor) notifyPublished(ctx context.Context, post *domain.Post, channel domain.Channel, externalPostID string, posted int, failures []string) {
-	details := fmt.Sprintf("Page: %s\nNội dung: %s\nFacebook: https://facebook.com/%s\nPostPilot: %s", channel.Name, snippet(post.Content), externalPostID, p.postRef(post))
+func (p *Processor) notifyPublished(ctx context.Context, post *domain.Post, channel domain.Channel, publisher domain.PublisherPort, externalPostID string, posted int, failures []string) {
+	desc := publisher.Describe()
+	link := permalinkLine(publisher, channel, externalPostID)
+	details := fmt.Sprintf("%s: %s\nNội dung: %s%s\nPostPilot: %s", desc.AccountNoun, channel.Name, snippet(post.Content), link, p.postRef(post))
 	if total := posted + len(failures); total > 0 {
 		details += fmt.Sprintf("\nBình luận: %d/%d đã đăng", posted, total)
 	}
 	_ = p.notifier.SendNotice(ctx, "Đã đăng bài", details)
 	if len(failures) > 0 {
 		_ = p.notifier.SendAlert(ctx, "Bình luận tự động lỗi",
-			fmt.Sprintf("Page: %s\nBài: %s\nFacebook: https://facebook.com/%s\n\n%s\n\nBài vẫn đã đăng. Mở bài trong PostPilot và bấm \"Thử lại bình luận lỗi\".",
-				channel.Name, p.postRef(post), externalPostID, strings.Join(failures, "\n")))
+			fmt.Sprintf("%s: %s\nBài: %s%s\n\n%s\n\nBài vẫn đã đăng. Mở bài trong PostPilot và bấm \"Thử lại bình luận lỗi\".",
+				desc.AccountNoun, channel.Name, p.postRef(post), link, strings.Join(failures, "\n")))
 	}
+}
+
+// permalinkLine is the notice line with the post's public URL, or "" when the platform offers none.
+func permalinkLine(publisher domain.PublisherPort, channel domain.Channel, externalPostID string) string {
+	linker, ok := publisher.(domain.Permalinker)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("\n%s: %s", publisher.Describe().DisplayName, linker.PermalinkURL(channel, externalPostID))
 }
 
 // postRef identifies a post for an operator: its id and the studio URL.

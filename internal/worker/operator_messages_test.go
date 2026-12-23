@@ -27,15 +27,15 @@ import (
 
 // messageFixture runs the worker against a fake Graph API and records every Telegram text it sends.
 type messageFixture struct {
-	ctx     context.Context
-	cfg     *config.Config
-	store   *database.InMemoryStore
-	cipher  *crypto.TokenCipher
-	client  *facebook.Client
-	notif   *notifier.TelegramNotifier
-	logger  *slog.Logger
-	channel *domain.Channel
-	texts   []string
+	ctx      context.Context
+	cfg      *config.Config
+	store    *database.InMemoryStore
+	cipher   *crypto.TokenCipher
+	registry *domain.PublisherRegistry
+	notif    *notifier.TelegramNotifier
+	logger   *slog.Logger
+	channel  *domain.Channel
+	texts    []string
 }
 
 func newMessageFixture(t *testing.T, graph http.HandlerFunc) *messageFixture {
@@ -62,7 +62,7 @@ func newMessageFixture(t *testing.T, graph http.HandlerFunc) *messageFixture {
 	f.cfg.FrontendURL = "https://studio.example"
 	f.store = database.NewInMemoryStore()
 	f.cipher, _ = crypto.NewTokenCipher(f.cfg.TokenEncryptionKey)
-	f.client = facebook.NewClient("https://graph.facebook.com", "v20.0").WithHTTPClient(&http.Client{Transport: mockRoundTripper{fn: graph}})
+	f.registry = testRegistry(t, facebook.NewClient("https://graph.facebook.com", "v20.0").WithHTTPClient(&http.Client{Transport: mockRoundTripper{fn: graph}}))
 	f.notif = notifier.NewTelegramNotifier("1:t", "-100", f.logger).WithAPIBase(tg.URL)
 
 	enc, _ := f.cipher.Encrypt("EAAB_token")
@@ -75,11 +75,11 @@ func newMessageFixture(t *testing.T, graph http.HandlerFunc) *messageFixture {
 }
 
 func (f *messageFixture) processor() *Processor {
-	return NewProcessor(f.cfg, f.store, redis.NewInMemoryClient(), f.cipher, f.client, f.notif, f.logger)
+	return NewProcessor(f.cfg, f.store, redis.NewInMemoryClient(), f.cipher, f.registry, f.notif, f.logger)
 }
 
 func (f *messageFixture) scheduler() *Scheduler {
-	return NewScheduler(f.cfg, f.store, redis.NewInMemoryClient(), f.cipher, f.client, f.notif, f.logger)
+	return NewScheduler(f.cfg, f.store, redis.NewInMemoryClient(), f.cipher, f.registry, f.notif, f.logger)
 }
 
 func (f *messageFixture) post(t *testing.T, comments ...string) *domain.Post {

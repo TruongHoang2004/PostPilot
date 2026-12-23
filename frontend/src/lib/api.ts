@@ -24,6 +24,7 @@ import {
   Organization,
   OrganizationInvitation,
   OrganizationMember,
+  PlatformDescriptor,
   PlatformType,
   Post,
   PublishLog,
@@ -340,6 +341,15 @@ export const api = {
     });
     const data = await handleResponse<{ connections: ChannelConnection[] }>(res);
     return data.connections || [];
+  },
+
+  async getPlatforms(): Promise<PlatformDescriptor[]> {
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/platforms`, {
+      cache: "no-store",
+      headers: getHeaders(),
+    });
+    const data = await handleResponse<{ platforms: PlatformDescriptor[] }>(res);
+    return data.platforms || [];
   },
 
   async createChannel(channel: {

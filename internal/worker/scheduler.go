@@ -12,7 +12,6 @@ import (
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/notifier"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/redis"
-	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
 )
 
 // Scheduler is responsible for:
@@ -34,31 +33,22 @@ func NewScheduler(
 	store database.Store,
 	redisClient *redis.Client,
 	cipher *crypto.TokenCipher,
-	fbClient *facebook.Client,
+	registry *domain.PublisherRegistry,
 	notif *notifier.TelegramNotifier,
 	logger *slog.Logger,
 ) *Scheduler {
-	reg := domain.NewPublisherRegistry()
-	if fbClient != nil {
-		reg.Register(facebook.NewPublisherAdapter(fbClient))
+	if registry == nil {
+		panic("worker.NewScheduler: nil publisher registry")
 	}
 	return &Scheduler{
 		cfg:      cfg,
 		store:    store,
 		redis:    redisClient,
 		cipher:   cipher,
-		registry: reg,
+		registry: registry,
 		notifier: notif,
 		logger:   logger,
 	}
-}
-
-// WithPublisherRegistry configures a custom multi-platform adapter registry for the Scheduler.
-func (s *Scheduler) WithPublisherRegistry(reg *domain.PublisherRegistry) *Scheduler {
-	if reg != nil {
-		s.registry = reg
-	}
-	return s
 }
 
 // Start launches the background loops for due post scanning and token health checks.
@@ -182,9 +172,10 @@ func (s *Scheduler) checkOrganizationTokens(ctx context.Context) {
 		health, err := publisher.VerifyToken(ctx, rawToken)
 		if err != nil || health == nil || !health.IsValid {
 			_ = s.store.UpdateChannelTokenStatus(ctx, channel.ID, domain.TokenStatusExpired, now)
-			_ = s.notifier.SendAlert(ctx, "Token Page hết hạn hoặc bị thu hồi",
-				fmt.Sprintf("Page: %s (%s, %s)%s\nToken không còn hợp lệ. Cần kết nối lại Facebook cho Page này trong PostPilot.",
-					channel.Name, channel.ExternalID, channel.Platform, connectionNote(channel)))
+			desc := publisher.Describe()
+			_ = s.notifier.SendAlert(ctx, fmt.Sprintf("Token %s hết hạn hoặc bị thu hồi", desc.AccountNoun),
+				fmt.Sprintf("%s: %s (%s, %s)%s\nToken không còn hợp lệ. Cần kết nối lại %s cho %s này trong PostPilot.",
+					desc.AccountNoun, channel.Name, channel.ExternalID, channel.Platform, connectionNote(channel), desc.DisplayName, desc.AccountNoun))
 			continue
 		}
 

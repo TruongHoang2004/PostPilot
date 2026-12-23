@@ -2,8 +2,10 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"sync"
+	"slices"
+	"strings"
 )
 
 // PublisherError abstracts errors returned by any social platform adapter (Facebook, LinkedIn, X, TikTok,...),
@@ -70,10 +72,33 @@ type TokenHealthResult struct {
 	RawInfo   any
 }
 
+// PlatformDescriptor declares what a publishing platform is and can do. It is capability data only — never
+// configuration, credentials or tenant data — because every workspace member can read it (GET /api/v1/platforms).
+type PlatformDescriptor struct {
+	Platform    PlatformType `json:"platform"`
+	DisplayName string       `json:"display_name"` // e.g. "Facebook"
+	AccountNoun string       `json:"account_noun"` // what one channel is called in operator text, e.g. "Page"
+	MediaTypes  []string     `json:"media_types"`  // subset of the MediaType* constants
+	Comments    bool         `json:"comments"`     // true iff the adapter implements CommenterPort
+}
+
+// SupportsMediaType reports whether the platform can publish the given (normalized) media type.
+func (d PlatformDescriptor) SupportsMediaType(mediaType string) bool {
+	return slices.Contains(d.MediaTypes, mediaType)
+}
+
+func (d PlatformDescriptor) clone() PlatformDescriptor {
+	d.MediaTypes = slices.Clone(d.MediaTypes)
+	return d
+}
+
 // PublisherPort is the Outbound Port contract implemented by each social platform adapter.
 type PublisherPort interface {
 	// Platform returns the platform identifier serviced by this adapter (e.g. FACEBOOK).
 	Platform() PlatformType
+
+	// Describe declares the platform's name, wording and capabilities.
+	Describe() PlatformDescriptor
 
 	// Publish executes post publishing to the target channel.
 	Publish(ctx context.Context, req PublishRequest) (*PublishResult, error)
@@ -82,43 +107,92 @@ type PublisherPort interface {
 	VerifyToken(ctx context.Context, accessToken string) (*TokenHealthResult, error)
 }
 
-// PublisherRegistry manages multi-platform publishing adapters.
-type PublisherRegistry struct {
-	mu         sync.RWMutex
-	publishers map[PlatformType]PublisherPort
+// Permalinker is an optional capability of a publisher adapter: the public URL of a published post,
+// shown in operator notices.
+type Permalinker interface {
+	PermalinkURL(channel Channel, externalPostID string) string
 }
 
-// NewPublisherRegistry initializes an adapter registry.
-func NewPublisherRegistry(adapters ...PublisherPort) *PublisherRegistry {
+// PublisherRegistry holds the publishing adapters of one process. It is immutable after construction,
+// so it is safe for concurrent use.
+type PublisherRegistry struct {
+	publishers  map[PlatformType]PublisherPort
+	descriptors map[PlatformType]PlatformDescriptor
+}
+
+// NewPublisherRegistry builds a registry from adapters whose descriptors are consistent with what they
+// implement. It is all-or-nothing: any invalid adapter yields an error and no registry.
+func NewPublisherRegistry(adapters ...PublisherPort) (*PublisherRegistry, error) {
 	r := &PublisherRegistry{
-		publishers: make(map[PlatformType]PublisherPort),
+		publishers:  make(map[PlatformType]PublisherPort, len(adapters)),
+		descriptors: make(map[PlatformType]PlatformDescriptor, len(adapters)),
 	}
-	for _, a := range adapters {
-		if a != nil {
-			r.Register(a)
+	for i, a := range adapters {
+		if a == nil {
+			return nil, fmt.Errorf("publisher adapter %d is nil", i)
+		}
+		platform := NormalizePlatform(a.Platform())
+		if _, dup := r.publishers[platform]; dup {
+			return nil, fmt.Errorf("platform %s is registered twice", platform)
+		}
+		d := a.Describe().clone()
+		if err := validateDescriptor(platform, d, a); err != nil {
+			return nil, fmt.Errorf("platform %s: %w", platform, err)
+		}
+		r.publishers[platform], r.descriptors[platform] = a, d
+	}
+	return r, nil
+}
+
+func validateDescriptor(platform PlatformType, d PlatformDescriptor, a PublisherPort) error {
+	if d.Platform != platform {
+		return fmt.Errorf("descriptor names platform %q", d.Platform)
+	}
+	if d.DisplayName == "" {
+		return errors.New("descriptor has no display name")
+	}
+	if d.AccountNoun == "" {
+		return errors.New("descriptor has no account noun")
+	}
+	if len(d.MediaTypes) == 0 {
+		return errors.New("descriptor supports no media type")
+	}
+	for i, m := range d.MediaTypes {
+		if !isKnownMediaType(m) {
+			return fmt.Errorf("descriptor has unknown media type %q", m)
+		}
+		if slices.Contains(d.MediaTypes[:i], m) {
+			return fmt.Errorf("descriptor repeats media type %s", m)
 		}
 	}
-	return r
-}
-
-// Register registers an adapter for its supported platform.
-func (r *PublisherRegistry) Register(adapter PublisherPort) {
-	if adapter == nil {
-		return
+	if _, ok := a.(CommenterPort); ok != d.Comments {
+		return fmt.Errorf("descriptor declares comments=%t but the adapter implements CommenterPort=%t", d.Comments, ok)
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.publishers[NormalizePlatform(adapter.Platform())] = adapter
+	return nil
 }
 
 // Get returns the adapter registered for the given platform.
 func (r *PublisherRegistry) Get(platform PlatformType) (PublisherPort, error) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
 	norm := NormalizePlatform(platform)
 	adapter, ok := r.publishers[norm]
 	if !ok {
 		return nil, fmt.Errorf("no publisher adapter registered for platform %s", norm)
 	}
 	return adapter, nil
+}
+
+// Describe returns the descriptor of a registered platform.
+func (r *PublisherRegistry) Describe(platform PlatformType) (PlatformDescriptor, bool) {
+	d, ok := r.descriptors[NormalizePlatform(platform)]
+	return d.clone(), ok
+}
+
+// Platforms lists the registered descriptors sorted by platform; it is never nil.
+func (r *PublisherRegistry) Platforms() []PlatformDescriptor {
+	out := make([]PlatformDescriptor, 0, len(r.descriptors))
+	for _, d := range r.descriptors {
+		out = append(out, d.clone())
+	}
+	slices.SortFunc(out, func(a, b PlatformDescriptor) int { return strings.Compare(string(a.Platform), string(b.Platform)) })
+	return out
 }

@@ -15,6 +15,15 @@ const (
 	MediaTypeReel  = "REEL"  // Short vertical video 9:16 (Reels / Shorts / TikTok)
 )
 
+func isKnownMediaType(mediaType string) bool {
+	switch mediaType {
+	case MediaTypeNone, MediaTypeLink, MediaTypeImage, MediaTypeAlbum, MediaTypeVideo, MediaTypeReel:
+		return true
+	default:
+		return false
+	}
+}
+
 // NormalizeMediaType normalizes the media format based on post input data.
 func NormalizeMediaType(mediaType string, linkURL string) string {
 	cleaned := strings.ToUpper(strings.TrimSpace(mediaType))

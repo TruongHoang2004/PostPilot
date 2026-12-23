@@ -12,6 +12,9 @@ type stubPublisher struct {
 }
 
 func (s stubPublisher) Platform() PlatformType { return s.platform }
+func (s stubPublisher) Describe() PlatformDescriptor {
+	return PlatformDescriptor{Platform: s.platform, DisplayName: "Stub", AccountNoun: "Account", MediaTypes: []string{MediaTypeNone}}
+}
 func (s stubPublisher) Publish(_ context.Context, _ PublishRequest) (*PublishResult, error) {
 	return &PublishResult{ExternalPostID: "ext-123"}, nil
 }
@@ -76,7 +79,10 @@ func TestPostDomainInvariants(t *testing.T) {
 }
 
 func TestPublisherRegistry(t *testing.T) {
-	reg := NewPublisherRegistry(stubPublisher{platform: PlatformFacebook})
+	reg, err := NewPublisherRegistry(stubPublisher{platform: PlatformFacebook})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	pub, err := reg.Get(PlatformFacebook)
 	if err != nil || pub == nil {

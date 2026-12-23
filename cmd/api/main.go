@@ -20,7 +20,7 @@ import (
 	"github.com/TruongHoang2004/PostPilot/internal/infra/notifier"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/redis"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/storage"
-	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
+	"github.com/TruongHoang2004/PostPilot/internal/platform"
 	"github.com/TruongHoang2004/PostPilot/internal/worker"
 )
 
@@ -59,7 +59,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	fbClient := facebook.NewClient(cfg.FBGraphBaseURL, cfg.FBGraphVersion)
+	registry, fbClient, err := platform.BuildFromConfig(cfg)
+	if err != nil {
+		logger.Error("Cannot build publishing platforms", "error", err)
+		os.Exit(1)
+	}
+	logger.Info("registered publishing platforms: " + platform.Names(registry))
 	s3Service := storage.NewFromConfig(cfg)
 	if s3Service.Configured() {
 		logger.Info("Object storage ready", "provider", s3Service.Provider)
@@ -69,9 +74,9 @@ func main() {
 	}
 	aiGen := ai.NewGeminiGenerator(cfg.GeminiAPIKey, cfg.GeminiModel)
 	notif := notifier.NewTelegramNotifier(cfg.TelegramBotToken, cfg.TelegramChatID, logger)
-	proc := worker.NewProcessor(cfg, store, redisClient, cipher, fbClient, notif, logger)
+	proc := worker.NewProcessor(cfg, store, redisClient, cipher, registry, notif, logger)
 
-	apiServer := api.NewServer(cfg, store, redisClient, cipher, fbClient, s3Service, aiGen, notif, proc, logger)
+	apiServer := api.NewServer(cfg, store, redisClient, cipher, registry, fbClient, s3Service, aiGen, notif, proc, logger)
 
 	httpSrv := &http.Server{
 		Addr:         ":" + cfg.HTTPPort,

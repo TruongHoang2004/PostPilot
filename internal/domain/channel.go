@@ -20,16 +20,6 @@ func NormalizePlatform(p PlatformType) PlatformType {
 	return p
 }
 
-// IsValidPlatform verifies if the platform identifier is within supported platforms.
-func IsValidPlatform(p PlatformType) bool {
-	switch p {
-	case PlatformFacebook:
-		return true
-	default:
-		return false
-	}
-}
-
 // Channel token and credential status constants.
 const (
 	TokenStatusActive      = "ACTIVE"

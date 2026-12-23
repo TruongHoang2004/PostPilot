@@ -28,6 +28,11 @@ type PermissionResolver interface {
 	ResolveChannelPermission(ctx context.Context, channelID string) (domain.GroupRole, bool)
 }
 
+// PlatformCatalog describes the platforms this process can publish to (implemented by domain.PublisherRegistry).
+type PlatformCatalog interface {
+	Describe(platform domain.PlatformType) (domain.PlatformDescriptor, bool)
+}
+
 // Error carries an HTTP-mappable status with a user-facing message.
 type Error struct {
 	Status  int
@@ -58,19 +63,20 @@ func (s *Service) requireApproval(ctx context.Context, orgID, channelID string) 
 
 // Service orchestrates post creation, bulk planning and edits.
 type Service struct {
-	store  database.Store
-	queue  JobQueue
-	perms  PermissionResolver
-	logger *slog.Logger
-	now    func() time.Time
+	store     database.Store
+	queue     JobQueue
+	perms     PermissionResolver
+	platforms PlatformCatalog
+	logger    *slog.Logger
+	now       func() time.Time
 }
 
 // NewService wires the application service.
-func NewService(store database.Store, queue JobQueue, perms PermissionResolver, logger *slog.Logger) *Service {
+func NewService(store database.Store, queue JobQueue, perms PermissionResolver, platforms PlatformCatalog, logger *slog.Logger) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{store: store, queue: queue, perms: perms, logger: logger, now: func() time.Time { return time.Now().UTC() }}
+	return &Service{store: store, queue: queue, perms: perms, platforms: platforms, logger: logger, now: func() time.Time { return time.Now().UTC() }}
 }
 
 // WithStore swaps the storage port (tests inject failing stores to prove fail-closed behaviour).
@@ -189,6 +195,24 @@ func (s *Service) ResolveTargets(ctx context.Context, t Targets, publishNow bool
 	return res, nil
 }
 
+// checkTargets rejects a draft that a target's platform cannot publish, before anything is written. It returns
+// the first problem in request order; mediaType must already be normalised.
+func (s *Service) checkTargets(targets []ResolvedTarget, mediaType string, hasComments bool) *Error {
+	for _, t := range targets {
+		desc, ok := s.platforms.Describe(t.Channel.Platform)
+		if !ok {
+			return fail(http.StatusBadRequest, "platform %s is not supported (channel %s)", domain.NormalizePlatform(t.Channel.Platform), t.Channel.Name)
+		}
+		if !desc.SupportsMediaType(mediaType) {
+			return fail(http.StatusBadRequest, "%s does not support media_type %s (channel %s)", desc.DisplayName, mediaType, t.Channel.Name)
+		}
+		if hasComments && !desc.Comments {
+			return fail(http.StatusBadRequest, "%s does not support comments (channel %s)", desc.DisplayName, t.Channel.Name)
+		}
+	}
+	return nil
+}
+
 // approvalRequiredChannels collects channel IDs that belong to at least one approval-required group.
 // Any storage error is returned (never swallowed) so callers fail closed.
 func (s *Service) approvalRequiredChannels(ctx context.Context, orgID string) (map[string]bool, error) {
@@ -292,6 +316,9 @@ func (s *Service) Create(ctx context.Context, targets Targets, draft Draft, opts
 	}
 	res, ferr := s.ResolveTargets(ctx, targets, opts.PublishNow)
 	if ferr != nil {
+		return nil, ferr
+	}
+	if ferr := s.checkTargets(res.Targets, draft.MediaType, len(draft.Comments) > 0); ferr != nil {
 		return nil, ferr
 	}
 	now := s.now()
@@ -443,6 +470,11 @@ func (s *Service) PlanBulk(ctx context.Context, req *BulkRequest) (*BulkPlan, *E
 			return nil, fail(ferr.Status, "items[%d]: %s", i, ferr.Message)
 		}
 	}
+	for i, item := range req.Items {
+		if ferr := s.checkTargets(res.Targets, item.MediaType, len(item.Comments) > 0); ferr != nil {
+			return nil, fail(ferr.Status, "items[%d]: %s", i, ferr.Message)
+		}
+	}
 
 	now := s.now()
 	channelIDs := res.ChannelIDs()
@@ -582,6 +614,17 @@ func (s *Service) Update(ctx context.Context, postID string, patch domain.PostPa
 	content, link, mediaType, urls, verr := domain.NormalizeDraft(preview.Content, preview.LinkURL, preview.MediaType, preview.MediaURLs)
 	if verr != nil {
 		return nil, fail(http.StatusBadRequest, "%s", verr.Error())
+	}
+	if patch.ChangesContent() {
+		channel, err := s.store.GetChannelByID(ctx, post.ChannelID)
+		if err != nil || channel == nil {
+			// Posts are deleted with their channel, so this is a storage failure or a race, not bad input.
+			s.logger.Error("channel lookup failed", "post_id", postID, "channel_id", post.ChannelID, "error", err)
+			return nil, fail(http.StatusServiceUnavailable, "cannot verify the post's channel right now")
+		}
+		if ferr := s.checkTargets([]ResolvedTarget{{Channel: *channel}}, mediaType, false); ferr != nil {
+			return nil, ferr
+		}
 	}
 	if patch.Content != nil {
 		patch.Content = &content

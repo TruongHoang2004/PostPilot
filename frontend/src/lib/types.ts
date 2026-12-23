@@ -65,6 +65,15 @@ export interface Channel {
 
 export type MediaType = 'NONE' | 'LINK' | 'IMAGE' | 'ALBUM' | 'VIDEO' | 'REEL';
 
+/** What a publishing platform is and can do (GET /api/v1/platforms). */
+export interface PlatformDescriptor {
+  platform: PlatformType;
+  display_name: string;
+  account_noun: string;              // what one channel is called, e.g. "Page"
+  media_types: MediaType[];
+  comments: boolean;
+}
+
 export type PostStatus =
   | 'DRAFT'
   | 'PENDING_APPROVAL'

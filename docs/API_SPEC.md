@@ -3,7 +3,7 @@
 Server mặc định lắng nghe tại địa chỉ `http://localhost:8080`. Tất cả các API trả về định dạng JSON (`application/json; charset=utf-8`).
 
 Các HTTP Handlers trong `internal/api/` được phân tách rõ ràng theo từng Bounded Context:
-- `system_handler.go`: `/healthz`, `/api/v1/stats`
+- `system_handler.go`: `/healthz`, `/api/v1/stats`, `/api/v1/platforms`
 - `channel_handler.go`: `/api/v1/channels`, `/api/v1/channels/{id}`, `/api/v1/channels/{id}/verify-token`
 - `publishing_handler.go`: `/api/v1/posts` (GET có `from/to/channel_id/batch_id/limit/offset`, POST), `/api/v1/posts/bulk`, `/api/v1/posts/bulk/preview`, `/api/v1/posts/{id}` (GET, PATCH), `/api/v1/posts/{id}/publish-now`, `/api/v1/posts/{id}/cancel`, `/api/v1/posts/{id}/submit-approval`, `/api/v1/posts/{id}/review`, `/api/v1/posts/batches/{id}`
 - `library_handler.go`: `/api/v1/library` (GET, POST), `/api/v1/library/{id}` (GET, PATCH, DELETE), `/api/v1/library/{id}/restore`, `/api/v1/library/{id}/schedule`
@@ -30,12 +30,20 @@ Lấy số liệu thống kê tổng quan (`total_channels`, `active_channels`, 
 curl -s http://localhost:8080/api/v1/stats
 ```
 
+### `GET /api/v1/platforms`
+Liệt kê các nền tảng server này đăng bài được và khả năng của từng nền tảng. Cần đăng nhập; mọi vai trò trong workspace đều xem được.
+```json
+{"platforms": [{"platform": "FACEBOOK", "display_name": "Facebook", "account_noun": "Page", "media_types": ["NONE", "LINK", "IMAGE", "ALBUM", "VIDEO", "REEL"], "comments": true}]}
+```
+
+Khi tạo bài, tạo hàng loạt (kể cả `preview`), sửa nội dung bài hoặc lên lịch từ thư viện, server trả `400` và không ghi gì nếu nền tảng của một kênh đích chưa được hỗ trợ, không hỗ trợ `media_type`, hoặc không hỗ trợ bình luận.
+
 ---
 
 ## 2. Quản lý Kênh Phát Sóng & Xác Thực Nền Tảng (`channel_handler.go` & `facebook_handler.go`)
 
 ### `POST /api/v1/channels`
-Thêm hoặc cập nhật thủ công một Kênh phát sóng (`Channel`) kèm Access Token (mặc định `platform: "FACEBOOK"` nếu không truyền). Token được mã hóa AES-256-GCM trước khi lưu vào bảng `channels`.
+Thêm hoặc cập nhật thủ công một Kênh phát sóng (`Channel`) kèm Access Token (mặc định `platform: "FACEBOOK"` nếu không truyền). Token được mã hóa AES-256-GCM trước khi lưu vào bảng `channels`. Nhập token thủ công chỉ dùng cho `FACEBOOK`; nền tảng khác trả `400`.
 ```bash
 curl -X POST http://localhost:8080/api/v1/channels \
   -H "Content-Type: application/json" \

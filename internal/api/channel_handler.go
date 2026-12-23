@@ -74,10 +74,12 @@ func (s *Server) handleUpsertChannel(w http.ResponseWriter, r *http.Request) {
 	}
 
 	platform := domain.NormalizePlatform(domain.PlatformType(strings.ToUpper(strings.TrimSpace(req.Platform))))
-	if !domain.IsValidPlatform(platform) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": "Invalid platform. Supported platform: FACEBOOK",
-		})
+	if _, ok := s.registry.Describe(platform); !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("platform %s is not supported", platform)})
+		return
+	}
+	if platform != domain.PlatformFacebook {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "manual token connection is only available for FACEBOOK"})
 		return
 	}
 	req.ExternalID = strings.TrimSpace(req.ExternalID)
@@ -94,7 +96,7 @@ func (s *Server) handleUpsertChannel(w http.ResponseWriter, r *http.Request) {
 	// For Facebook channels where a User Access Token is provided instead of Page Access Token,
 	// automatically invoke the Facebook adapter to extract the correct Page Access Token.
 	finalToken := req.AccessToken
-	if platform == domain.PlatformFacebook && s.fbClient != nil {
+	if s.fbClient != nil {
 		if managedPages, err := s.fbClient.FetchManagedPages(r.Context(), req.AccessToken); err == nil && len(managedPages) > 0 {
 			for _, mp := range managedPages {
 				if mp.PageID == req.ExternalID && mp.AccessToken != "" {

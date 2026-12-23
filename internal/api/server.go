@@ -43,23 +43,23 @@ func NewServer(
 	store database.Store,
 	redisClient *redis.Client,
 	cipher *crypto.TokenCipher,
-	fbClient *facebook.Client,
+	registry *domain.PublisherRegistry,
+	fbClient *facebook.Client, // Facebook connection handlers only; publishing goes through the registry
 	s3 *storage.S3Service,
 	aiGen *ai.GeminiGenerator,
 	notif *notifier.TelegramNotifier,
 	proc *worker.Processor,
 	logger *slog.Logger,
 ) *Server {
-	reg := domain.NewPublisherRegistry()
-	if fbClient != nil {
-		reg.Register(facebook.NewPublisherAdapter(fbClient))
+	if registry == nil {
+		panic("api.NewServer: nil publisher registry")
 	}
 	s := &Server{
 		cfg:       cfg,
 		store:     store,
 		redis:     redisClient,
 		cipher:    cipher,
-		registry:  reg,
+		registry:  registry,
 		fbClient:  fbClient,
 		s3:        s3,
 		aiGen:     aiGen,
@@ -67,15 +67,7 @@ func NewServer(
 		processor: proc,
 		logger:    logger,
 	}
-	s.publishing = publishing.NewService(store, redisClient, s, logger)
-	return s
-}
-
-// WithPublisherRegistry allows injecting a custom multi-platform adapter registry into the API Server.
-func (s *Server) WithPublisherRegistry(reg *domain.PublisherRegistry) *Server {
-	if reg != nil {
-		s.registry = reg
-	}
+	s.publishing = publishing.NewService(store, redisClient, s, registry, logger)
 	return s
 }
 
@@ -87,6 +79,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /", s.handleDashboardUI)
 	mux.HandleFunc("GET /healthz", s.handleHealthCheck)
 	mux.HandleFunc("GET /api/v1/stats", s.handleGetStats)
+	mux.HandleFunc("GET /api/v1/platforms", s.handleListPlatforms)
 
 	// 2. Multi-Tenant Identity & RBAC Module (org_handler.go)
 	mux.HandleFunc("POST /api/v1/auth/register", s.handleAuthRegister)

@@ -387,9 +387,7 @@ func NormalizeDraft(content, linkURL, mediaType string, mediaURLs []string) (str
 			urls = append(urls, trimmed)
 		}
 	}
-	switch mediaType {
-	case MediaTypeNone, MediaTypeLink, MediaTypeImage, MediaTypeAlbum, MediaTypeVideo, MediaTypeReel:
-	default:
+	if !isKnownMediaType(mediaType) {
 		return "", "", "", nil, fmt.Errorf("media_type %q is not supported", mediaType)
 	}
 	if len([]rune(content)) > MaxContentLength {

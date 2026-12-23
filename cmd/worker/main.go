@@ -16,7 +16,7 @@ import (
 	_ "github.com/TruongHoang2004/PostPilot/internal/database/pgdriver"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/notifier"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/redis"
-	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
+	"github.com/TruongHoang2004/PostPilot/internal/platform"
 	"github.com/TruongHoang2004/PostPilot/internal/worker"
 )
 
@@ -65,11 +65,16 @@ func main() {
 		logger.Error("Redis required", "error", err)
 		os.Exit(1)
 	}
-	fbClient := facebook.NewClient(cfg.FBGraphBaseURL, cfg.FBGraphVersion)
+	registry, _, err := platform.BuildFromConfig(cfg)
+	if err != nil {
+		logger.Error("Cannot build publishing platforms", "error", err)
+		os.Exit(1)
+	}
+	logger.Info("registered publishing platforms: " + platform.Names(registry))
 	notif := notifier.NewTelegramNotifier(cfg.TelegramBotToken, cfg.TelegramChatID, logger)
 
-	sched := worker.NewScheduler(cfg, store, redisClient, cipher, fbClient, notif, logger)
-	proc := worker.NewProcessor(cfg, store, redisClient, cipher, fbClient, notif, logger)
+	sched := worker.NewScheduler(cfg, store, redisClient, cipher, registry, notif, logger)
+	proc := worker.NewProcessor(cfg, store, redisClient, cipher, registry, notif, logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

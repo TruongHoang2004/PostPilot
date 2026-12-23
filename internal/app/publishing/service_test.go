@@ -12,6 +12,8 @@ import (
 
 	"github.com/TruongHoang2004/PostPilot/internal/database"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
+	"github.com/TruongHoang2004/PostPilot/internal/platform"
+	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
 )
 
 type fakeQueue struct {
@@ -60,7 +62,11 @@ func newFixtureN(t *testing.T, role domain.OrgRole, channels int) (*Service, *da
 		roles[id] = domain.GroupRoleEditor
 	}
 	perms := fakePerms{roles: roles}
-	svc := NewService(store, queue, perms, slog.New(slog.NewTextHandler(io.Discard, nil))).WithClock(func() time.Time { return time.Date(2026, 11, 9, 8, 0, 0, 0, time.UTC) })
+	registry, err := platform.NewRegistry(platform.Deps{Facebook: facebook.NewClient("https://graph.invalid", "v0")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(store, queue, perms, registry, slog.New(slog.NewTextHandler(io.Discard, nil))).WithClock(func() time.Time { return time.Date(2026, 11, 9, 8, 0, 0, 0, time.UTC) })
 	return svc, store, queue, ctx, ids
 }
 

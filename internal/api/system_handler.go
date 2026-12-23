@@ -56,3 +56,8 @@ func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, stats)
 }
+
+// handleListPlatforms lists the platforms this server can publish to and what each supports.
+func (s *Server) handleListPlatforms(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"platforms": s.registry.Platforms()})
+}
