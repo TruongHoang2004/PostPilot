@@ -34,7 +34,8 @@ func (p *Processor) recoveryLoop(ctx context.Context) {
 func (p *Processor) RecoverAll(ctx context.Context) error { return p.recoverAll(ctx, inTurn) }
 
 // recoverAll hands the alerts of a workspace to tell at once, because no later recovery finds those posts again. Lost jobs
-// are pushed at the end: a queue that does not answer holds up nobody, and the next recovery finds them again.
+// are pushed at the end: a queue that does not answer holds up no alert and no workspace, and a later recovery finds them
+// again.
 func (p *Processor) recoverAll(ctx context.Context, tell func(alerts []func())) error {
 	orgs, err := p.store.ListOrganizationsForWorker(ctx)
 	if err != nil {

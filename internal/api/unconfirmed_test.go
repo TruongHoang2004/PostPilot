@@ -236,6 +236,21 @@ func TestSyncPublishAnswers(t *testing.T) {
 			}
 		})
 	}
+	t.Run("published and stored, but the store never says so", func(t *testing.T) {
+		f := newPublishFixture(t, graphOK, nil)
+		post := f.post(t, domain.PostStatusScheduled)
+		store := silentStore{f.store}
+		f.Server.store = store
+		limits := worker.APILimits()
+		limits.Outcome = 100 * time.Millisecond
+		f.processor = worker.NewProcessor(f.cfg, store, f.redis, testCreds(f.store, f.cipher, f.registry), f.registry, f.notifier, f.logger).WithLimits(limits)
+		rec := doJSON(t, f.Server, f.h, "POST", "/api/v1/posts/"+post.ID+"/publish-now?sync=true", "", "")
+		var got publishAnswer
+		decode(t, rec, &got)
+		if rec.Code != 200 || got.Error != "" || got.Post.Status != domain.PostStatusPublished || f.sent != 1 {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+	})
 	t.Run("someone else started it", func(t *testing.T) {
 		f := newPublishFixture(t, graphOK, nil)
 		post := f.post(t, domain.PostStatusScheduled)
@@ -357,6 +372,14 @@ func (s *readOnlyStore) GetPostByID(ctx context.Context, id string) (*domain.Pos
 		return nil, errors.New("connection refused")
 	}
 	return s.Store.GetPostByID(ctx, id)
+}
+
+// silentStore stores that a post is published, but its answer is always lost.
+type silentStore struct{ database.Store }
+
+func (s silentStore) MarkPostPublished(ctx context.Context, id string, pub domain.Publication) (domain.PublishRecord, error) {
+	rec, err := s.Store.MarkPostPublished(ctx, id, pub)
+	return rec, errors.Join(err, domain.ErrMaybeStored)
 }
 
 // startedMeanwhile lets another process start every queued post first.

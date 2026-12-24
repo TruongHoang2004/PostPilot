@@ -100,7 +100,7 @@ func (s *Server) writePublishResult(ctx context.Context, w http.ResponseWriter, 
 		code, answer["message"] = http.StatusAccepted, "Post is still being published"
 	case errors.Is(err, domain.ErrRunConflict):
 		code, answer["error"] = http.StatusConflict, err.Error()
-	case err != nil:
+	case err != nil && post.Status != domain.PostStatusPublished: // PUBLISHED may be stored although the run got no answer
 		// A run that has no stored ending may have published the post: nobody may take this answer for "not published".
 		ended := post.Status == domain.PostStatusFailed || post.IsTerminal()
 		code, answer["error"], answer["publication_unconfirmed"] = http.StatusBadGateway, err.Error(), post.Unconfirmed() || !ended
