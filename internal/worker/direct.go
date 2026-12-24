@@ -3,6 +3,8 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
+	"runtime/debug"
 	"time"
 
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
@@ -11,8 +13,10 @@ import (
 var (
 	// ErrStillRunning: the caller stopped waiting; the run goes on and stores its outcome.
 	ErrStillRunning = errors.New("the post is still being published")
-	// ErrNoSlot: this process takes no further run now. The post is still QUEUED: push its job.
-	ErrNoSlot = errors.New("no free slot to publish the post at once")
+	// ErrNotStarted: this process takes no further run now, or could not start this one. The post is still QUEUED: push
+	// its job.
+	ErrNotStarted = errors.New("the post could not be published at once")
+	errPanicked   = errors.New("publishing the post failed unexpectedly")
 )
 
 // PublishDirect publishes a QUEUED post in this process and waits for the result, but only until ctx ends or
@@ -21,16 +25,24 @@ func (p *Processor) PublishDirect(ctx context.Context, post *domain.Post) error 
 	select {
 	case p.direct <- struct{}{}:
 	default:
-		return ErrNoSlot
+		return ErrNotStarted
 	}
 	if !p.begin() {
 		<-p.direct
-		return ErrNoSlot
+		return ErrNotStarted
 	}
 	ended := make(chan error, 1)
 	go func() {
 		defer p.active.Done()
 		defer func() { <-p.direct }()
+		defer func() {
+			// Without this the panic would end the API for everybody. Recovery ends the post. The value of the panic is
+			// not logged: it may hold what the platform answered.
+			if panicked := recover(); panicked != nil {
+				p.logger.Error("Publishing a post panicked", "post_id", post.ID, "type", fmt.Sprintf("%T", panicked), "stack", string(debug.Stack()))
+				ended <- errPanicked
+			}
+		}()
 		running, release := p.detach(ctx)
 		defer release()
 		ended <- p.publish(running, post)

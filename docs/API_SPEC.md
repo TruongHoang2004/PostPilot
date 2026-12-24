@@ -205,7 +205,7 @@ curl -X POST "http://localhost:8080/api/v1/posts/<POST_UUID>/publish-now?sync=tr
 ```
 
 ### `POST /api/v1/posts/{id}/cancel`
-Hủy lịch đăng của một bài viết đang ở trạng thái `DRAFT`, `SCHEDULED` hoặc `FAILED` (kiểm tra bất biến domain `Post.CanCancel()`). Bài `PROCESSING` và `AWAITING_PLATFORM` không huỷ được (`409`). Huỷ không gỡ bài đã công khai trên nền tảng. Mỗi lần huỷ được ghi vào audit log (`POST_CANCEL`, kèm trạng thái cũ và `publication_unconfirmed`).
+Hủy lịch đăng của một bài viết đang ở trạng thái `DRAFT`, `PENDING_APPROVAL`, `REJECTED`, `SCHEDULED`, `QUEUED` hoặc `FAILED` (kiểm tra bất biến domain `Post.CanCancel()`). Bài `PROCESSING` và `AWAITING_PLATFORM` không huỷ được (`409`). Huỷ không gỡ bài đã công khai trên nền tảng. Mỗi lần huỷ được ghi vào audit log (`POST_CANCEL`, kèm trạng thái cũ và `publication_unconfirmed`).
 ```bash
 curl -X POST http://localhost:8080/api/v1/posts/<POST_UUID>/cancel
 ```

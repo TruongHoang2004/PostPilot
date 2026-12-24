@@ -2,8 +2,12 @@ package database_test
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +16,7 @@ import (
 	"time"
 
 	"github.com/TruongHoang2004/PostPilot/internal/database"
+	"github.com/TruongHoang2004/PostPilot/internal/database/pgdriver"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 )
 
@@ -603,6 +608,155 @@ func TestRecoverRuns(t *testing.T) {
 	})
 }
 
+// Somebody may change a due post between the moment a claim sees it and the moment the claim locks it.
+func TestPostgresClaimLeavesAPostThatWasJustCancelled(t *testing.T) {
+	onPostgres(t, func(t *testing.T, e *credEnv) {
+		page := e.page()
+		for range 5 {
+			posts := make([]*domain.Post, 200)
+			for i := range posts {
+				posts[i] = &domain.Post{ChannelID: page.ID, Content: "x", MediaType: domain.MediaTypeNone, Status: domain.PostStatusScheduled, ScheduledAt: time.Now().UTC().Add(-time.Minute)}
+			}
+			if _, err := e.store.CreatePostsBatch(e.ctx, nil, posts); err != nil {
+				t.Fatal(err)
+			}
+			var claims sync.WaitGroup
+			claims.Go(func() {
+				for range 20 {
+					if _, err := e.store.ClaimDuePosts(e.ctx, time.Now().UTC(), len(posts)); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			for _, p := range posts {
+				if err := e.store.CancelPost(e.ctx, p.ID); err != nil {
+					t.Error(err)
+				}
+			}
+			claims.Wait()
+			for _, p := range posts {
+				if got := e.read(p.ID); got.Status != domain.PostStatusCancelled {
+					t.Fatalf("a cancelled post became %s", e.state(p.ID))
+				}
+			}
+		}
+	})
+}
+
+// A post that could not be created completely does not exist: recovery would publish it.
+func TestPostgresPostIsCreatedWholeOrNotAtAll(t *testing.T) {
+	onPostgres(t, func(t *testing.T, e *credEnv) {
+		page := e.page()
+		draft := func() *domain.Post {
+			return &domain.Post{ChannelID: page.ID, Content: "hello", MediaType: domain.MediaTypeNone, Status: domain.PostStatusQueued, ScheduledAt: time.Now().UTC(), Comments: []domain.PostComment{{Content: "first"}}}
+		}
+		none := func(why string) {
+			t.Helper()
+			e.age(11 * time.Minute)
+			if got := e.recover(); len(got) != 0 {
+				t.Fatalf("%s: a post that was not created is sent: %+v", why, got)
+			}
+		}
+		bad := draft()
+		bad.Comments[0].Content = "\x00" // PostgreSQL refuses it
+		if _, err := e.store.CreatePost(e.ctx, bad); err == nil {
+			t.Fatal("the comment was stored")
+		}
+		none("a comment failed")
+		db := sql.OpenDB(lossy{committed: false})
+		t.Cleanup(func() { db.Close() })
+		if _, err := database.NewPostgresStore(db).CreatePost(e.ctx, draft()); err == nil {
+			t.Fatal("the commit failed, the post counts as created")
+		}
+		none("the commit failed")
+	})
+}
+
+// A post that is approved long after its time is due when it is approved.
+func TestALateApprovalIsNotTooLate(t *testing.T) {
+	onBothStores(t, func(t *testing.T, e *credEnv) {
+		reviewer, err := e.store.CreateUser(e.ctx, &domain.User{Email: unique("reviewer") + "@example.test", PasswordHash: "x", FullName: "Reviewer"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		post := e.duePost(e.page(), func(p *domain.Post) {
+			p.Status, p.ScheduledAt = domain.PostStatusPendingApproval, time.Now().UTC().Add(-25*time.Hour)
+		})
+		if approved, err := e.store.ReviewPost(e.ctx, post.ID, reviewer.ID, domain.ApprovalActionApproved, ""); err != nil || approved.Status != domain.PostStatusQueued {
+			t.Fatalf("%+v %v", approved, err)
+		}
+		e.age(11 * time.Minute)
+		if got := e.recover(); len(got) != 1 || got[post.ID].Action != domain.RecoveredQueued {
+			t.Fatalf("recovered %+v, want the job pushed again", got)
+		}
+	})
+}
+
+// lossy opens connections whose commits are answered with an error: after the commit, or instead of it.
+type lossy struct{ committed bool }
+
+type lossyConn struct {
+	pgConnection
+	lossy
+}
+
+type pgConnection interface {
+	driver.Conn
+	driver.Pinger
+	driver.ExecerContext
+	driver.QueryerContext
+}
+
+type lossyTx struct {
+	driver.Tx
+	lossy
+}
+
+func (l lossy) Driver() driver.Driver { return &pgdriver.Driver{} }
+
+func (l lossy) Connect(context.Context) (driver.Conn, error) {
+	conn, err := l.Driver().Open(os.Getenv("POSTPILOT_TEST_DATABASE_URL"))
+	if err != nil {
+		return nil, err
+	}
+	return lossyConn{conn.(pgConnection), l}, nil
+}
+
+func (c lossyConn) Begin() (driver.Tx, error) {
+	tx, err := c.pgConnection.Begin()
+	return lossyTx{tx, c.lossy}, err
+}
+
+func (t lossyTx) Commit() error {
+	end := t.Tx.Rollback
+	if t.committed {
+		end = t.Tx.Commit
+	}
+	return errors.Join(end(), io.ErrUnexpectedEOF)
+}
+
+// When the answer to its commit is lost, recovery reports what the database holds: a post that ended needs its alert.
+func TestPostgresRecoveryWithoutAnAnswerToItsCommit(t *testing.T) {
+	for name, committed := range map[string]bool{"committed": true, "not committed": false} {
+		t.Run(name, func(t *testing.T) {
+			onPostgres(t, func(t *testing.T, e *credEnv) {
+				post := e.duePost(e.page(), nil)
+				e.force(post.ID, domain.PostStatusProcessing, "run", false)
+				e.age(6 * time.Minute)
+				db := sql.OpenDB(lossy{committed})
+				t.Cleanup(func() { db.Close() })
+				got, err := database.NewPostgresStore(db).RecoverRuns(e.ctx, ages)
+				if err == nil || (len(got) == 1) != committed || (e.read(post.ID).Status == domain.PostStatusFailed) != committed {
+					t.Fatalf("%+v %v, stored %s", got, err, e.state(post.ID))
+				}
+				if committed && (got[0].Post.ID != post.ID || got[0].Action != domain.RecoveredCut) {
+					t.Fatalf("%+v", got)
+				}
+			})
+		})
+	}
+}
+
 // Restoring a library item touches the posts that wait for it; that must not hide how late they are.
 func TestLatenessSurvivesOtherWrites(t *testing.T) {
 	onBothStores(t, func(t *testing.T, e *credEnv) {
@@ -750,6 +904,7 @@ func TestPostgresAwaitingMigrationEndsOpenPublications(t *testing.T) {
 		t.Cleanup(func() { _, _ = e.postgres.Exec(up) })
 		before := rows()
 		e.exec(down)
+		e.exec(down) // again, as after a rollback that was cut
 		after := rows()
 		if len(before) != 2*len(postStatuses) || len(after) != len(before) {
 			t.Fatalf("%d posts before, %d after", len(before), len(after))

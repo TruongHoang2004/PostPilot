@@ -118,6 +118,9 @@ func testFaults(t *testing.T, newWorld func(*testing.T) *world, kind, origin str
 		t.Fatalf("%s, %s without a fault: %+v %q", kind, origin, got, w.site.notices)
 	}
 	t.Logf("%s, %s: %s", kind, origin, strings.Join(calls, " "))
+	if stored := slices.Index(calls, "MarkPostPublished"); !slices.Contains([]string{"Publish", "Ask"}, calls[stored-1]) {
+		t.Fatalf("%s comes between the answer of the platform and PUBLISHED", calls[stored-1])
+	}
 	var cases []fault
 	for n := range calls {
 		for _, k := range []faultKind{dieBefore, dieAfter, failUnwritten, writeThenFail, writeTwice} {

@@ -147,6 +147,20 @@ func TestDuplicateJobs(t *testing.T) {
 			<-run.ended
 			w.wantRest(post.ID, sentOnce, noticePublished)
 		})
+		t.Run("the post was queued again meanwhile", func(t *testing.T) {
+			w := newWorld(t)
+			post, p := w.duePost(w.page, nil), w.healthy()
+			old := w.queued(p)
+			next := old
+			next.RunID = "the next run"
+			w.force(post.ID, domain.PostStatusQueued, next.RunID, false)
+			before := w.state(post.ID)
+			if err := p.ProcessJob(w.ctx, old); err != nil || w.state(post.ID) != before || len(w.site.requests) != 0 {
+				t.Fatalf("%v, the post became %s", err, w.state(post.ID))
+			}
+			_ = p.ProcessJob(w.ctx, next)
+			w.wantRest(post.ID, sentOnce, noticePublished)
+		})
 		t.Run("the post waits for approval again", func(t *testing.T) { // case E
 			w := newWorld(t)
 			post, p := w.duePost(w.page, nil), w.healthy()
@@ -250,6 +264,9 @@ func TestLateAnswers(t *testing.T) {
 			if got := w.state(post.ID); got != before {
 				t.Fatalf("a late failure changed the post\n got %s\nwant %s", got, before)
 			}
+			if !strings.Contains(w.logs.String(), "the failure of this run is ignored") {
+				t.Fatalf("log %s", w.logs.String())
+			}
 		})
 		t.Run("published after a cancel", func(t *testing.T) {
 			w, post, _, run := arrange(t, accepted)
@@ -266,7 +283,7 @@ func TestLateAnswers(t *testing.T) {
 			if err := w.store.CancelPost(w.ctx, post.ID); err != nil {
 				t.Fatal(err)
 			}
-			at := len(run.by.log()) + 1 // after the log of the request
+			at := len(run.by.log())
 			run.by.mu.Lock()
 			run.by.fault = fault{kind: writeThenFail, at: at}
 			run.by.mu.Unlock()
@@ -437,6 +454,197 @@ func TestRecoveryTellsTheOperators(t *testing.T) {
 	})
 }
 
+// The database takes a change, then goes away before it has confirmed it. Recovery does not find the post any more, so the
+// process that made the change tells about it, once.
+func TestAnEndingIsToldAlthoughTheDatabaseIsGone(t *testing.T) {
+	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
+		for name, tc := range map[string]struct {
+			answer publishScript
+			write  string
+			want   resting
+			notice string
+			poll   bool
+		}{
+			"published":              {isOut, "MarkPostPublished", resting{domain.PostStatusPublished, false, 0}, "⚠️ Đã đăng", false},
+			"refused":                {reply(domain.PublishResult{}, refusal{code: 9}), "MarkPostFailedOrRetry", refusedNone, noticeFailed, false},
+			"unclear":                {reset, "MarkPostFailedOrRetry", unknownNone, noticeUnknown, false},
+			"published after a poll": {isOut, "MarkPostPublished", resting{domain.PostStatusPublished, false, 0}, "⚠️ Đã đăng", true},
+			"dead after a poll":      {died(refusal{code: 8}), "MarkPostFailedOrRetry", refusedNone, noticeFailed, true},
+		} {
+			t.Run(name, func(t *testing.T) {
+				w := newWorld(t)
+				w.site.publish = tc.answer
+				comments := func(p *domain.Post) { p.Comments = []domain.PostComment{{Content: "one"}} }
+				p := w.process(fault{kind: writeThenDown, name: tc.write})
+				var id string
+				if tc.poll {
+					id = w.waiting(comments).ID
+					p.Poll(w.ctx, func() {})
+				} else {
+					id = w.duePost(w.page, comments).ID
+					if err := w.sendNow(p, id); err == nil || strings.Contains(err.Error(), errInjected.Error()) {
+						t.Fatalf("answer %v", err)
+					}
+				}
+				w.wantRest(id, tc.want, tc.notice)
+				w.settle(id)
+				w.wantRest(id, tc.want, tc.notice)
+				if len(w.site.comments) != 0 {
+					t.Fatalf("comments %v although nobody can store them", w.site.comments)
+				}
+			})
+		}
+		t.Run("recovery", func(t *testing.T) {
+			w := newWorld(t)
+			cut, lost := w.duePost(w.page, nil), w.duePost(w.page, nil)
+			w.force(cut.ID, domain.PostStatusProcessing, "run", false)
+			w.force(lost.ID, domain.PostStatusQueued, "run", false)
+			w.age(11 * time.Minute)
+			if err := w.process(fault{kind: writeThenDown, name: "RecoverRuns"}).RecoverAll(w.ctx); err == nil {
+				t.Fatal("set-up: no error")
+			}
+			if w.jobs() != 1 || !slices.Equal(w.site.notices, []string{noticeUnknown}) {
+				t.Fatalf("%d jobs, notices %q", w.jobs(), w.site.notices)
+			}
+		})
+	})
+}
+
+// A run that cannot start leaves the post QUEUED, and says so: its job has to be pushed.
+func TestARunThatCannotStart(t *testing.T) {
+	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
+		for _, call := range []string{"GetChannelByID", "StartPost"} {
+			t.Run(call, func(t *testing.T) {
+				w := newWorld(t)
+				post := w.duePost(w.page, nil)
+				if err := w.sendNow(w.process(fault{kind: failUnwritten, name: call}), post.ID); !errors.Is(err, worker.ErrNotStarted) {
+					t.Fatalf("answer %v", err)
+				}
+				if got := w.read(post.ID); got.Status != domain.PostStatusQueued || len(w.site.notices) != 0 {
+					t.Fatalf("%s, notices %q", w.state(post.ID), w.site.notices)
+				}
+				w.settle(post.ID)
+				w.wantRest(post.ID, sentOnce, noticePublished)
+			})
+		}
+	})
+}
+
+// Requests that wait for the result: their number is limited, and an adapter that panics costs one post, not the API.
+func TestDirectRuns(t *testing.T) {
+	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
+		t.Run("a place is given back", func(t *testing.T) {
+			w := newWorld(t)
+			sending, answer := make(chan struct{}), make(chan struct{})
+			p := w.healthy(func(l *worker.Limits) { l.DirectRuns = 1 })
+			w.site.publish = func(ctx context.Context, req domain.PublishRequest, accept func() string) (*domain.PublishResult, error) {
+				close(sending)
+				<-answer
+				return stepWith(accept(), nil)
+			}
+			first := make(chan error)
+			go func(id string) { first <- w.sendNow(p, id) }(w.duePost(w.page, nil).ID)
+			<-sending
+			if err := w.sendNow(p, w.duePost(w.page, nil).ID); !errors.Is(err, worker.ErrNotStarted) {
+				t.Fatalf("a second run: %v", err)
+			}
+			close(answer)
+			if err := <-first; err != nil {
+				t.Fatal(err)
+			}
+			w.site.publish = nil
+			if err := w.sendNow(p, w.duePost(w.page, nil).ID); err != nil {
+				t.Fatalf("a run after the first has ended: %v", err)
+			}
+		})
+		t.Run("a panic", func(t *testing.T) {
+			w := newWorld(t)
+			post, p := w.duePost(w.page, nil), w.healthy(func(l *worker.Limits) { l.DirectRuns = 1 })
+			w.site.publish = func(context.Context, domain.PublishRequest, func() string) (*domain.PublishResult, error) {
+				panic("the answer was token-1")
+			}
+			if err := w.sendNow(p, post.ID); err == nil || strings.Contains(err.Error(), "token-1") {
+				t.Fatalf("answer %v", err)
+			}
+			if log := w.logs.String(); !strings.Contains(log, "Publishing a post panicked") || strings.Contains(log, "token-1") {
+				t.Fatalf("log %s", log)
+			}
+			w.site.publish = nil
+			if err := w.sendNow(p, w.duePost(w.page, nil).ID); err != nil {
+				t.Fatalf("the next post: %v", err)
+			}
+			w.settle(post.ID)
+			w.wantRest(post.ID, resting{domain.PostStatusFailed, true, 1}, noticePublished, noticeUnknown)
+		})
+	})
+}
+
+// A started worker recovers and polls by itself, again and again.
+func TestStartedWorker(t *testing.T) {
+	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
+		eventually := func(t *testing.T, done func() bool, state func() string) {
+			t.Helper()
+			for end := time.Now().Add(5 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("still %s", state())
+				}
+			}
+		}
+		run := func(w *world, f fault, change func(*worker.Limits)) *process {
+			w.every = 10 * time.Millisecond
+			p := w.process(f, change)
+			ctx, stop := context.WithCancel(w.ctx)
+			p.Start(ctx)
+			w.t.Cleanup(func() { stop(); p.Stop() })
+			return p
+		}
+		t.Run("recovers and polls", func(t *testing.T) {
+			w := newWorld(t)
+			w.site.publish = isOut
+			run(w, fault{at: -1}, func(l *worker.Limits) { l.RecoverFirst, l.RecoverEvery = 10*time.Millisecond, 10*time.Millisecond })
+			for range 2 { // the loops go on after the first round
+				lost, waiting := w.duePost(w.page, nil), w.waiting(nil)
+				w.force(lost.ID, domain.PostStatusQueued, "run", false)
+				w.age(11 * time.Minute)
+				for _, p := range []*domain.Post{lost, waiting} {
+					eventually(t, func() bool { return w.read(p.ID).Status == domain.PostStatusPublished }, func() string { return w.state(p.ID) })
+				}
+			}
+		})
+		t.Run("waits longer after an error", func(t *testing.T) {
+			w := newWorld(t)
+			p := run(w, fault{kind: failUnwritten, name: "RecoverRuns"}, func(l *worker.Limits) { l.RecoverFirst, l.RecoverEvery = 10*time.Millisecond, time.Hour })
+			eventually(t, func() bool {
+				n := 0
+				for _, call := range p.log() {
+					if call == "RecoverRuns" {
+						n++
+					}
+				}
+				return n >= 2
+			}, func() string { return strings.Join(p.log(), " ") })
+		})
+	})
+}
+
+// The scan has claimed the posts, but their jobs cannot be pushed: they are tried again soon.
+func TestScanWithoutAQueue(t *testing.T) {
+	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
+		w := newWorld(t)
+		post, queue := w.duePost(w.page, nil), w.queue
+		w.queue = redis.NewClient("invalid-address", "", 0)
+		w.healthy().sched.ScanAndEnqueueDuePosts(w.ctx)
+		got := w.read(post.ID)
+		if got.Status != domain.PostStatusFailed || got.RetryCount != 0 || got.NextRetryAt == nil || time.Until(*got.NextRetryAt) > time.Minute || !strings.HasPrefix(got.LastErrorMessage, "redis enqueue error") {
+			t.Fatalf("stored %s", w.state(post.ID))
+		}
+		w.queue = queue
+		if got := w.settle(post.ID); got.Status != domain.PostStatusPublished || len(w.site.public) != 1 || !slices.Equal(w.site.notices, []string{noticePublished}) {
+			t.Fatalf("%s, notices %q", w.state(post.ID), w.site.notices)
+		}
+	})
+}
+
 // Shutdown: the signal ends the loops; a run gets time to finish, then it is cut and still stores how it ended.
 func TestStop(t *testing.T) {
 	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
@@ -489,7 +697,7 @@ func TestStop(t *testing.T) {
 			if !strings.Contains(w.site.texts[0], "PostPilot bị ngắt giữa lúc đăng") {
 				t.Fatalf("notice %q", w.site.texts[0])
 			}
-			if err := p.PublishDirect(w.ctx, w.read(post.ID)); !errors.Is(err, worker.ErrNoSlot) {
+			if err := p.PublishDirect(w.ctx, w.read(post.ID)); !errors.Is(err, worker.ErrNotStarted) {
 				t.Fatalf("a stopped process took a run: %v", err)
 			}
 		})
@@ -542,6 +750,28 @@ func TestStop(t *testing.T) {
 				w.wantEnd(post.ID, ends{status: domain.PostStatusPublished, retries: 1, retryIn: -time.Minute, notice: noticePublished}) // the plan it came from stays
 			})
 		}
+		t.Run("a question the platform answers in time counts", func(t *testing.T) {
+			w := newWorld(t)
+			post := w.waiting(nil)
+			asking, answer := make(chan struct{}), make(chan struct{})
+			w.site.publish = func(ctx context.Context, req domain.PublishRequest, accept func() string) (*domain.PublishResult, error) {
+				close(asking)
+				select {
+				case <-answer:
+					return isOut(ctx, req, accept)
+				case <-ctx.Done():
+					return stepWith("", ctx.Err())
+				}
+			}
+			p := w.healthy()
+			ctx, stop := context.WithCancel(w.ctx)
+			p.PollTick(ctx)
+			<-asking
+			stop()
+			time.AfterFunc(50*time.Millisecond, func() { close(answer) })
+			p.Stop()
+			w.wantEnd(post.ID, ends{status: domain.PostStatusPublished, notice: noticePublished})
+		})
 		t.Run("a question cut by the stop is asked again", func(t *testing.T) {
 			w := newWorld(t)
 			post := w.waiting(nil)

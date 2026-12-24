@@ -16,7 +16,7 @@ type Limits struct {
 	RecoverFirst time.Duration // first recovery after the start and after a database error: living runs renew first
 	Ages         domain.RecoveryAges
 
-	Outcome time.Duration // storing how a run ended, repeated until then
+	Outcome time.Duration // storing how a run ended, repeated until then; longer than the store waits for a lock
 	Stop    time.Duration // running runs may go on this long after Stop; then they are cut, and Outcome starts
 
 	PollPlaces int           // workspaces polled at once
@@ -46,9 +46,10 @@ var DefaultLimits = Limits{
 	CommentDelays: []time.Duration{2 * time.Second, 8 * time.Second, 20 * time.Second},
 }
 
-// APILimits are the production limits of the API process, which has 30 s to stop.
+// APILimits are the production limits of the API process. It has 30 s to stop: 10 s for runs, 10 s for their outcomes,
+// and at the same time 20 s for refreshed credentials.
 func APILimits() Limits {
 	l := DefaultLimits
-	l.Stop, l.Outcome = 10*time.Second, 5*time.Second
+	l.Stop = 10 * time.Second
 	return l
 }

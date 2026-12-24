@@ -73,6 +73,8 @@ type PublishRequest struct {
 
 // PublishResult contains the outcome after an adapter publishes a post to the target platform.
 type PublishResult struct {
+	// ExternalPostID says that the post is public now: nobody asks about it again. An id that is known while the platform
+	// is still working belongs into the handle.
 	ExternalPostID string
 	Steps          []PublishStepOutcome
 	FinalRateLimit RateLimitUsage

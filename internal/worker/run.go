@@ -82,13 +82,17 @@ func persist(ctx context.Context, write func(context.Context) error) error {
 	}
 }
 
+// errNotRecorded is what the caller learns when an outcome could not be stored. The cause is logged.
+var errNotRecorded = errors.New("the result of publishing could not be recorded")
+
 // publish runs the post once, from the run it is queued in to a stored outcome. ctx ends only when the process has to
-// stop. domain.ErrRunConflict means that the post was started or changed by someone else.
+// stop. domain.ErrRunConflict means that the post was started or changed by someone else, ErrNotStarted that it is still
+// QUEUED.
 func (p *Processor) publish(ctx context.Context, queued *domain.Post) error {
 	// Before the start, so that a post whose channel cannot be read stays QUEUED instead of being cut.
 	channel, err := p.store.GetChannelByID(ctx, queued.ChannelID)
 	if err != nil {
-		return fmt.Errorf("load channel %s: %w", queued.ChannelID, err)
+		return fmt.Errorf("%w: load channel %s: %w", ErrNotStarted, queued.ChannelID, err)
 	}
 	r := &run{id: domain.NewRunID(), next: domain.NewRunID(), channel: *channel}
 	alive := time.Now()
@@ -97,8 +101,10 @@ func (p *Processor) publish(ctx context.Context, queued *domain.Post) error {
 	if err := persist(starting, func(ctx context.Context) (err error) {
 		r.post, err = p.store.StartPost(ctx, queued.ID, queued.PublishRun, r.id)
 		return err
-	}); err != nil {
+	}); errors.Is(err, domain.ErrRunConflict) || errors.Is(err, domain.ErrPostNotFound) {
 		return err
+	} else if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotStarted, err)
 	}
 	r.attempt = r.post.RetryCount + 1
 
@@ -110,16 +116,18 @@ func (p *Processor) publish(ctx context.Context, queued *domain.Post) error {
 	publisher, token, end := p.prepare(running, r)
 	if end == nil {
 		outcome, err := p.call(running, r, publisher, token)
-		p.recordUsage(ctx, r, outcome)
-		p.recordSteps(ctx, r, outcome)
 		if isPublished(outcome) {
 			stopRenewing()
-			rec, err := p.storePublished(ctx, r, outcome.ExternalPostID)
-			if err == nil && rec.Changed {
-				p.announce(ctx, r, publisher, token, outcome.ExternalPostID, rec.Held)
+			rec, err := p.storePublished(ctx, r, outcome.ExternalPostID) // first of all: a process that ends now would lose it
+			p.recordUsage(ctx, r, outcome)
+			p.recordSteps(ctx, r, outcome)
+			if rec.Changed {
+				p.announce(ctx, r, publisher, token, outcome.ExternalPostID, commentsHeld(rec, err))
 			}
 			return err
 		}
+		p.recordUsage(ctx, r, outcome)
+		p.recordSteps(ctx, r, outcome)
 		end = p.judge(running, r, outcome, err)
 	}
 	stopRenewing()
@@ -410,13 +418,16 @@ func (p *Processor) refused(running context.Context, r *run, outcome *domain.Pub
 }
 
 // fail stores an ending and tells the operators. When it cannot be stored the post stays PROCESSING, and recovery ends
-// it with its own alert.
+// it with its own alert; when it may have been stored they are told here, because then nobody else would.
 func (p *Processor) fail(ctx context.Context, r *run, end *ending) error {
 	end.store.NewRun = r.next
 	storing, cancel := p.outliving(ctx)
 	defer cancel()
+	maybeStored := false
 	err := persist(storing, func(ctx context.Context) error {
-		return p.store.MarkPostFailedOrRetry(ctx, r.post.ID, r.id, end.store)
+		err := p.store.MarkPostFailedOrRetry(ctx, r.post.ID, r.id, end.store)
+		maybeStored = maybeStored || errors.Is(err, domain.ErrMaybeStored)
+		return err
 	})
 	if errors.Is(err, domain.ErrRunConflict) {
 		p.logger.Warn("The post has moved on; the failure of this run is ignored", "post_id", r.post.ID, "error", end.err)
@@ -424,10 +435,14 @@ func (p *Processor) fail(ctx context.Context, r *run, end *ending) error {
 	}
 	if err != nil {
 		p.logger.Error("Could not store how the run ended; recovery will end it", "post_id", r.post.ID, "outcome", end.store.Message, "error", err)
-		return end.err
-	}
-	if end.store.NextRetryAt != nil {
+		if !maybeStored {
+			return end.err
+		}
+	} else if end.store.NextRetryAt != nil {
 		p.logger.Warn("The post is tried again later", "post_id", r.post.ID, "attempt", r.attempt, "max_retries", r.post.MaxRetries, "next_retry_at", end.store.NextRetryAt, "error", end.err)
+	}
+	if end.alert == alertFailed && r.post.HasPublishHandle() && !end.store.DropHandle && !isDisconnected(end.reason) {
+		end.alert = alertUnknown // the publication an earlier attempt has opened may still come out
 	}
 	telling, cancel := p.outliving(ctx)
 	defer cancel()
@@ -450,11 +465,15 @@ func (p *Processor) await(ctx context.Context, r *run) error {
 	})
 	if err != nil {
 		p.logger.Error("Could not store that the platform is working on the post", "post_id", r.post.ID, "error", err)
+		if !errors.Is(err, domain.ErrRunConflict) {
+			return errNotRecorded
+		}
 	}
 	return err
 }
 
-// storePublished stores a post that is on the platform. Only the caller that made the change announces it.
+// storePublished stores a post that is on the platform. Only the caller that made the change announces it, or may have
+// made it: with an error the record is that of a try that may have been stored.
 func (p *Processor) storePublished(ctx context.Context, r *run, externalPostID string) (domain.PublishRecord, error) {
 	pub := domain.Publication{Run: r.id, NewRun: r.next, ExternalPostID: externalPostID, PublishedAt: time.Now().UTC()}
 	storing, cancel := p.outliving(ctx)
@@ -471,7 +490,7 @@ func (p *Processor) storePublished(ctx context.Context, r *run, externalPostID s
 	}
 	if err != nil {
 		p.logger.Error("The post is on the platform but could not be stored as PUBLISHED", "post_id", r.post.ID, "external_post_id", externalPostID, "error", err)
-		return rec, err
+		return lost, errNotRecorded
 	}
 	if externalPostID != "" && rec.ExternalPostID != externalPostID {
 		p.logger.Error("The post is on the platform twice", "post_id", r.post.ID, "stored_external_post_id", rec.ExternalPostID, "external_post_id", externalPostID)
@@ -479,17 +498,23 @@ func (p *Processor) storePublished(ctx context.Context, r *run, externalPostID s
 	return rec, nil
 }
 
-// announce posts the comments of a post that has just been published and tells the operators. held: nobody changed the
-// post while it was being published.
-func (p *Processor) announce(ctx context.Context, r *run, publisher domain.PublisherPort, token, externalPostID string, held bool) {
+// commentsHeld says why the comments of a published post are not sent; nil: they are.
+func commentsHeld(rec domain.PublishRecord, notStored error) error {
+	if notStored == nil && !rec.Held {
+		return errCommentsHeld // someone cancelled, edited or resent the post meanwhile: a person decides
+	}
+	return notStored
+}
+
+// announce posts the comments of a post that has just been published, unless they are held, and tells the operators.
+func (p *Processor) announce(ctx context.Context, r *run, publisher domain.PublisherPort, token, externalPostID string, held error) {
 	p.logger.Info("Successfully published post to channel",
 		"platform", r.channel.Platform, "post_id", r.post.ID, "channel_id", r.channel.ExternalID, "external_post_id", externalPostID)
 	var posted int
 	var failures []commentFailure
 	switch {
-	case !held:
-		// Someone cancelled, edited or resent the post meanwhile: a person decides about its comments.
-		failures = p.refuseComments(ctx, r.post, errCommentsHeld)
+	case held != nil:
+		failures = p.refuseComments(ctx, r.post, held)
 	case externalPostID == "":
 		failures = p.refuseComments(ctx, r.post, errCommentsNoID)
 	default:

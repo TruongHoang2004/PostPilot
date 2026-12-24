@@ -263,16 +263,17 @@ sequenceDiagram
         end
 
         Worker->>Redis: Worker Pool (4 FAST + 2 HEAVY goroutines) gọi BRPOP
+        Worker->>DB: StartPost: QUEUED -> PROCESSING với publish_run mới; job không khớp publish_run thì bỏ
         Worker->>Redis: Kiểm tra Rate-Limit cache (postpilot:ratelimit:channel:<id>)
         alt Rate Limit >= 80% (Ngưỡng bảo vệ Kênh)
             Worker->>DB: Hoãn bài viết 5 phút (status='FAILED', next_retry_at = NOW() + 5m)
         else Rate Limit < 80% (An toàn)
-            Worker->>DB: StartPost: QUEUED -> PROCESSING với publish_run mới; job không khớp publish_run thì bỏ
             Worker->>DB: Lấy Channel Token qua app/credentials (làm mới nếu sắp hết hạn)
             Worker->>Port: PublisherRegistry.Get(channel.Platform) -> Publish(ctx, PublishRequest)
             Port-->>Worker: Phản hồi PublishResult (ExternalPostID, Steps, RateLimitUsage)
+            Worker->>DB: Đánh dấu status='PUBLISHED' trước mọi việc khác
             Worker->>Redis: SETEX cập nhật chỉ số Rate-Limit (TTL 900s)
-            Worker->>DB: Lưu publish_logs, cập nhật rate_limit_* & đánh dấu status='PUBLISHED'
+            Worker->>DB: Lưu publish_logs, cập nhật rate_limit_*
         else Nền tảng còn đang xử lý (PublishResult.Pending)
             Worker->>DB: status='AWAITING_PLATFORM', giữ publish handle; vòng hỏi lại tiếp tục từ đây
         else Không rõ bài đã lên hay chưa (mất kết nối sau khi gửi)
@@ -302,8 +303,8 @@ stateDiagram-v2
     FAILED --> QUEUED : publish-now (bài chưa rõ kết quả cần resend=true)
     SCHEDULED --> CANCELLED : POST /api/v1/posts/{id}/cancel (Post.CanCancel)
     FAILED --> CANCELLED : POST /api/v1/posts/{id}/cancel (Post.CanCancel)
-    QUEUED --> PROCESSING : Worker BRPOP từ Redis (Rate Limit < 80%)
-    QUEUED --> FAILED : Rate Limit >= 80% (Tự động hẹn next_retry_at + 5 phút)
+    QUEUED --> PROCESSING : Worker BRPOP từ Redis (StartPost)
+    PROCESSING --> FAILED : Rate Limit >= 80% (Tự động hẹn next_retry_at + 5 phút)
     PROCESSING --> PUBLISHED : PublisherPort trả về ExternalPostID thành công
     PROCESSING --> AWAITING_PLATFORM : Nền tảng đã nhận đủ và còn xử lý
     AWAITING_PLATFORM --> PUBLISHED : Hỏi lại, nền tảng xác nhận bài đã lên
@@ -331,10 +332,10 @@ stateDiagram-v2
   - `Store.ClaimPoll` giữ bài trong 2 phút (`next_poll_at`), nên hai worker không hỏi cùng một bài và một worker chết tự mất quyền giữ.
   - Hỏi mỗi 30 giây trong 10 phút đầu, mỗi 2 phút đến hết giờ đầu, sau đó mỗi 10 phút. Sau 24 giờ hỏi thêm một lần, rồi chuyển `FAILED`, chưa rõ kết quả.
   - Kênh mất kết nối thì chỉ chờ, không gọi nền tảng; kết nối lại trong 24 giờ thì hỏi tiếp.
-- **Publish handle** (`posts.encrypted_publish_handle`) là mã nhận dạng lần đăng đang mở ở nền tảng, ví dụ `publish_id` hay địa chỉ upload. Còn handle thì mọi lượt sau chỉ hỏi hoặc tiếp tục lần đăng đó, không tạo lần đăng mới, nên `publish-now` không cần `resend=true`. Giá trị của handle là bí mật: worker xoá chúng khỏi lỗi, `publish_logs`, log và thông báo.
+- **Publish handle** (`posts.encrypted_publish_handle`) là mã nhận dạng lần đăng đang mở ở nền tảng, ví dụ `publish_id` hay địa chỉ upload. Còn handle thì mọi lượt sau chỉ hỏi hoặc tiếp tục lần đăng đó, không tạo lần đăng mới, nên `publish-now` không cần `resend=true`. Giá trị của handle là bí mật: worker xoá chúng, và các phần dài của địa chỉ (đường dẫn, tham số), khỏi lỗi, `publish_logs`, log và thông báo.
 - **Adapter của nền tảng hoàn tất sau** gọi `PublishRequest.SaveHandle` trước yêu cầu đầu tiên có thể làm bài công khai, hoặc ngay sau câu trả lời nếu nền tảng chỉ cho mã ở đó, và dừng khi lưu lỗi. Kết quả trả về bằng `Pending`, `PublishedWithoutID` hoặc `Dead`; trả `domain.ErrOutcomeUnknown` khi nền tảng không còn biết lần đăng.
 - **Adapter** bọc lỗi bằng `domain.NothingPublic` khi chắc chắn chưa có gì công khai (không kết nối được, hoặc lỗi ở bước tải ảnh/video trước yêu cầu đăng). Mọi lỗi không rõ khác sau khi đã gửi được coi là chưa rõ kết quả.
-- **Tắt tiến trình.** Tín hiệu dừng chỉ ngắt các vòng lặp. Lượt đang chạy có thêm 25 giây ở worker (10 giây ở API), sau đó bị ngắt và vẫn ghi được kết quả.
+- **Tắt tiến trình.** Tín hiệu dừng chỉ ngắt các vòng lặp. Lượt đang chạy có thêm 25 giây ở worker (10 giây ở API), sau đó bị ngắt và có 10 giây để ghi kết quả.
 
 ### Bài soạn sẵn & xoá mềm sau khi đăng
 

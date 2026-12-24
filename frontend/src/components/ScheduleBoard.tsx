@@ -213,7 +213,8 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   const remove = async (ref: Ref) => {
     const item = contentOf(ref);
     const post = ref.kind === "post" ? visible.find(p => p.id === ref.id) : undefined;
-    if (!item || (post && !isCancellable(post))) { refuse("Bài đã đăng không xoá được từ lịch."); return; }
+    if (!item) return;
+    if (post && !isCancellable(post)) { refuse(`Bài “${postStateLabel(post)}” không xoá được từ lịch.`); return; }
     if (!await confirm({ title: "Xoá bài", message: `Xoá “${label(item).slice(0, 60)}”? ${post?.publication_unconfirmed ? "Bài có thể đã lên Facebook, xoá ở đây không gỡ bài đó." : "Các bản sao khác không bị ảnh hưởng."}`, confirmText: "Xoá", variant: "danger" })) return;
     void run("Đã xoá.", async () => {
       if (!post) return api.deleteLibraryItem(ref.id);

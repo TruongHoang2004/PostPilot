@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"maps"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -69,26 +71,59 @@ func (p *Processor) saveHandle(ctx context.Context, r *run) func(domain.PublishH
 // secrets are the handle values of a run in every spelling an answer or an error may repeat them in.
 type secrets struct{ spellings []string }
 
+// minSecretPart is the length from which a part of an address counts as a secret: shorter ones are ordinary words.
+const minSecretPart = 12
+
 func (s *secrets) add(handle domain.PublishHandle) {
 	for _, value := range handle {
-		if value == "" {
-			continue
-		}
-		quoted, _ := json.Marshal(value)
-		inJSON := strings.Trim(string(quoted), `"`)
-		var plain strings.Builder
-		encoder := json.NewEncoder(&plain)
-		encoder.SetEscapeHTML(false)
-		_ = encoder.Encode(value)
-		for _, spelling := range []string{value, url.QueryEscape(value), url.PathEscape(value), inJSON,
-			strings.Trim(strings.TrimSpace(plain.String()), `"`), strings.ReplaceAll(value, "/", `\/`)} {
-			if !slices.Contains(s.spellings, spelling) {
-				s.spellings = append(s.spellings, spelling)
+		for _, part := range secretParts(value) {
+			for _, spelling := range spellings(part) {
+				if spelling != "" && !slices.Contains(s.spellings, spelling) {
+					s.spellings = append(s.spellings, spelling)
+				}
 			}
 		}
 	}
 	// Longest first: one value may be part of another.
 	slices.SortFunc(s.spellings, func(a, b string) int { return len(b) - len(a) })
+}
+
+// secretParts are the value itself and, of an address, what may give access without the rest: the path with its query,
+// long path segments and long query values.
+func secretParts(value string) []string {
+	parts := []string{value}
+	address, err := url.Parse(value)
+	if err != nil || address.Host == "" {
+		return parts
+	}
+	candidates := append(strings.Split(address.EscapedPath(), "/"), address.RequestURI(), address.RawQuery)
+	for _, values := range address.Query() {
+		candidates = append(candidates, values...)
+	}
+	for _, part := range candidates {
+		if len(part) >= minSecretPart {
+			parts = append(parts, part)
+		}
+	}
+	return parts
+}
+
+func spellings(value string) []string {
+	quoted, _ := json.Marshal(value)
+	var plain strings.Builder
+	encoder := json.NewEncoder(&plain)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(value)
+	inQuery, inPath := url.QueryEscape(value), url.PathEscape(value)
+	return []string{value, inQuery, inPath, lowerEscapes(inQuery), lowerEscapes(inPath), html.EscapeString(value),
+		strings.Trim(string(quoted), `"`), strings.Trim(strings.TrimSpace(plain.String()), `"`), strings.ReplaceAll(value, "/", `\/`)}
+}
+
+var percentEscape = regexp.MustCompile("%[0-9A-F]{2}")
+
+// lowerEscapes spells %2F as %2f.
+func lowerEscapes(escaped string) string {
+	return percentEscape.ReplaceAllStringFunc(escaped, strings.ToLower)
 }
 
 func (s *secrets) clean(text string) string {
@@ -106,7 +141,8 @@ func (s *secrets) cleanResult(outcome *domain.PublishResult) *domain.PublishResu
 	cleaned.Steps = slices.Clone(outcome.Steps)
 	for i := range cleaned.Steps {
 		step := &cleaned.Steps[i]
-		step.RequestSummary, step.RawResponse, step.Error = s.clean(step.RequestSummary), s.clean(step.RawResponse), s.cleanError(step.Error)
+		step.Action, step.RequestSummary, step.RawResponse = s.clean(step.Action), s.clean(step.RequestSummary), s.clean(step.RawResponse)
+		step.Error = s.cleanError(step.Error)
 	}
 	return &cleaned
 }

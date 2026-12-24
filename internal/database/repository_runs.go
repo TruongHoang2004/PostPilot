@@ -42,7 +42,10 @@ func (s *PostgresStore) updatePost(ctx context.Context, query string, args ...an
 	if err != nil {
 		return 0, err
 	}
-	return n, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("%w: %w", domain.ErrMaybeStored, err)
+	}
+	return n, nil
 }
 
 // postInRun returns the post if it has the given status and run id.
@@ -67,12 +70,14 @@ func (s *PostgresStore) QueuePost(ctx context.Context, postID, from string, at t
 		return nil, domain.ErrPostNotFound
 	}
 	run := domain.NewRunID()
-	if _, err := s.updatePost(ctx, `UPDATE posts SET status = 'QUEUED', publish_run = $1, scheduled_at = $2, updated_at = NOW()
+	_, updateErr := s.updatePost(ctx, `UPDATE posts SET status = 'QUEUED', publish_run = $1, scheduled_at = $2, updated_at = NOW()
 		WHERE id = $3::uuid AND organization_id = $4 AND status IN ('SCHEDULED', 'FAILED') AND publish_run = $5`,
-		run, at, postID, TenantFromContext(ctx).OrganizationID, from); err != nil {
-		return nil, err
+		run, at, postID, TenantFromContext(ctx).OrganizationID, from)
+	post, err := s.postInRun(ctx, postID, domain.PostStatusQueued, run) // it is, also when only the answer was lost
+	if err != nil && updateErr != nil {
+		return nil, updateErr
 	}
-	return s.postInRun(ctx, postID, domain.PostStatusQueued, run)
+	return post, err
 }
 
 // StartPost starts the run a post is queued in and returns the post as it will be published. queued is the run id the
@@ -326,11 +331,12 @@ func recoverStep(ctx context.Context, tx *sql.Tx, orgID, where, set string, args
 	return posts, rows.Err()
 }
 
-// committedOf returns the posts whose change is in the database although the commit failed with cause.
+// committedOf returns the posts whose change is in the database although the commit failed with cause. A post that cannot
+// be read counts too: an alert too many is better than a post that ends without one.
 func (s *PostgresStore) committedOf(ctx context.Context, recovered []domain.RecoveredPost, cause error) ([]domain.RecoveredPost, error) {
 	var kept []domain.RecoveredPost
 	for _, r := range recovered {
-		if _, err := s.postInRun(ctx, r.Post.ID, r.Post.Status, r.Post.PublishRun); err == nil {
+		if _, err := s.postInRun(ctx, r.Post.ID, r.Post.Status, r.Post.PublishRun); !errors.Is(err, domain.ErrRunConflict) && !errors.Is(err, domain.ErrPostNotFound) {
 			kept = append(kept, r)
 		}
 	}

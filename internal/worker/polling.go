@@ -175,15 +175,16 @@ func (p *Processor) ask(ctx context.Context, awaiting *domain.AwaitingPost) (ann
 		calling, cancel := context.WithTimeout(ctx, p.limits.PollCall)
 		outcome, err = p.call(calling, r, publisher, token)
 		cancel()
-		p.recordUsage(ctx, r, outcome)
 		if isPublished(outcome) {
-			p.recordSteps(ctx, r, outcome)
 			rec, err := p.storePublished(ctx, r, outcome.ExternalPostID)
-			if err != nil || !rec.Changed {
+			p.recordUsage(ctx, r, outcome)
+			p.recordSteps(ctx, r, outcome)
+			if !rec.Changed {
 				return nil
 			}
-			return func() { p.announce(ctx, r, publisher, token, outcome.ExternalPostID, rec.Held) }
+			return func() { p.announce(ctx, r, publisher, token, outcome.ExternalPostID, commentsHeld(rec, err)) }
 		}
+		p.recordUsage(ctx, r, outcome)
 		end = p.judge(ctx, r, outcome, err)
 	}
 	if end.lost != nil {

@@ -15,6 +15,9 @@ import (
 // ErrRunConflict: the post is not in the run the caller names any more.
 var ErrRunConflict = errors.New("post was started or changed by someone else")
 
+// ErrMaybeStored: the change of a post was sent, but the database did not confirm it.
+var ErrMaybeStored = errors.New("the change may not have been stored")
+
 // ErrPostNotFound: the workspace has no such post.
 var ErrPostNotFound = errors.New("post not found")
 

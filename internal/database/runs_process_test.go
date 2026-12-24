@@ -37,6 +37,7 @@ const (
 	failUnwritten           // the call fails without an effect
 	writeThenFail           // the call takes effect and reports an error
 	writeTwice              // the effect happens twice, as when database/sql repeats a statement
+	writeThenDown           // as writeThenFail, and from then on the database does not answer this process
 )
 
 var faultNames = map[faultKind]string{noFault: "no fault", dieBefore: "die before", dieAfter: "die after", failUnwritten: "fail without writing", writeThenFail: "write, then fail", writeTwice: "write twice"}
@@ -47,7 +48,10 @@ type fault struct {
 	name string // instead of at: every call with this name
 }
 
-var errInjected = errors.New("injected failure")
+var (
+	errInjected = errors.New("injected failure")
+	errLost     = fmt.Errorf("%w: %w", domain.ErrMaybeStored, errInjected) // of a write that has taken effect
+)
 
 // faults decides the fate of every call of one process.
 type faults struct {
@@ -57,6 +61,7 @@ type faults struct {
 	dead  chan struct{} // closed when the process is gone
 	over  chan struct{} // closed when the test ends
 	gone  bool
+	down  bool              // the database does not answer
 	first map[string]func() // runs once, right before the first call with this name
 }
 
@@ -68,6 +73,10 @@ func (f *faults) next(name string) faultKind {
 	if f.fault.name == name || (f.fault.name == "" && f.fault.at == n) {
 		kind = f.fault.kind
 	}
+	if f.down && !slices.Contains([]string{"Publish", "Begin", "Finish", "Ask", "Comment", "Telegram"}, name) {
+		kind = failUnwritten
+	}
+	f.down = f.down || kind == writeThenDown
 	before := f.first[name]
 	delete(f.first, name)
 	f.mu.Unlock()
@@ -116,16 +125,16 @@ func through[T any](f *faults, name string, call func() (T, error)) (T, error) {
 		f.die()
 	case failUnwritten:
 		return none, errInjected
-	case writeThenFail:
+	case writeThenFail, writeThenDown:
 		got, err := call()
 		if err != nil {
 			return got, err
 		}
 		switch any(got).(type) {
 		case domain.PublishRecord, []domain.RecoveredPost: // the stores report these together with a lost commit
-			return got, errInjected
+			return got, errLost
 		}
-		return none, errInjected
+		return none, errLost
 	case writeTwice:
 		_, _ = call()
 	}
@@ -199,6 +208,9 @@ func (s *faultyStore) ListPostComments(ctx context.Context, id string) ([]domain
 }
 func (s *faultyStore) SetPostCommentResult(ctx context.Context, id, status, ext, msg string) error {
 	return throughErr(s.f, "SetPostCommentResult", func() error { return s.real.SetPostCommentResult(ctx, id, status, ext, msg) })
+}
+func (s *faultyStore) UpdateChannelRateLimit(ctx context.Context, id string, usage domain.RateLimitUsage) error {
+	return throughErr(s.f, "UpdateChannelRateLimit", func() error { return s.real.UpdateChannelRateLimit(ctx, id, usage) })
 }
 func (s *faultyStore) InsertPublishLog(ctx context.Context, l *domain.PublishLog) error {
 	return throughErr(s.f, "InsertPublishLog", func() error { entry := *l; return s.real.InsertPublishLog(ctx, &entry) })
@@ -359,6 +371,7 @@ type world struct {
 	queue *redis.Client
 	page  *domain.Channel
 	over  chan struct{}
+	every time.Duration // between two due scans and two rounds of polling of a started process
 }
 
 var quickLimits = worker.Limits{
@@ -390,7 +403,7 @@ func onBothWorlds(t *testing.T, test func(t *testing.T, newWorld func(t *testing
 
 func newWorld(t *testing.T, db *sql.DB, store database.Store) *world {
 	t.Helper()
-	w := &world{credEnv: newCredEnv(t, db, func() database.Store { return store }), queue: redis.NewInMemoryClient(), over: make(chan struct{}),
+	w := &world{credEnv: newCredEnv(t, db, func() database.Store { return store }), queue: redis.NewInMemoryClient(), over: make(chan struct{}), every: time.Hour,
 		site: &site{kind: plain, open: map[string]int{}, comments: map[string]int{}, desc: domain.PlatformDescriptor{Platform: rotating, DisplayName: "Rotating", AccountNoun: "Account", MediaTypes: []string{domain.MediaTypeNone}, Comments: true}}}
 	t.Cleanup(func() { close(w.over) })
 	sealed, err := w.cipher.Encrypt("token")
@@ -428,7 +441,7 @@ func (w *world) process(f fault, change ...func(*worker.Limits)) *process {
 	w.t.Cleanup(chat.CloseClientConnections)
 	logger := slog.New(slog.NewTextHandler(w.logs, nil))
 	notif := notifier.NewTelegramNotifier("1:t", "-100", logger).WithAPIBase(chat.URL)
-	cfg := &config.Config{RateLimitThresholdPercent: 80, FastWorkerConcurrency: 1, HeavyWorkerConcurrency: 1, SchedulerInterval: time.Hour, TokenCheckInterval: time.Hour, HealthCheckInterval: time.Hour}
+	cfg := &config.Config{RateLimitThresholdPercent: 80, FastWorkerConcurrency: 1, HeavyWorkerConcurrency: 1, SchedulerInterval: w.every, TokenCheckInterval: time.Hour, HealthCheckInterval: time.Hour}
 	limits := quickLimits
 	for _, c := range change {
 		c(&limits)

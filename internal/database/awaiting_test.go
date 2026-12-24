@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -22,7 +24,8 @@ import (
 
 const noticeLost = "❌ Account mất kết nối"
 
-var secretHandle = domain.PublishHandle{"publish_id": "secret-1", "upload_url": "https://up.test/v?key=a&b=c d"}
+var secretHandle = domain.PublishHandle{"publish_id": "secret-1", "upload_url": "https://up.test/v?key=a&b=c d",
+	"session_url": "https://up.test/sessions/session-5-long?token=token-6-long"}
 
 // reply builds a script that answers with one step.
 func reply(result domain.PublishResult, err error) publishScript {
@@ -113,8 +116,8 @@ func (w *world) sendNow(p *process, id string) error {
 func (w *world) waiting(change func(*domain.Post)) *domain.Post {
 	w.t.Helper()
 	post := w.duePost(w.page, change)
+	w.hold(post.ID, w.sealed(post, secretHandle)) // first: a started worker may ask as soon as the post waits
 	w.force(post.ID, domain.PostStatusAwaitingPlatform, "run", false)
-	w.hold(post.ID, w.sealed(post, secretHandle))
 	return w.read(post.ID)
 }
 
@@ -156,12 +159,20 @@ func TestResultsOfARunWithAHandle(t *testing.T) {
 				w.platform.answer = func(int) (*domain.TokenGrant, error) { return nil, domain.ErrRefreshRejected }
 			},
 			want: ends{status: failed, retries: 1, code: 190, message: credentials.ErrChannelDisconnected.Error(), handle: true, notice: noticeFailed}},
-		"wrong key": {held: true, change: wrongKey, answer: isOut, want: ends{status: failed, retries: 1, retryIn: time.Minute, message: credentials.ErrHandleUnreadable.Error(), handle: true}},
+		"wrong key":              {held: true, change: wrongKey, answer: isOut, want: ends{status: failed, retries: 1, retryIn: time.Minute, message: credentials.ErrHandleUnreadable.Error(), handle: true}},
+		"wrong key, refresh due": {held: true, page: refreshDue, change: wrongKey, answer: isOut, want: ends{status: failed, retries: 1, retryIn: time.Minute, message: credentials.ErrHandleUnreadable.Error(), handle: true}},
 		"over the limit": {held: true, change: func(w *world) {
 			if err := w.queue.SaveChannelRateLimit(w.ctx, w.page.ExternalID, domain.RateLimitUsage{CallCount: 95}); err != nil {
 				w.t.Fatal(err)
 			}
 		}, answer: isOut, want: ends{status: failed, retryIn: 5 * time.Minute, code: 32, message: "Throttled: Channel rate-limit usage is 95% (threshold 80%), delayed 5m", handle: true}},
+		"over the limit, last attempt": {retries: 3, held: true, change: func(w *world) {
+			if err := w.queue.SaveChannelRateLimit(w.ctx, w.page.ExternalID, domain.RateLimitUsage{CallCount: 95}); err != nil {
+				w.t.Fatal(err)
+			}
+		}, answer: isOut, want: ends{status: failed, retries: 3, code: 32, message: "Throttled: Channel rate-limit usage is 95% (threshold 80%), delayed 5m", handle: true, notice: noticeUnknown}},
+		"disconnected": {held: true, change: func(w *world) { disconnect(w, "") }, answer: isOut,
+			want: ends{status: failed, code: 190, message: "channel Shop A (page) is inactive or token status is EXPIRED", handle: true, notice: noticeFailed}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
@@ -180,11 +191,13 @@ func TestResultsOfARunWithAHandle(t *testing.T) {
 				}
 				w.site.publish = tc.answer
 				_ = w.sendNow(w.healthy(), post.ID)
-				w.wantEnd(post.ID, tc.want)
+				want := tc.want
+				want.message = strings.Replace(want.message, "(page)", "("+w.page.ExternalID+")", 1)
+				w.wantEnd(post.ID, want)
 				if tc.held && len(w.site.requests) > 0 && w.site.requests[0].Handle["publish_id"] != "secret-1" {
 					t.Fatalf("the run did not go on with the open publication: %v", w.site.requests[0].Handle)
 				}
-				if ch := w.load(w.page.ID); name == "wrong key" && ch.TokenStatus != domain.TokenStatusActive {
+				if ch := w.load(w.page.ID); strings.HasPrefix(name, "wrong key") && ch.TokenStatus != domain.TokenStatusActive {
 					t.Fatalf("a wrong key disconnected the channel: %s", ch.TokenStatus)
 				}
 			})
@@ -223,8 +236,26 @@ func TestPublishedWithoutAnID(t *testing.T) {
 	})
 }
 
+// What the platform says about its limits while it is asked holds for the next publication.
+func TestAPollStoresTheUsage(t *testing.T) {
+	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
+		w := newWorld(t)
+		w.waiting(nil)
+		w.site.publish = reply(domain.PublishResult{Pending: true, FinalRateLimit: domain.RateLimitUsage{CallCount: 91}}, nil)
+		w.poll(w.healthy())
+		if usage, err := w.queue.GetChannelRateLimit(w.ctx, w.page.ExternalID); err != nil || usage.CallCount != 91 {
+			t.Fatalf("usage %+v %v", usage, err)
+		}
+	})
+}
+
 func refreshable(w *world) *domain.Channel {
 	return w.connect("", cred{access: "access-0", refresh: "refresh-0", expires: at(time.Hour)})
+}
+
+// refreshDue is a channel whose token has to be refreshed now.
+func refreshDue(w *world) *domain.Channel {
+	return w.connect("", cred{access: "access-0", refresh: "refresh-0", expires: at(-time.Hour)})
 }
 
 // wrongKey makes the handle of every later process unreadable, and nothing else: the channel's token is sealed anew.
@@ -274,6 +305,7 @@ func TestResultsOfAPoll(t *testing.T) {
 		"disconnected":             {change: disconnect, want: ends{status: waits, retries: 1, handle: true, pollIn: 30 * time.Second}},
 		"disconnected for a day":   {waited: day, change: disconnect, want: late},
 		"wrong key":                {change: func(w *world, _ string) { wrongKey(w) }, want: ends{status: waits, retries: 1, handle: true, pollIn: 30 * time.Second}},
+		"wrong key, refresh due":   {page: refreshDue, change: func(w *world, _ string) { wrongKey(w) }, want: ends{status: waits, retries: 1, handle: true, pollIn: 30 * time.Second}},
 		"wrong key for a day":      {waited: day, change: func(w *world, _ string) { wrongKey(w) }, want: late},
 		"platform not configured":  {change: func(w *world, _ string) { w.site.desc.Platform = "OTHER" }, want: ends{status: waits, retries: 1, handle: true, pollIn: 30 * time.Second}},
 		"the connection dies here": {page: expiring, want: ends{status: waits, retries: 1, handle: true, notice: noticeLost, pollIn: 30 * time.Second}},
@@ -295,6 +327,9 @@ func TestResultsOfAPoll(t *testing.T) {
 				p := w.healthy(func(l *worker.Limits) { l.PollCall = 50 * time.Millisecond })
 				p.Poll(w.ctx, func() {})
 				w.wantEnd(post.ID, tc.want)
+				if tc.want == late && !strings.Contains(w.site.texts[len(w.site.texts)-1], "\nLý do: Rotating chưa xác nhận sau 24 giờ\n") {
+					t.Fatalf("notice %q", w.site.texts)
+				}
 				if asked := len(w.site.requests); (tc.answer != nil) != (asked == 1) {
 					t.Fatalf("the platform was asked %d times", asked)
 				}
@@ -304,7 +339,7 @@ func TestResultsOfAPoll(t *testing.T) {
 				if got := w.read(post.ID).PublishRun; (got == "run") != (tc.want.status == waits) {
 					t.Fatalf("run id %q", got)
 				}
-				if after := w.load(w.page.ID).TokenStatus; name == "wrong key" && after != before {
+				if after := w.load(w.page.ID).TokenStatus; strings.HasPrefix(name, "wrong key") && after != before {
 					t.Fatalf("a wrong key made the channel %s", after)
 				}
 				logs, err := w.store.ListPublishLogsByPost(w.ctx, post.ID)
@@ -418,6 +453,13 @@ func TestAbandonedPostsWithAHandle(t *testing.T) {
 				w.tick(w.healthy())
 				tc.want.status, tc.want.handle, tc.want.notice = domain.PostStatusFailed, true, noticeUnknown
 				w.wantEnd(post.ID, tc.want)
+				reason := "PostPilot bị ngắt giữa lúc đăng"
+				if name == "too late" {
+					reason = "kẹt hơn 24 giờ sau lần đăng trước"
+				}
+				if want := "⚠️ Chưa rõ đã đăng hay chưa · Shop A\nLý do: " + reason + "\nKiểm tra Account trước khi đăng lại"; w.site.texts[0] != want {
+					t.Fatalf("notice %q", w.site.texts[0])
+				}
 				if !w.read(post.ID).Unconfirmed() || len(w.site.requests) != 0 {
 					t.Fatalf("%s after %d requests", w.state(post.ID), len(w.site.requests))
 				}
@@ -473,6 +515,35 @@ func TestTwoPollers(t *testing.T) {
 	})
 }
 
+// While one poller claims a post, another one neither waits for it nor claims it again.
+func TestPostgresPollersSkipAClaimInProgress(t *testing.T) {
+	onPostgres(t, func(t *testing.T, e *credEnv) {
+		page := e.page()
+		var posts []*domain.Post
+		for range 2 {
+			p := e.duePost(page, nil)
+			e.force(p.ID, domain.PostStatusAwaitingPlatform, "run", false)
+			posts = append(posts, p)
+			e.age(time.Second)
+		}
+		tx, err := e.postgres.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(t.Context(), "UPDATE posts SET next_poll_at = NOW() + INTERVAL '2 minutes' WHERE id = $1", posts[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now()
+		if a, err := e.store.ClaimPoll(e.ctx, time.Minute); err != nil || a == nil || a.Post.ID != posts[1].ID {
+			t.Fatalf("claimed %+v %v, want the post nobody works on", a, err)
+		}
+		if a, err := e.store.ClaimPoll(e.ctx, time.Minute); err != nil || a != nil || time.Since(started) > 2*time.Second {
+			t.Fatalf("claimed %+v %v after %s", a, err, time.Since(started))
+		}
+	})
+}
+
 // The post that has been due longest is asked about first.
 func TestPollsAreAskedInTurn(t *testing.T) {
 	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
@@ -490,6 +561,46 @@ func TestPollsAreAskedInTurn(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("asked about %v, want %v", got, want)
+		}
+	})
+}
+
+// slowly answers like script, but takes its time.
+func slowly(d time.Duration, script publishScript) publishScript {
+	return func(ctx context.Context, req domain.PublishRequest, accept func() string) (*domain.PublishResult, error) {
+		time.Sleep(d)
+		return script(ctx, req, accept)
+	}
+}
+
+// A turn is short: a workspace that has used it up waits behind the others.
+func TestATurnOfPollsEnds(t *testing.T) {
+	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
+		for name, tc := range map[string]struct {
+			answer publishScript
+			change func(*worker.Limits)
+			asked  int
+			asides int
+			more   bool
+		}{
+			"after a published post":       {isOut, func(*worker.Limits) {}, 1, 1, true},
+			"after enough questions":       {stillWorking, func(l *worker.Limits) { l.PollPosts = 2 }, 2, 0, true},
+			"after its time":               {slowly(60*time.Millisecond, stillWorking), func(l *worker.Limits) { l.PollTurn = 50 * time.Millisecond }, 1, 0, true},
+			"when nothing more is due":     {stillWorking, func(*worker.Limits) {}, 3, 0, false},
+			"a failed post does not count": {died(refusal{code: 8}), func(*worker.Limits) {}, 3, 0, false},
+		} {
+			t.Run(name, func(t *testing.T) {
+				w := newWorld(t)
+				for range 3 {
+					w.waiting(nil)
+				}
+				w.site.publish = tc.answer
+				asides := 0
+				more := w.healthy(tc.change).Poll(w.ctx, func() { asides++ })
+				if len(w.site.requests) != tc.asked || asides != tc.asides || more != tc.more {
+					t.Fatalf("%d questions, %d times aside, more %v", len(w.site.requests), asides, more)
+				}
+			})
 		}
 	})
 }
@@ -535,7 +646,9 @@ func TestTheHandleStaysSecret(t *testing.T) {
 	leak := func(req domain.PublishRequest) string {
 		h := secretHandle
 		return strings.Join([]string{h["publish_id"], h["upload_url"], url.QueryEscape(h["upload_url"]), url.PathEscape(h["upload_url"]),
-			`{"u":"https://up.test/v?key=a\u0026b=c d"}`, `{"u":"https:\/\/up.test\/v?key=a&b=c d"}`}, " ")
+			strings.ToLower(url.QueryEscape(h["upload_url"])), html.EscapeString(h["upload_url"]),
+			`{"u":"https://up.test/v?key=a\u0026b=c d"}`, `{"u":"https:\/\/up.test\/v?key=a&b=c d"}`,
+			"GET /sessions/session-5-long?token=token-6-long: 404", `{"token":"token-6-long"}`, "no session session-5-long"}, " ")
 	}
 	leaking := func(result domain.PublishResult, wrap func(error) error) publishScript {
 		return func(_ context.Context, req domain.PublishRequest, _ func() string) (*domain.PublishResult, error) {
@@ -546,7 +659,7 @@ func TestTheHandleStaysSecret(t *testing.T) {
 			}
 			err := wrap(&url.Error{Op: "Put", URL: secretHandle["upload_url"], Err: errors.New(leak(req))})
 			r := result
-			r.Steps = []domain.PublishStepOutcome{{Action: "ASK", RequestSummary: leak(req), RawResponse: leak(req), Error: err}}
+			r.Steps = []domain.PublishStepOutcome{{Action: "ASK " + secretHandle["publish_id"], RequestSummary: leak(req), RawResponse: leak(req), Error: err}}
 			return &r, err
 		}
 	}
@@ -588,7 +701,7 @@ func TestTheHandleStaysSecret(t *testing.T) {
 					var seen strings.Builder
 					fmt.Fprintf(&seen, "%v\n%v\n%s\n%s\n", answer, w.site.texts, post.LastErrorMessage, w.logs.String())
 					for _, l := range logs {
-						fmt.Fprintf(&seen, "%s %s\n", l.RequestSummary, l.ResponseBody)
+						fmt.Fprintf(&seen, "%s %s %s\n", l.Action, l.RequestSummary, l.ResponseBody)
 					}
 					raw, err := post.MarshalJSON()
 					if err != nil {
@@ -598,7 +711,7 @@ func TestTheHandleStaysSecret(t *testing.T) {
 					if post.HasPublishHandle() && strings.Contains(string(raw), post.EncryptedPublishHandle) {
 						t.Fatal("a response carries the sealed handle")
 					}
-					for _, secret := range []string{"secret-1", "up.test", "key=a", "key%3Da"} {
+					for _, secret := range []string{"secret-1", "up.test", "key=a", "key%3Da", "key%3da", "session-5", "token-6"} {
 						if strings.Contains(seen.String(), secret) {
 							t.Fatalf("%q got out:\n%s", secret, seen.String())
 						}
@@ -654,7 +767,7 @@ func TestSealedHandlesAreBoundToTheirPost(t *testing.T) {
 		post.EncryptedPublishHandle = value
 		return svc.OpenHandle(ctx, &post)
 	}
-	if got, err := open(e.ctx, *mine, sealed); err != nil || got["upload_url"] != secretHandle["upload_url"] || len(got) != 2 {
+	if got, err := open(e.ctx, *mine, sealed); err != nil || !maps.Equal(got, secretHandle) {
 		t.Fatalf("%v %v", got, err)
 	}
 	foreign, foreignOrg := e.workspace()

@@ -15,6 +15,7 @@ import (
 
 	"github.com/TruongHoang2004/PostPilot/internal/database"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
+	"github.com/TruongHoang2004/PostPilot/internal/infra/redis"
 	"github.com/TruongHoang2004/PostPilot/internal/mcp"
 	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
 	"github.com/TruongHoang2004/PostPilot/internal/worker"
@@ -331,6 +332,92 @@ func (s startedMeanwhile) StartPost(ctx context.Context, id, queued, run string)
 		return nil, err
 	}
 	return s.Store.StartPost(ctx, id, queued, run)
+}
+
+// Without the queue the post stays QUEUED in the same run, so that a later click or recovery sends it once.
+func TestPublishNowWithoutAQueue(t *testing.T) {
+	for _, query := range []string{"", "?sync=true"} {
+		t.Run("publish-now"+query, func(t *testing.T) {
+			f := newPublishFixture(t, graphOK, func(l *worker.Limits) { l.DirectRuns = 0 })
+			post, queue := f.post(t, domain.PostStatusScheduled), f.redis
+			f.redis = redis.NewClient("invalid-address", "", 0)
+			var run string
+			for click := range 2 {
+				rec := doJSON(t, f.Server, f.h, "POST", "/api/v1/posts/"+post.ID+"/publish-now"+query, "", "")
+				var got publishAnswer
+				decode(t, rec, &got)
+				if rec.Code != 503 || got.Error != "queue unavailable; the post stays queued and will be published when the queue is back" {
+					t.Fatalf("click %d: %d %s", click, rec.Code, rec.Body.String())
+				}
+				stored := f.read(t, post.ID)
+				if stored.Status != domain.PostStatusQueued || stored.PublishRun == "" || (run != "" && stored.PublishRun != run) {
+					t.Fatalf("click %d stored %+v", click, stored)
+				}
+				run = stored.PublishRun
+			}
+			f.redis = queue
+			rec := doJSON(t, f.Server, f.h, "POST", "/api/v1/posts/"+post.ID+"/publish-now"+query, "", "")
+			job, err := queue.DequeuePublishJob(f.ctx, domain.QueueTierFast, 0)
+			if rec.Code != 202 || err != nil || job == nil || !job.Fits(f.read(t, post.ID)) || f.read(t, post.ID).PublishRun != run {
+				t.Fatalf("%d %s, job %+v %v", rec.Code, rec.Body.String(), job, err)
+			}
+		})
+	}
+}
+
+// The API stops while a request waits for the result: the run is cut and stored, and a later request goes to the queue.
+func TestPublishNowWhileTheAPIStops(t *testing.T) {
+	sending := make(chan struct{})
+	f := newPublishFixture(t, func(r *http.Request) (*http.Response, error) {
+		close(sending)
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}, func(l *worker.Limits) { l.Stop = 20 * time.Millisecond })
+	post, later := f.post(t, domain.PostStatusScheduled), f.post(t, domain.PostStatusScheduled)
+	answer := make(chan *httptest.ResponseRecorder)
+	go func() {
+		answer <- doJSON(t, f.Server, f.h, "POST", "/api/v1/posts/"+post.ID+"/publish-now?sync=true", "", "")
+	}()
+	<-sending
+	f.processor.Stop()
+	rec := <-answer
+	var got publishAnswer
+	decode(t, rec, &got)
+	if rec.Code != 502 || got.Post.Status != domain.PostStatusFailed || !got.Post.Unconfirmed {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSON(t, f.Server, f.h, "POST", "/api/v1/posts/"+later.ID+"/publish-now?sync=true", "", ""); rec.Code != 202 || f.read(t, later.ID).Status != domain.PostStatusQueued {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if job, err := f.redis.DequeuePublishJob(f.ctx, domain.QueueTierFast, 0); err != nil || !job.Fits(f.read(t, later.ID)) || f.sent != 1 {
+		t.Fatalf("job %+v %v, %d requests", job, err, f.sent)
+	}
+}
+
+// What an AI agent is told when the run goes on, and when the platform refuses the post.
+func TestMCPPublishNowAnswers(t *testing.T) {
+	answer := make(chan struct{})
+	f := newPublishFixture(t, func(*http.Request) (*http.Response, error) {
+		<-answer
+		return &http.Response{StatusCode: 400, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":{"code":100,"message":"no"}}`))}, nil
+	}, func(l *worker.Limits) { l.DirectWait = 20 * time.Millisecond })
+	approver := memberWithRoles(t, f.Server, f.store, "approver@mcp.test", map[string]domain.GroupRole{f.channel.ID: domain.GroupRoleApprover})
+	publish := func() string {
+		return f.tool(t, approver, "publish_now", map[string]any{"id": f.post(t, domain.PostStatusScheduled).ID, "confirm": true, "sync": true})
+	}
+	if out := publish(); strings.Contains(out, `"isError":true`) || !strings.Contains(out, "Post is still being published") {
+		t.Errorf("still running: %s", out)
+	}
+	close(answer)
+	f.processor.Stop()
+
+	f = newPublishFixture(t, func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 400, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":{"code":100,"message":"no"}}`))}, nil
+	}, nil)
+	approver = memberWithRoles(t, f.Server, f.store, "approver@mcp.test", map[string]domain.GroupRole{f.channel.ID: domain.GroupRoleApprover})
+	if out := publish(); !strings.Contains(out, `"isError":true`) || !strings.Contains(out, "HTTP 502") {
+		t.Errorf("refused: %s", out)
+	}
 }
 
 // "Publish now" makes a post due now, so recovery measures its lateness from the click. A broker failure keeps it QUEUED.

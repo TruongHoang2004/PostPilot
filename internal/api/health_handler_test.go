@@ -53,6 +53,11 @@ func TestChannelHealthReportRefreshAndTenantScope(t *testing.T) {
 		_, _ = store.MarkPostPublished(ctx, p.ID, domain.Publication{ExternalPostID: ch.ExternalID + "_" + string(rune('1'+i)), PublishedAt: at})
 	}
 
+	if _, err := store.CreatePost(ctx, &domain.Post{ChannelID: a.ID, Content: "y", MediaType: domain.MediaTypeNone,
+		Status: domain.PostStatusAwaitingPlatform, ScheduledAt: time.Now().UTC().Add(-10 * time.Minute), MaxRetries: 3}); err != nil {
+		t.Fatal(err)
+	}
+
 	otherCtx := domain.WithTenantContext(t.Context(), &domain.TenantContext{OrganizationID: "11111111-2222-3333-4444-555555555555"})
 	foreign, err := store.UpsertChannel(otherCtx, &domain.Channel{Platform: domain.PlatformFacebook, ExternalID: "page-x", Name: "Foreign",
 		EncryptedAccessToken: enc, TokenStatus: domain.TokenStatusActive, IsActive: true})
@@ -78,6 +83,13 @@ func TestChannelHealthReportRefreshAndTenantScope(t *testing.T) {
 	if report["status"] != "warn" || report["timezone"] != "Asia/Ho_Chi_Minh" || len(shared) != 1 ||
 		shared[0].(map[string]any)["other_channel_name"] != "Page B" {
 		t.Fatalf("report: %v", report)
+	}
+	planned := 0.0
+	for _, day := range report["days"].([]any) {
+		planned += day.(map[string]any)["planned"].(float64)
+	}
+	if planned != 1 {
+		t.Fatalf("a post the platform still works on counts as planned: got %v", planned)
 	}
 	if strings.Contains(mustJSON(t, out), "EAAB_page_token") || strings.Contains(mustJSON(t, out), "encrypted") {
 		t.Fatal("health response leaks the page token")

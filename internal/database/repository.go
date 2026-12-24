@@ -460,7 +460,16 @@ func (s *PostgresStore) CreatePost(ctx context.Context, post *domain.Post) (*dom
 	if post.CreatedBy == "" {
 		post.CreatedBy = tc.UserID
 	}
-	if err := insertPost(ctx, s.db, post); err != nil {
+	// One transaction: recovery would publish a post whose creation failed half way.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := insertPost(ctx, tx, post); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	enrichPostChannel(post, channel)
@@ -513,6 +522,8 @@ func (s *PostgresStore) ClaimDuePosts(ctx context.Context, now time.Time, batchS
 		return nil, err
 	}
 
+	// The condition stands twice: PostgreSQL repeats only the one on the locked row when somebody has changed the post
+	// since the statement began.
 	query := `
 	WITH due_candidates AS (
 		SELECT id, organization_id,
@@ -525,7 +536,8 @@ func (s *PostgresStore) ClaimDuePosts(ctx context.Context, now time.Time, batchS
 		SELECT p.id
 		FROM posts p
 		JOIN due_candidates dc ON dc.id = p.id
- WHERE p.organization_id=$3
+		WHERE p.organization_id = $3 AND ((p.status = 'SCHEDULED' AND p.scheduled_at <= $1)
+		   OR (p.status = 'FAILED' AND p.retry_count < p.max_retries AND p.next_retry_at IS NOT NULL AND p.next_retry_at <= $1))
 		ORDER BY dc.rnum ASC, p.scheduled_at ASC
 		LIMIT $2
 		FOR UPDATE OF p SKIP LOCKED

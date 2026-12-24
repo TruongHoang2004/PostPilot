@@ -55,7 +55,7 @@ func (s *Server) handlePublishPostNow(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Query().Get("sync") == "true" && s.processor != nil {
 		err := s.processor.PublishDirect(ctx, post)
-		if !errors.Is(err, worker.ErrNoSlot) {
+		if !errors.Is(err, worker.ErrNotStarted) {
 			s.writePublishResult(ctx, w, post, err)
 			return
 		}

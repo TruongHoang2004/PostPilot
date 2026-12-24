@@ -97,23 +97,34 @@ Bài đứng yên ở `AWAITING_PLATFORM` thường do kênh mất kết nối: 
 
 Log `The post is on the platform twice` hoặc `could not be stored` (mức ERROR) kèm id của nền tảng: cần đối chiếu bằng tay.
 
-## Triển khai & rollback migration 000016
+## Triển khai & rollback migration 000016 và 000017
 
-- **Triển khai**: chạy `migrate`, dừng worker cũ, rồi khởi động `api` và worker mới. Không chạy hai phiên bản worker cùng lúc: bản cũ không kiểm tra `publish_run`. Migration chờ khoá tối đa 5 giây; nếu bảng `posts` đang bận nó dừng mà không đổi gì, chạy lại là được.
-- **Chỉ lùi image**: bản cũ chạy được trên schema mới và đọc được job mới. Dừng worker mới trước khi khởi động bản cũ. Bản cũ không biết `outcome_unknown`: nó không tự thử lại các bài đó, nhưng cho sửa và đăng lại mà không hỏi, nên xử lý hết các bài chưa rõ kết quả trước.
-- **Lùi schema** (`migrate down`): mất thông tin bài nào có thể đã công khai. Dừng cả `api` và worker, xoá hai hàng đợi Redis (`DEL postpilot:queue:fast postpilot:queue:heavy`), chạy `migrate down`, rồi:
-  ```sql
-  UPDATE posts SET status = 'SCHEDULED' WHERE status = 'QUEUED';
-  ```
+**Triển khai**: chạy `migrate`, dừng worker cũ, rồi khởi động `api` và worker mới. Không chạy hai phiên bản worker cùng lúc: bản cũ không kiểm tra `publish_run`. Mỗi migration chờ khoá tối đa 5 giây; nếu bảng `posts` đang bận nó dừng mà không đổi gì, chạy lại là được. Cả hai chỉ thêm cột có giá trị mặc định và một index.
 
-## Triển khai & rollback migration 000017
+**Rollback** về bản trước 000016. Bản cũ không tự phục hồi bài kẹt và không biết bài nào có thể đã công khai, nên làm đủ các bước theo thứ tự:
 
-- **Triển khai**: cùng thứ tự với 000016. Migration chỉ thêm ba cột, không đọc hay đổi giá trị nào.
-- **Chỉ lùi image**: bản cũ không biết `AWAITING_PLATFORM` và publish handle. Khi còn bài như vậy thì không lùi riêng image, mà làm như lùi schema. Facebook không tạo ra bài như vậy. Kiểm tra trước:
-  ```sql
-  SELECT count(*) FROM posts WHERE status = 'AWAITING_PLATFORM' OR encrypted_publish_handle <> '';
-  ```
-- **Lùi schema** (`migrate down`): dừng cả `api` và worker, xoá hai hàng đợi Redis như ở 000016, rồi chạy `migrate down`. Mọi bài còn lần đăng đang mở chuyển thành `FAILED`, chưa rõ kết quả, không tự thử lại; các bài khác giữ nguyên. Kiểm tra những bài đó trên kênh trước khi đăng lại.
+1. Dừng `api` và mọi worker.
+2. Kết thúc các bài đang đăng dở; bản cũ không bao giờ lấy lại chúng:
+   ```sql
+   UPDATE posts SET status = 'FAILED', next_retry_at = NULL, outcome_unknown = TRUE, publish_run = gen_random_uuid()::text,
+          last_error_message = 'outcome unknown: the run was interrupted'
+   WHERE status = 'PROCESSING';
+   ```
+3. Kiểm tra trên kênh các bài có thể đã công khai. Bản cũ cho sửa và đăng lại chúng mà không hỏi, nên bài **đã** có trên kênh thì chuyển `CANCELLED`:
+   ```sql
+   SELECT id, channel_id, status, last_error_message FROM posts
+   WHERE (outcome_unknown OR encrypted_publish_handle <> '') AND status NOT IN ('PUBLISHED', 'CANCELLED');
+   ```
+4. Xoá hai hàng đợi Redis: `DEL postpilot:queue:fast postpilot:queue:heavy`.
+5. Lùi schema **bằng image mới**, trước khi đổi `BACKEND_IMAGE`. Mỗi lần `migrate down` chỉ lùi một migration: lần đầu 000017, lần hai 000016; xem lại bằng `migrate status`. Chạy bằng image cũ sẽ lùi nhầm 000015 và mất refresh token.
+   - 000017: mọi bài còn lần đăng đang mở chuyển thành `FAILED`, chưa rõ kết quả, không tự thử lại.
+   - 000016: mất thông tin bài nào có thể đã công khai.
+   - Bỏ qua bước này cũng được khi không có bài nào ở `AWAITING_PLATFORM` hoặc còn publish handle (Facebook không tạo ra bài như vậy): bản cũ chạy được trên schema mới.
+6. Trả các bài đang chờ về lịch; job của chúng đã bị xoá ở bước 4:
+   ```sql
+   UPDATE posts SET status = 'SCHEDULED' WHERE status = 'QUEUED';
+   ```
+7. Đổi sang image cũ và khởi động lại.
 
 ## Migration 000007 và bài soạn sẵn
 

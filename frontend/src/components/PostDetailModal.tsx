@@ -85,8 +85,15 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
       setActionMessage(updated.post.status === "PUBLISHED" ? "Bài viết đã được đăng." : "Đã gửi yêu cầu. Xem trạng thái trong lịch đăng.");
       onRefresh();
     } catch (err: any) {
+      // The attempt may have changed the post: without its new state the next click would ask the wrong question.
+      const current = await api.getPostDetail(post.id).catch(() => null);
+      if (current) {
+        setPost(current.post);
+        setLogs(current.publish_logs || []);
+        onRefresh();
+      }
       alert({
-        title: "Lỗi khi đăng bài",
+        title: current?.post.publication_unconfirmed ? postStateLabel(current.post) : "Lỗi khi đăng bài",
         message: err.message || "Không xác định",
         variant: "danger",
       });

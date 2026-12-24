@@ -75,16 +75,20 @@ func (p *Processor) notifyFailed(ctx context.Context, post *domain.Post, channel
 	p.notifyPost(ctx, post, lines)
 }
 
-// notifyUnknown reports a post that may be public. reason is errInterrupted when PostPilot itself was cut,
-// errNotConfirmed when the platform took too long, nil when it did not answer clearly.
+// notifyUnknown reports a post that may be public. reason is nil when the platform did not answer clearly.
 func (p *Processor) notifyUnknown(ctx context.Context, post *domain.Post, channel domain.Channel, reason error) {
 	desc := p.wording(channel)
 	why := desc.DisplayName + " không trả lời rõ ràng"
 	switch {
+	case reason == nil:
 	case errors.Is(reason, errInterrupted):
 		why = "PostPilot bị ngắt giữa lúc đăng"
 	case errors.Is(reason, errNotConfirmed):
 		why = desc.DisplayName + " chưa xác nhận sau 24 giờ"
+	case errors.Is(reason, errQueuedTooLong):
+		why = "kẹt hơn 24 giờ sau lần đăng trước"
+	default:
+		why = failureReason(desc, reason)
 	}
 	p.notifyPost(ctx, post, []string{"⚠️ Chưa rõ đã đăng hay chưa · " + channel.Name, "Lý do: " + why, "Kiểm tra " + desc.AccountNoun + " trước khi đăng lại"})
 }
@@ -154,11 +158,16 @@ func failedStage(outcome *domain.PublishResult) string {
 	return action
 }
 
+// isDisconnected reports whether a run ended because its channel has to be connected again.
+func isDisconnected(reason error) bool {
+	var corrupt *credentials.CorruptError
+	return errors.Is(reason, errChannelDisconnected) || errors.Is(reason, credentials.ErrChannelDisconnected) || errors.As(reason, &corrupt)
+}
+
 // failureReason is one short line: plain words for the errors that need a known action, else the platform's message.
 func failureReason(desc domain.PlatformDescriptor, err error) string {
-	var corrupt *credentials.CorruptError
 	switch {
-	case errors.Is(err, errChannelDisconnected), errors.Is(err, credentials.ErrChannelDisconnected), errors.As(err, &corrupt):
+	case isDisconnected(err):
 		return disconnectedReason(desc)
 	case errors.Is(err, credentials.ErrCredentialUnavailable):
 		return "chưa làm mới được kết nối " + desc.DisplayName
@@ -172,6 +181,8 @@ func failureReason(desc domain.PlatformDescriptor, err error) string {
 		return "kẹt hơn 24 giờ, chưa gửi lên " + desc.DisplayName
 	case errors.Is(err, errCommentsHeld):
 		return "chưa gửi vì bài bị thay đổi trong lúc đăng"
+	case errors.Is(err, errNotRecorded):
+		return "chưa gửi vì chưa ghi được kết quả đăng"
 	case errors.Is(err, errCommentsNoID):
 		return "chưa gửi vì " + desc.DisplayName + " không cho biết mã bài"
 	}
