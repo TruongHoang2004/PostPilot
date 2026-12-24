@@ -142,3 +142,23 @@ func TestUploadErrorsNeverContainThePresignedURL(t *testing.T) {
 		t.Fatalf("the host should stay visible for diagnosis: %v", err)
 	}
 }
+
+// The worker says where it reads from, and warns when that is its own machine.
+func TestHostOfTheStorage(t *testing.T) {
+	for endpoint, want := range map[string]struct {
+		host  string
+		local bool
+	}{
+		"http://localhost:9000": {"localhost:9000", true},
+		"http://127.0.0.1:9000": {"127.0.0.1:9000", true},
+		"http://[::1]:9000":     {"[::1]:9000", true},
+		"http://minio:9000":     {"minio:9000", false},
+		"https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com": {"0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com", false},
+		"": {"", false},
+	} {
+		svc := NewS3Service(endpoint, "", "", "", "", "")
+		if svc.Host() != want.host || svc.IsLocal() != want.local {
+			t.Errorf("%q: host %q, local %t", endpoint, svc.Host(), svc.IsLocal())
+		}
+	}
+}

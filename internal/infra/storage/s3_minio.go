@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// S3Service generates AWS Signature V4 presigned PUT URLs
+// S3Service signs requests with AWS Signature V4 for uploads and reads,
 // compatible with MinIO (local Docker), AWS S3, and Cloudflare R2.
 type S3Service struct {
 	Provider      string // ProviderS3 or ProviderR2; informational, selects the setting names in Problems()
@@ -55,19 +55,36 @@ func (s *S3Service) GeneratePresignedPutURL(fileName string, expiresSeconds int)
 		expiresSeconds = 900 // 15 minutes
 	}
 	now := time.Now().UTC()
-	amzDate := now.Format("20060102T150405Z")
-	dateStamp := now.Format("20060102")
 
 	cleanName := path.Base(strings.ReplaceAll(fileName, " ", "_"))
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
 	}
-	storageKey := fmt.Sprintf("uploads/%s/%x_%s", dateStamp, nonce, cleanName)
+	storageKey := fmt.Sprintf("uploads/%s/%x_%s", now.Format("20060102"), nonce, cleanName)
+
+	uploadURL, err := s.presign(http.MethodPut, storageKey, expiresSeconds, now)
+	if err != nil {
+		return nil, err
+	}
+	publicURL := fmt.Sprintf("%s/%s", s.PublicBaseURL, escapeObjectPath(storageKey))
+
+	return &PresignedUploadResult{
+		StorageKey: storageKey,
+		UploadURL:  uploadURL,
+		PublicURL:  publicURL,
+		ExpiresIn:  expiresSeconds,
+	}, nil
+}
+
+// presign returns an address that allows one kind of request for one object until it expires (AWS SigV4 in the query).
+func (s *S3Service) presign(method, storageKey string, expiresSeconds int, now time.Time) (string, error) {
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
 
 	parsedEndpoint, err := url.Parse(s.Endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("invalid s3 endpoint: %w", err)
+		return "", fmt.Errorf("invalid s3 endpoint: %w", err)
 	}
 
 	host := parsedEndpoint.Host
@@ -88,7 +105,7 @@ func (s *S3Service) GeneratePresignedPutURL(fileName string, expiresSeconds int)
 	payloadHash := "UNSIGNED-PAYLOAD"
 
 	canonicalRequest := strings.Join([]string{
-		"PUT",
+		method,
 		canonicalURI,
 		canonicalQueryString,
 		canonicalHeaders,
@@ -106,15 +123,7 @@ func (s *S3Service) GeneratePresignedPutURL(fileName string, expiresSeconds int)
 	signingKey := getSignatureKey(s.SecretKey, dateStamp, s.Region, "s3")
 	signature := hex.EncodeToString(hmacSHA256(signingKey, []byte(stringToSign)))
 
-	uploadURL := fmt.Sprintf("%s%s?%s&X-Amz-Signature=%s", s.Endpoint, canonicalURI, canonicalQueryString, signature)
-	publicURL := fmt.Sprintf("%s/%s", s.PublicBaseURL, escapeObjectPath(storageKey))
-
-	return &PresignedUploadResult{
-		StorageKey: storageKey,
-		UploadURL:  uploadURL,
-		PublicURL:  publicURL,
-		ExpiresIn:  expiresSeconds,
-	}, nil
+	return fmt.Sprintf("%s%s?%s&X-Amz-Signature=%s", s.Endpoint, canonicalURI, canonicalQueryString, signature), nil
 }
 
 // Upload streams a file directly to S3/MinIO via a presigned PUT URL.
@@ -138,13 +147,7 @@ func (s *S3Service) Upload(ctx context.Context, fileName, contentType string, da
 	client := &http.Client{Timeout: 600 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		// net/http embeds the full request URL (credential and signature in the query) in *url.Error;
-		// keep only the operation, host and cause so presigned URLs never reach the logs.
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			err = fmt.Errorf("%s %s: %w", urlErr.Op, req.URL.Host, urlErr.Err)
-		}
-		return "", "", fmt.Errorf("s3 put failed: %w", err)
+		return "", "", fmt.Errorf("s3 put failed: %w", withoutAddress(req, err))
 	}
 	defer resp.Body.Close()
 
@@ -154,6 +157,16 @@ func (s *S3Service) Upload(ctx context.Context, fileName, contentType string, da
 	}
 
 	return presigned.PublicURL, presigned.StorageKey, nil
+}
+
+// withoutAddress drops the request URL that net/http puts into its errors: the query holds the credential and the
+// signature. The operation, the host and the cause stay.
+func withoutAddress(req *http.Request, err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return fmt.Errorf("%s %s: %w", urlErr.Op, req.URL.Host, urlErr.Err)
+	}
+	return err
 }
 
 func hmacSHA256(key, data []byte) []byte {

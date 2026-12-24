@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -54,6 +55,21 @@ func NewFromConfig(cfg *config.Config) *S3Service {
 		svc.Provider = provider
 		return svc
 	}
+}
+
+// Host is the host the files are written to and read from.
+func (s *S3Service) Host() string {
+	u, err := url.Parse(s.Endpoint)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
+// IsLocal reports whether the storage is on this machine, as it is when nothing is set.
+func (s *S3Service) IsLocal() bool {
+	u, err := url.Parse(s.Endpoint)
+	return err == nil && (u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback())
 }
 
 // Configured reports whether uploads can work: every setting needed to sign and publish a URL is present.

@@ -1,6 +1,9 @@
 package domain
 
 import (
+	"context"
+	"errors"
+	"io"
 	"strings"
 	"time"
 )
@@ -74,4 +77,31 @@ func (m MediaAsset) IsVideo() bool {
 // IsImage checks if the media asset is an image file.
 func (m MediaAsset) IsImage() bool {
 	return strings.HasPrefix(strings.ToLower(m.MimeType), "image/")
+}
+
+var (
+	// ErrMediaNotFound: PostPilot has no such file for this post, or its upload was never finished.
+	ErrMediaNotFound = errors.New("a media file of the post is not stored in PostPilot")
+	// ErrMediaChanged: the file was written again after the approval of the post. An upload link works for 15 minutes.
+	ErrMediaChanged = errors.New("a media file of the post was changed after the approval")
+)
+
+// MediaInfo is what the storage says about a file.
+type MediaInfo struct {
+	Size     int64
+	Modified time.Time // when its content was written
+	Version  string    // another one whenever the content is another one
+}
+
+// MediaStream is a media file that is being read. Whoever opened it closes the body.
+type MediaStream struct {
+	MediaInfo               // of the whole file
+	Body      io.ReadCloser // from the requested offset to the end
+}
+
+// MediaSource reads stored media files without a public address. Its errors never hold an address or a key.
+type MediaSource interface {
+	Stat(ctx context.Context, storageKey string) (MediaInfo, error)
+	// Open reads a file from an offset to its end.
+	Open(ctx context.Context, storageKey string, offset int64) (*MediaStream, error)
 }
