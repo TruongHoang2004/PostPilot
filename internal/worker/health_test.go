@@ -91,7 +91,7 @@ func TestHealthCollectorStoresStatsAndAlertsOnceWhenAPostIsConfirmedMissing(t *t
 	notif := notifier.NewTelegramNotifier("1:t", "-100", logger).WithAPIBase(tg.URL)
 	clock := now
 	reg := testRegistry(t, fbClient)
-	h := NewHealthCollector(store, cipher, reg, notif, "https://pp.example", logger).WithClock(func() time.Time { return clock })
+	h := NewHealthCollector(store, testCreds(store, cipher, reg), reg, notif, "https://pp.example", logger).WithClock(func() time.Time { return clock })
 
 	res, err := h.CollectChannel(ctx, *ch)
 	if err != nil {
@@ -144,7 +144,7 @@ func TestHealthCollectorRefusesAPageWithAnInvalidToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewHealthCollector(database.NewInMemoryStore(), cipher, empty, notifier.NewTelegramNotifier("", "", logger), "", logger)
+	h := NewHealthCollector(database.NewInMemoryStore(), testCreds(database.NewInMemoryStore(), cipher, empty), empty, notifier.NewTelegramNotifier("", "", logger), "", logger)
 	_, err = h.CollectChannel(context.Background(), domain.Channel{IsActive: true, TokenStatus: domain.TokenStatusExpired})
 	if err != ErrHealthChannelUnusable {
 		t.Fatalf("got %v", err)

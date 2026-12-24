@@ -55,7 +55,7 @@ func TestFailureNoticeNamesTheStageTheReasonAndLinksToThePost(t *testing.T) {
 	cipher, _ := crypto.NewTokenCipher(cfg.TokenEncryptionKey)
 	ctx := domain.WithTenantContext(context.Background(), domain.DefaultTenantContext())
 	enc, _ := cipher.Encrypt("EAAB_token")
-	proc := NewProcessor(cfg, store, redis.NewInMemoryClient(), cipher, testRegistry(t, fbClient), notifier.NewTelegramNotifier("1:t", "-100", logger).WithAPIBase(tg.URL), logger)
+	proc := NewProcessor(cfg, store, redis.NewInMemoryClient(), testCreds(store, cipher, testRegistry(t, fbClient)), testRegistry(t, fbClient), notifier.NewTelegramNotifier("1:t", "-100", logger).WithAPIBase(tg.URL), logger)
 	reel := func(ext string, token string) *domain.Post {
 		ch, _ := store.UpsertChannel(ctx, &domain.Channel{Platform: domain.PlatformFacebook, ExternalID: ext, Name: "Shop " + ext, EncryptedAccessToken: enc, TokenStatus: token, IsActive: true})
 		_ = store.UpdateChannelTokenStatus(ctx, ch.ID, token, time.Now())

@@ -225,6 +225,14 @@ func (s *Server) connectAccounts(ctx context.Context, target *connectTarget, gra
 		return nil, nil, errors.New(connectFailureText(desc, err))
 	}
 
+	if s.refreshes(desc.Platform) {
+		for _, acc := range listing.Accounts {
+			if acc.RefreshToken == "" { // it would stop working within hours
+				return nil, nil, &domain.ConnectError{Message: desc.DisplayName + " did not grant lasting access; connect again and approve every permission"}
+			}
+		}
+	}
+
 	connectionID := ""
 	if listing.AccountID != "" {
 		conn, err := s.store.UpsertConnection(ctx, &domain.ChannelConnection{
@@ -250,16 +258,25 @@ func (s *Server) connectAccounts(ctx context.Context, target *connectTarget, gra
 		if err != nil {
 			return saved, taken, fmt.Errorf("%s; cannot encrypt credential for %s %s", progress, desc.AccountNoun, acc.ExternalID)
 		}
+		encRefresh := ""
+		if acc.RefreshToken != "" {
+			if encRefresh, err = s.creds.SealRefreshToken(orgID, desc.Platform, acc.ExternalID, acc.RefreshToken); err != nil {
+				return saved, taken, fmt.Errorf("%s; cannot encrypt credential for %s %s", progress, desc.AccountNoun, acc.ExternalID)
+			}
+		}
 		ch, err := s.store.UpsertChannel(ctx, &domain.Channel{
-			OrganizationID:       orgID,
-			Platform:             desc.Platform,
-			ExternalID:           acc.ExternalID,
-			Name:                 acc.Name,
-			Category:             acc.Category,
-			EncryptedAccessToken: encToken,
-			TokenStatus:          domain.TokenStatusActive,
-			IsActive:             true,
-			ConnectionID:         connectionID,
+			OrganizationID:        orgID,
+			Platform:              desc.Platform,
+			ExternalID:            acc.ExternalID,
+			Name:                  acc.Name,
+			Category:              acc.Category,
+			EncryptedAccessToken:  encToken,
+			TokenExpiresAt:        optionalTime(acc.ExpiresAt),
+			EncryptedRefreshToken: encRefresh,
+			RefreshTokenExpiresAt: optionalTime(acc.RefreshExpiresAt),
+			TokenStatus:           domain.TokenStatusActive,
+			IsActive:              true,
+			ConnectionID:          connectionID,
 		})
 		if err != nil {
 			return saved, taken, fmt.Errorf("%s; could not save %s %s; retry after storage is available", progress, desc.AccountNoun, acc.ExternalID)
@@ -268,6 +285,23 @@ func (s *Server) connectAccounts(ctx context.Context, target *connectTarget, gra
 		saved = append(saved, ch)
 	}
 	return saved, taken, nil
+}
+
+// refreshes reports whether access tokens of the platform expire and are refreshed.
+func (s *Server) refreshes(platform domain.PlatformType) bool {
+	publisher, err := s.registry.Get(platform)
+	if err != nil {
+		return false
+	}
+	_, ok := publisher.(domain.TokenRefresher)
+	return ok
+}
+
+func optionalTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
 }
 
 // connectFailureText shows only text an adapter wrote for users; any other error may quote a URL with secrets.

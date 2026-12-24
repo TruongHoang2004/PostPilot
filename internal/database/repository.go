@@ -62,6 +62,9 @@ type Store interface {
 	DeleteChannel(ctx context.Context, id string) error
 	UpdateChannelTokenStatus(ctx context.Context, id string, status string, checkedAt time.Time) error
 	UpdateChannelRateLimit(ctx context.Context, id string, usage domain.RateLimitUsage) error
+	// RefreshChannelCredential and MarkChannelTokenChecked: see repository_credentials.go.
+	RefreshChannelCredential(ctx context.Context, channelID string, lockTimeout time.Duration, fn CredentialFunc) (domain.ChannelCredential, error)
+	MarkChannelTokenChecked(ctx context.Context, id string, checkedAt time.Time) error
 
 	// Post & Publishing Management (Core Domain)
 	CreatePost(ctx context.Context, post *domain.Post) (*domain.Post, error)
@@ -163,12 +166,13 @@ func (s *PostgresStore) UpsertChannel(ctx context.Context, c *domain.Channel) (*
 	if c.OrganizationID == "" {
 		c.OrganizationID = TenantFromContext(ctx).OrganizationID
 	}
+	c.TokenExpiresAt, c.RefreshTokenExpiresAt = storedTime(c.TokenExpiresAt), storedTime(c.RefreshTokenExpiresAt)
 
 	query := `
 	INSERT INTO channels (
 		organization_id, platform, external_id, name, category, encrypted_access_token, token_status, is_active,
-		connection_id, updated_at
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+		connection_id, token_expires_at, encrypted_refresh_token, refresh_token_expires_at, updated_at
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
 	ON CONFLICT (organization_id, platform, external_id) DO UPDATE SET
 		name = EXCLUDED.name,
 		category = EXCLUDED.category,
@@ -176,6 +180,9 @@ func (s *PostgresStore) UpsertChannel(ctx context.Context, c *domain.Channel) (*
 		token_status = EXCLUDED.token_status,
 		is_active = EXCLUDED.is_active,
 		connection_id = COALESCE(EXCLUDED.connection_id, channels.connection_id),
+		token_expires_at = EXCLUDED.token_expires_at,
+		encrypted_refresh_token = EXCLUDED.encrypted_refresh_token,
+		refresh_token_expires_at = EXCLUDED.refresh_token_expires_at,
 		updated_at = NOW()
 	RETURNING id, organization_id::text, created_at::text, updated_at::text;`
 
@@ -183,7 +190,7 @@ func (s *PostgresStore) UpsertChannel(ctx context.Context, c *domain.Channel) (*
 	err := s.db.QueryRowContext(
 		ctx, query,
 		c.OrganizationID, string(c.Platform), c.ExternalID, c.Name, c.Category, c.EncryptedAccessToken, c.TokenStatus, c.IsActive,
-		nullableUUID(c.ConnectionID),
+		nullableUUID(c.ConnectionID), c.TokenExpiresAt, c.EncryptedRefreshToken, c.RefreshTokenExpiresAt,
 	).Scan(&c.ID, &orgIDStr, &createdAtStr, &updatedAtStr)
 	if err != nil {
 		return nil, err
@@ -293,7 +300,8 @@ func (s *PostgresStore) ListChannels(ctx context.Context) ([]domain.Channel, err
 	       COALESCE(c.last_checked_at::text, ''),
 	       c.rate_limit_call_count::text, c.rate_limit_total_time::text, c.rate_limit_total_cputime::text,
 	       c.is_active::text, c.created_at::text, c.updated_at::text,
-	       COALESCE(c.connection_id::text, ''), COALESCE(cc.account_id, ''), COALESCE(cc.account_name, ''), COALESCE(cc.connected_by_user_id, '')
+	       COALESCE(c.connection_id::text, ''), COALESCE(cc.account_id, ''), COALESCE(cc.account_name, ''), COALESCE(cc.connected_by_user_id, ''),
+	       c.encrypted_refresh_token, ` + utcText("c.token_expires_at") + `, ` + utcText("c.refresh_token_expires_at") + `
 	FROM channels c
 	LEFT JOIN channel_connections cc ON cc.id = c.connection_id
 	WHERE c.organization_id = $1
@@ -308,12 +316,16 @@ func (s *PostgresStore) ListChannels(ctx context.Context) ([]domain.Channel, err
 	var channels []domain.Channel
 	for rows.Next() {
 		var c domain.Channel
-		var orgIDStr, platformStr, lastCheckedStr, callStr, timeStr, cpuStr, activeStr, createdStr, updatedStr string
+		var orgIDStr, platformStr, lastCheckedStr, callStr, timeStr, cpuStr, activeStr, createdStr, updatedStr, expiresStr, refreshExpiresStr string
 		if err := rows.Scan(
 			&c.ID, &orgIDStr, &platformStr, &c.ExternalID, &c.Name, &c.Category, &c.EncryptedAccessToken, &c.TokenStatus,
 			&lastCheckedStr, &callStr, &timeStr, &cpuStr, &activeStr, &createdStr, &updatedStr,
 			&c.ConnectionID, &c.ConnectedAccountID, &c.ConnectedAccountName, &c.ConnectedByUserID,
+			&c.EncryptedRefreshToken, &expiresStr, &refreshExpiresStr,
 		); err != nil {
+			return nil, err
+		}
+		if err := scanUTC(expiresStr, &c.TokenExpiresAt, refreshExpiresStr, &c.RefreshTokenExpiresAt); err != nil {
 			return nil, err
 		}
 		c.OrganizationID = orgIDStr
@@ -345,18 +357,23 @@ func (s *PostgresStore) GetChannelByID(ctx context.Context, id string) (*domain.
 	SELECT id, organization_id::text, platform, external_id, name, category, encrypted_access_token, token_status,
 	       COALESCE(last_checked_at::text, ''),
 	       rate_limit_call_count::text, rate_limit_total_time::text, rate_limit_total_cputime::text,
-	       is_active::text, created_at::text, updated_at::text
+	       is_active::text, created_at::text, updated_at::text,
+	       encrypted_refresh_token, ` + utcText("token_expires_at") + `, ` + utcText("refresh_token_expires_at") + `
 	FROM channels
 	WHERE id = $1 AND organization_id = $2;`
 
 	var c domain.Channel
-	var orgIDStr, platformStr, lastCheckedStr, callStr, timeStr, cpuStr, activeStr, createdStr, updatedStr string
+	var orgIDStr, platformStr, lastCheckedStr, callStr, timeStr, cpuStr, activeStr, createdStr, updatedStr, expiresStr, refreshExpiresStr string
 	err := s.db.QueryRowContext(ctx, query, id, TenantFromContext(ctx).OrganizationID).Scan(
 		&c.ID, &orgIDStr, &platformStr, &c.ExternalID, &c.Name, &c.Category, &c.EncryptedAccessToken, &c.TokenStatus,
 		&lastCheckedStr,
 		&callStr, &timeStr, &cpuStr, &activeStr, &createdStr, &updatedStr,
+		&c.EncryptedRefreshToken, &expiresStr, &refreshExpiresStr,
 	)
 	if err != nil {
+		return nil, err
+	}
+	if err := scanUTC(expiresStr, &c.TokenExpiresAt, refreshExpiresStr, &c.RefreshTokenExpiresAt); err != nil {
 		return nil, err
 	}
 	c.OrganizationID = orgIDStr
@@ -1630,6 +1647,7 @@ type InMemoryStore struct {
 	channelGroupItems       map[string][]string                       // group.ID -> []channel.ID
 	channelGroupPermissions map[string]*domain.ChannelGroupPermission // perm.ID -> perm
 	channels                map[string]*domain.Channel
+	credentialLocks         map[string]chan struct{} // channel.ID -> one-slot credential lock
 	connections             map[string]*domain.ChannelConnection
 	posts                   map[string]*domain.Post
 	batches                 map[string]*domain.PostBatch
@@ -1751,6 +1769,7 @@ func (m *InMemoryStore) UpsertChannel(ctx context.Context, channel *domain.Chann
 	if channel.OrganizationID == "" {
 		channel.OrganizationID = TenantFromContext(ctx).OrganizationID
 	}
+	channel.TokenExpiresAt, channel.RefreshTokenExpiresAt = storedTime(channel.TokenExpiresAt), storedTime(channel.RefreshTokenExpiresAt)
 
 	for _, existing := range m.channels {
 		if existing.OrganizationID == channel.OrganizationID &&
@@ -1759,6 +1778,9 @@ func (m *InMemoryStore) UpsertChannel(ctx context.Context, channel *domain.Chann
 			existing.Name = channel.Name
 			existing.Category = channel.Category
 			existing.EncryptedAccessToken = channel.EncryptedAccessToken
+			existing.TokenExpiresAt = channel.TokenExpiresAt
+			existing.EncryptedRefreshToken = channel.EncryptedRefreshToken
+			existing.RefreshTokenExpiresAt = channel.RefreshTokenExpiresAt
 			existing.TokenStatus = channel.TokenStatus
 			existing.IsActive = channel.IsActive
 			if channel.ConnectionID != "" {

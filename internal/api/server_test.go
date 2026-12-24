@@ -38,9 +38,9 @@ func TestAPIEndpointsFlow(t *testing.T) {
 	s3 := storage.NewS3Service(cfg.S3Endpoint, cfg.S3PublicBaseURL, cfg.S3Region, cfg.S3Bucket, cfg.S3AccessKey, cfg.S3SecretKey)
 	aiGen := ai.NewGeminiGenerator("", cfg.GeminiModel)
 	notif := notifier.NewTelegramNotifier("", "", logger)
-	proc := worker.NewProcessor(cfg, store, redisClient, cipher, testRegistry(t, fbClient), notif, logger)
+	proc := worker.NewProcessor(cfg, store, redisClient, testCreds(store, cipher, testRegistry(t, fbClient)), testRegistry(t, fbClient), notif, logger)
 
-	srv := NewServer(cfg, store, redisClient, cipher, testRegistry(t, fbClient), fbClient, s3, aiGen, notif, proc, logger)
+	srv := NewServer(cfg, store, redisClient, cipher, testCreds(store, cipher, testRegistry(t, fbClient)), testRegistry(t, fbClient), fbClient, s3, aiGen, notif, proc, logger)
 	handler := srv.Handler()
 
 	// 1. Test GET /healthz

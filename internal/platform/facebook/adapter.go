@@ -91,7 +91,7 @@ func (a *PublisherAdapter) VerifyToken(ctx context.Context, accessToken string) 
 		IsValid:   info.IsValid,
 		ExpiresAt: info.ExpiresAt,
 		Scopes:    info.Scopes,
-		RawInfo:   info,
+		Info:      domain.TokenInfo(*info),
 	}, nil
 }
 

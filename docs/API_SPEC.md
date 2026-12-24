@@ -68,6 +68,10 @@ Kiểm tra tức thời xem Token của Kênh phát sóng (theo `channel_id` UUI
 ```bash
 curl -X POST http://localhost:8080/api/v1/channels/<CHANNEL_UUID>/verify-token
 ```
+Kênh có refresh token (nền tảng có access token hết hạn) được làm mới token trước khi kiểm tra:
+- Nền tảng không trả lời hoặc chưa làm mới được: `200`, `is_valid: false`, `token_status` giữ nguyên, `error` = `token verification unavailable; check connection and retry`.
+- Refresh token bị từ chối hoặc hết hạn: `200`, `is_valid: false`, `token_status: EXPIRED`; phải kết nối lại tài khoản.
+- Máy chủ chưa cấu hình ứng dụng của nền tảng: `500 {"error":"platform is not configured"}`.
 
 ### `DELETE /api/v1/channels/{id}`
 Ngắt kết nối và xóa vĩnh viễn Kênh phát sóng khỏi hệ thống, tự động xóa sạch các bài viết, lịch hẹn liên quan và dọn dẹp bộ nhớ đệm Rate Limit trong Redis.

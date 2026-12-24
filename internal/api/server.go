@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/TruongHoang2004/PostPilot/internal/app/credentials"
 	"github.com/TruongHoang2004/PostPilot/internal/app/publishing"
 	"github.com/TruongHoang2004/PostPilot/internal/config"
 	"github.com/TruongHoang2004/PostPilot/internal/crypto"
@@ -27,6 +28,7 @@ type Server struct {
 	store     database.Store
 	redis     *redis.Client
 	cipher    *crypto.TokenCipher
+	creds     *credentials.Service
 	registry  *domain.PublisherRegistry
 	fbClient  *facebook.Client
 	s3        *storage.S3Service
@@ -44,6 +46,7 @@ func NewServer(
 	store database.Store,
 	redisClient *redis.Client,
 	cipher *crypto.TokenCipher,
+	creds *credentials.Service,
 	registry *domain.PublisherRegistry,
 	fbClient *facebook.Client, // Facebook sign-in, linking and manual Page tokens; everything else uses the registry
 	s3 *storage.S3Service,
@@ -60,6 +63,7 @@ func NewServer(
 		store:     store,
 		redis:     redisClient,
 		cipher:    cipher,
+		creds:     creds,
 		registry:  registry,
 		fbClient:  fbClient,
 		s3:        s3,

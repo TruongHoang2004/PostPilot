@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TruongHoang2004/PostPilot/internal/app/credentials"
 	"github.com/TruongHoang2004/PostPilot/internal/config"
-	"github.com/TruongHoang2004/PostPilot/internal/crypto"
 	"github.com/TruongHoang2004/PostPilot/internal/database"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/notifier"
@@ -24,7 +24,7 @@ type Processor struct {
 	cfg      *config.Config
 	store    database.Store
 	redis    *redis.Client
-	cipher   *crypto.TokenCipher
+	creds    *credentials.Service
 	registry *domain.PublisherRegistry
 	notifier *notifier.TelegramNotifier
 	logger   *slog.Logger
@@ -34,7 +34,7 @@ func NewProcessor(
 	cfg *config.Config,
 	store database.Store,
 	redisClient *redis.Client,
-	cipher *crypto.TokenCipher,
+	creds *credentials.Service,
 	registry *domain.PublisherRegistry,
 	notif *notifier.TelegramNotifier,
 	logger *slog.Logger,
@@ -46,7 +46,7 @@ func NewProcessor(
 		cfg:      cfg,
 		store:    store,
 		redis:    redisClient,
-		cipher:   cipher,
+		creds:    creds,
 		registry: registry,
 		notifier: notif,
 		logger:   logger,
@@ -109,7 +109,7 @@ func (p *Processor) workerLoop(ctx context.Context, workerName string, tier stri
 // ProcessPostByID executes the end-to-end publishing flow for a post to its target channel:
 // 1. Load Post & Channel from database.
 // 2. Check channel rate limits on Redis. If > threshold (e.g. 80%), postpone for 5 minutes.
-// 3. Decrypt Access Token in memory via AES-256-GCM.
+// 3. Get a usable access token, refreshed first when the platform's tokens expire.
 // 4. Resolve the platform adapter from `PublisherRegistry` and invoke `Publish`.
 // 5. Persist `publish_logs`, update rate limits, and handle retries or Telegram alerts.
 func (p *Processor) ProcessPostByID(ctx context.Context, postID string) error {
@@ -154,12 +154,9 @@ func (p *Processor) ProcessPostByID(ctx context.Context, postID string) error {
 		return err
 	}
 
-	// Decrypt Access Token in memory
-	accessToken, err := p.cipher.Decrypt(channel.EncryptedAccessToken)
+	accessToken, err := p.creds.AccessToken(ctx, channel)
 	if err != nil {
-		_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, post.RetryCount, nil, domain.PostStatusFailed, 0, "token decryption error: "+err.Error())
-		p.notifyFailed(ctx, post, *channel, stageConnection, 1, errChannelDisconnected)
-		return err
+		return p.handleCredentialFailure(ctx, post, *channel, err)
 	}
 
 	attemptNumber := post.RetryCount + 1
@@ -217,6 +214,57 @@ func (p *Processor) ProcessPostByID(ctx context.Context, postID string) error {
 	return p.handlePublishFailure(ctx, post, *channel, attemptNumber, outcome, pubErr)
 }
 
+// handleCredentialFailure ends an attempt that has no access token to publish with. Nothing was sent to the platform.
+func (p *Processor) handleCredentialFailure(ctx context.Context, post *domain.Post, channel domain.Channel, err error) error {
+	attempt := post.RetryCount + 1
+	if errors.Is(err, credentials.ErrCredentialUnavailable) && p.scheduleRetry(ctx, post, attempt, 0, err) {
+		return err
+	}
+	retryCount, tried, code, message := post.RetryCount, 1, 0, err.Error()
+	var corrupt *credentials.CorruptError
+	switch {
+	case errors.As(err, &corrupt):
+		message = "token decryption error: " + message
+	case errors.Is(err, credentials.ErrChannelDisconnected):
+		code = 190
+	case errors.Is(err, credentials.ErrCredentialUnavailable):
+		retryCount, tried = attempt, attempt
+	}
+	_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, retryCount, nil, domain.PostStatusFailed, code, message)
+	p.notifyFailed(ctx, post, channel, stageConnection, tried, err)
+	return err
+}
+
+// scheduleRetry plans the next attempt with exponential backoff. It reports false when no attempt is left.
+func (p *Processor) scheduleRetry(ctx context.Context, post *domain.Post, attempt, code int, cause error) bool {
+	if attempt >= post.MaxRetries {
+		return false
+	}
+	backoffDuration := ComputeBackoffDuration(attempt)
+	nextRetry := time.Now().UTC().Add(backoffDuration)
+	_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, attempt, &nextRetry, domain.PostStatusFailed, code, cause.Error())
+	p.logger.Warn("Scheduled post for retry with exponential backoff",
+		"post_id", post.ID,
+		"attempt", attempt,
+		"max_retries", post.MaxRetries,
+		"next_retry_in", backoffDuration.String(),
+	)
+	return true
+}
+
+// anyStepSucceeded reports whether the platform accepted part of an attempt, so running it again could post twice.
+func anyStepSucceeded(outcome *domain.PublishResult) bool {
+	if outcome == nil {
+		return false
+	}
+	for _, s := range outcome.Steps {
+		if s.Error == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Processor) handlePublishFailure(ctx context.Context, post *domain.Post, channel domain.Channel, attempt int, outcome *domain.PublishResult, pubErr error) error {
 	if pubErr == nil {
 		pubErr = errors.New("publisher returned empty result without error")
@@ -230,29 +278,31 @@ func (p *Processor) handlePublishFailure(ctx context.Context, post *domain.Post,
 		errCode = platErr.ErrorCode()
 		isRetryable = platErr.IsRetryable()
 
-		if platErr.IsTokenInvalid() {
+		if platErr.IsTokenInvalid() && !channel.HasRefreshToken() {
 			now := time.Now().UTC()
 			_ = p.store.UpdateChannelTokenStatus(ctx, channel.ID, domain.TokenStatusExpired, now)
 		}
 	}
+	reason := pubErr
+	if platErr != nil && platErr.IsTokenInvalid() && channel.HasRefreshToken() {
+		// The channel stays connected as long as its refresh token works. A new token now serves the next attempt.
+		if _, err := p.creds.Renew(ctx, &channel); errors.Is(err, credentials.ErrChannelDisconnected) {
+			_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, attempt, nil, domain.PostStatusFailed, 190, err.Error())
+			p.notifyFailed(ctx, post, channel, stageConnection, attempt, err)
+			return err
+		}
+		isRetryable = !anyStepSucceeded(outcome)
+		reason = errAccessRefused
+	}
 
 	// If retryable error and attempt count has not exceeded max_retries
-	if isRetryable && attempt < post.MaxRetries {
-		backoffDuration := ComputeBackoffDuration(attempt)
-		nextRetry := time.Now().UTC().Add(backoffDuration)
-		_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, attempt, &nextRetry, domain.PostStatusFailed, errCode, pubErr.Error())
-		p.logger.Warn("Scheduled post for retry with exponential backoff",
-			"post_id", post.ID,
-			"attempt", attempt,
-			"max_retries", post.MaxRetries,
-			"next_retry_in", backoffDuration.String(),
-		)
+	if isRetryable && p.scheduleRetry(ctx, post, attempt, errCode, pubErr) {
 		return pubErr
 	}
 
 	// Permanent Failure -> Mark post FAILED and send Telegram alert
 	_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, attempt, nil, domain.PostStatusFailed, errCode, pubErr.Error())
-	p.notifyFailed(ctx, post, channel, failedStage(outcome), attempt, pubErr)
+	p.notifyFailed(ctx, post, channel, failedStage(outcome), attempt, reason)
 	return pubErr
 }
 
@@ -274,6 +324,9 @@ func ComputeBackoffDuration(attempt int) time.Duration {
 // errChannelDisconnected marks a post stopped because its channel has no usable token. Operator text for
 // it comes from failureReason, in the platform's own words.
 var errChannelDisconnected = errors.New("channel is disconnected")
+
+// errAccessRefused marks a post whose access token the platform refused although the channel is still connected.
+var errAccessRefused = errors.New("access token refused")
 
 // commentDelays are the waits before each attempt at one comment: Meta may need a moment before a
 // freshly published post (especially video/reel) accepts comments.
@@ -351,9 +404,13 @@ func (p *Processor) RetryFailedComments(ctx context.Context, postID string) (int
 	if !ok {
 		return 0, fmt.Errorf("platform %s does not support comments", channel.Platform)
 	}
-	token, err := p.cipher.Decrypt(channel.EncryptedAccessToken)
-	if err != nil {
+	token, err := p.creds.AccessToken(ctx, channel)
+	var corrupt *credentials.CorruptError
+	if errors.As(err, &corrupt) {
 		return 0, errors.New("token decryption error")
+	}
+	if err != nil {
+		return 0, err
 	}
 	tried := 0
 	for _, c := range failed {

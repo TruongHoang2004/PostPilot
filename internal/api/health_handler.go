@@ -61,7 +61,7 @@ func (s *Server) handleRefreshChannelHealth(w http.ResponseWriter, r *http.Reque
 
 	collectCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	collector := worker.NewHealthCollector(s.store, s.cipher, s.registry, s.notifier, s.cfg.FrontendURL, s.logger)
+	collector := worker.NewHealthCollector(s.store, s.creds, s.registry, s.notifier, s.cfg.FrontendURL, s.logger)
 	result, err := collector.CollectChannel(collectCtx, *channel)
 	switch {
 	case errors.Is(err, worker.ErrHealthChannelUnusable):

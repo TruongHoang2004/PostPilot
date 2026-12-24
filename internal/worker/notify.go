@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/TruongHoang2004/PostPilot/internal/app/credentials"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/notifier"
 )
@@ -123,8 +124,16 @@ func failedStage(outcome *domain.PublishResult) string {
 
 // failureReason is one short line: plain words for the errors that need a known action, else the platform's message.
 func failureReason(desc domain.PlatformDescriptor, err error) string {
-	if errors.Is(err, errChannelDisconnected) {
+	var corrupt *credentials.CorruptError
+	switch {
+	case errors.Is(err, errChannelDisconnected), errors.Is(err, credentials.ErrChannelDisconnected), errors.As(err, &corrupt):
 		return disconnectedReason(desc)
+	case errors.Is(err, credentials.ErrCredentialUnavailable):
+		return "chưa làm mới được kết nối " + desc.DisplayName
+	case errors.Is(err, credentials.ErrPlatformNotConfigured):
+		return "PostPilot chưa cấu hình " + desc.DisplayName
+	case errors.Is(err, errAccessRefused):
+		return desc.DisplayName + " từ chối quyền truy cập của " + desc.AccountNoun
 	}
 	var platErr domain.PublisherError
 	if !errors.As(err, &platErr) {

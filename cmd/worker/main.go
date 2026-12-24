@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/TruongHoang2004/PostPilot/internal/app/credentials"
 	"github.com/TruongHoang2004/PostPilot/internal/config"
 	"github.com/TruongHoang2004/PostPilot/internal/crypto"
 	"github.com/TruongHoang2004/PostPilot/internal/database"
@@ -73,8 +74,9 @@ func main() {
 	logger.Info("registered publishing platforms: " + platform.Names(registry))
 	notif := notifier.NewTelegramNotifier(cfg.TelegramBotToken, cfg.TelegramChatID, logger)
 
-	sched := worker.NewScheduler(cfg, store, redisClient, cipher, registry, notif, logger)
-	proc := worker.NewProcessor(cfg, store, redisClient, cipher, registry, notif, logger)
+	creds := credentials.New(store, cipher, registry, platform.OAuthApps(cfg), logger)
+	sched := worker.NewScheduler(cfg, store, redisClient, creds, registry, notif, logger)
+	proc := worker.NewProcessor(cfg, store, redisClient, creds, registry, notif, logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -92,5 +94,11 @@ func main() {
 	<-ctx.Done()
 	logger.Info("Shutting down Worker Service gracefully, waiting for active jobs...")
 	wg.Wait()
+	// A platform may already have replaced a refresh token whose answer is not stored yet.
+	closeCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := creds.Close(closeCtx); err != nil {
+		logger.Error("Stopped before a refreshed credential was stored", "error", err)
+	}
 	logger.Info("All workers stopped cleanly")
 }

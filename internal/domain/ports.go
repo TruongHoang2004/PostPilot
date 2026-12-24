@@ -69,7 +69,17 @@ type TokenHealthResult struct {
 	IsValid   bool
 	ExpiresAt int64
 	Scopes    []string
-	RawInfo   any
+	Info      TokenInfo
+}
+
+// TokenInfo is what verify-token shows about a token. The struct is closed on purpose: an adapter cannot pass a
+// provider payload, which may hold a token, through to the response.
+type TokenInfo struct {
+	IsValid   bool     `json:"is_valid"`
+	AppID     string   `json:"app_id"`
+	Type      string   `json:"type"`
+	ExpiresAt int64    `json:"expires_at"` // 0 = never expires
+	Scopes    []string `json:"scopes"`
 }
 
 // PlatformDescriptor declares what a publishing platform is and can do. It is capability data only — never
@@ -100,7 +110,8 @@ type PublisherPort interface {
 	// Describe declares the platform's name, wording and capabilities.
 	Describe() PlatformDescriptor
 
-	// Publish executes post publishing to the target channel.
+	// Publish executes post publishing to the target channel. Every call to the platform must appear as a step of the
+	// result: a refused token is retried only when no step succeeded, so a missing step could post twice.
 	Publish(ctx context.Context, req PublishRequest) (*PublishResult, error)
 
 	// VerifyToken checks the validity and scopes of the access token on the target platform.

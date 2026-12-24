@@ -75,11 +75,11 @@ func newMessageFixture(t *testing.T, graph http.HandlerFunc) *messageFixture {
 }
 
 func (f *messageFixture) processor() *Processor {
-	return NewProcessor(f.cfg, f.store, redis.NewInMemoryClient(), f.cipher, f.registry, f.notif, f.logger)
+	return NewProcessor(f.cfg, f.store, redis.NewInMemoryClient(), testCreds(f.store, f.cipher, f.registry), f.registry, f.notif, f.logger)
 }
 
 func (f *messageFixture) scheduler() *Scheduler {
-	return NewScheduler(f.cfg, f.store, redis.NewInMemoryClient(), f.cipher, f.registry, f.notif, f.logger)
+	return NewScheduler(f.cfg, f.store, redis.NewInMemoryClient(), testCreds(f.store, f.cipher, f.registry), f.registry, f.notif, f.logger)
 }
 
 func (f *messageFixture) post(t *testing.T, comments ...string) *domain.Post {

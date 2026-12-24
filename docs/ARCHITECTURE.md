@@ -20,9 +20,12 @@ PostPilot/
 │   │   ├── schedule.go                 # SchedulePlan, GenerateScheduleSlots, Occupancy, PostQuery, PostBatch, PostPatch
 │   │   ├── library.go                  # LibraryItem (bài soạn sẵn, xoá mềm bằng archived_at), LibraryQuery, LibraryPatch
 │   │   ├── ports.go                    # Outbound Ports: PublisherPort, PublisherError, PublisherRegistry
-│   │   └── connector.go                # Outbound Port: ConnectorPort (kết nối tài khoản qua OAuth)
+│   │   ├── connector.go                # Outbound Port: ConnectorPort (kết nối tài khoản qua OAuth)
+│   │   └── credentials.go              # Outbound Port: TokenRefresher (làm mới token hết hạn)
 │   ├── app/publishing/                 # APPLICATION SERVICE: target resolution, RBAC/approval rules, bulk planning, dispatch
 │   │   └── service.go                  # Service.Create / PlanBulk / CreateBulk / Update (dùng chung cho handler đơn & hàng loạt)
+│   ├── app/credentials/                # APPLICATION SERVICE: token dùng được cho một kênh, làm mới trước khi hết hạn
+│   │   └── service.go                  # Service.AccessToken / Renew / Verify / Close
 │   ├── api/                            # PRIMARY ADAPTER: Modular HTTP Handlers by Bounded Context
 │   │   ├── server.go                   # Router, Dependency Injection, Middleware (CORS, Logging, Recovery)
 │   │   ├── publishing_handler.go       # Publishing Context (/api/v1/posts*, /posts/bulk, /posts/bulk/preview, PATCH /posts/{id}, /posts/batches/{id})
@@ -264,7 +267,7 @@ sequenceDiagram
         alt Rate Limit >= 80% (Ngưỡng bảo vệ Kênh)
             Worker->>DB: Hoãn bài viết 5 phút (status='FAILED', next_retry_at = NOW() + 5m)
         else Rate Limit < 80% (An toàn)
-            Worker->>DB: Đánh dấu status='PROCESSING' & Giải mã AES-256-GCM Channel Token
+            Worker->>DB: Đánh dấu status='PROCESSING' & lấy Channel Token qua app/credentials (làm mới nếu sắp hết hạn)
             Worker->>Port: PublisherRegistry.Get(channel.Platform) -> Publish(ctx, PublishRequest)
             Port-->>Worker: Phản hồi PublishResult (ExternalPostID, Steps, RateLimitUsage)
             Worker->>Redis: SETEX cập nhật chỉ số Rate-Limit (TTL 900s)
@@ -272,7 +275,7 @@ sequenceDiagram
         else Lỗi tạm thời (PublisherError.IsRetryable() == true)
             Worker->>DB: Tính Exponential Backoff (1p -> 5p -> 15p) & hẹn next_retry_at
         else Lỗi vĩnh viễn (IsTokenExpired() hoặc retry_count >= max_retries)
-            Worker->>DB: Đánh dấu post='FAILED' (và channel token_status='EXPIRED' nếu hết hạn token)
+            Worker->>DB: Đánh dấu post='FAILED' (và channel token_status='EXPIRED' nếu token không còn dùng được)
             Worker->>Tele: Bắn cảnh báo Markdown khẩn cấp tới Admin qua Telegram
         end
     end
@@ -329,7 +332,9 @@ erDiagram
         varchar category
         text encrypted_access_token "AES-256-GCM Base64"
         varchar token_status "ACTIVE | EXPIRED | REVOKED"
-        timestamptz token_expires_at
+        timestamptz token_expires_at "hạn của access token; NULL = không rõ hoặc không hết hạn"
+        text encrypted_refresh_token "AES-256-GCM gắn với kênh; rỗng = không có"
+        timestamptz refresh_token_expires_at "NULL = không rõ hoặc không hết hạn"
         timestamptz last_checked_at
         int rate_limit_call_count
         int rate_limit_total_time
@@ -428,6 +433,9 @@ erDiagram
    - Khi chạy local/test mà không bật PostgreSQL hoặc Redis, cả `fb-api` và `fb-worker` tự động chuyển sang `InMemoryStore` và bộ nhớ đệm trong `redis.Client`.
 4. **Bảo mật Token bằng AES-256-GCM** (`internal/crypto/aes.go`):
    - Access Token của mọi `Channel` luôn được mã hóa xác thực bằng `AES-256-GCM` với Nonce 12-byte ngẫu nhiên trước khi lưu xuống DB và luôn bị ẩn (`json:"-"`) khi trả JSON qua REST API, chỉ hiển thị chuỗi che `MaskToken`.
+   - Refresh token được mã hóa bằng `EncryptBound`: bản mã gắn với workspace, nền tảng và tài khoản, nên chép sang kênh hay cột khác sẽ không giải mã được.
+   - `internal/app/credentials` là nơi duy nhất đổi token đã lưu thành token dùng được. Token sắp hết hạn (còn dưới 5 phút) được làm mới trước khi dùng, mỗi kênh chỉ một tiến trình làm một lúc (advisory lock của PostgreSQL). Kết quả chỉ được ghi khi refresh token trong DB vẫn là token vừa dùng, nên một lần kết nối lại luôn thắng.
+   - Kênh có refresh token chỉ chuyển sang `EXPIRED` khi chính refresh token không còn dùng được; lỗi mạng hoặc access token bị từ chối sớm không ngắt kết nối kênh. Kênh không có refresh token (Fanpage) giữ quy tắc cũ.
 5. **Chống trùng lặp khi Scale nhiều Worker (`SELECT ... FOR UPDATE SKIP LOCKED`)**:
    - Hàm `PostgresStore.ClaimDuePosts` sử dụng CTE nguyên tử kết hợp khóa dòng `FOR UPDATE SKIP LOCKED`, đảm bảo nhiều container `fb-worker` chạy song song không bao giờ bốc trùng một bài đăng.
 6. **Hàng đợi 2 tầng (`FAST` vs `HEAVY`) & Bảo vệ Rate-Limit tự động**:

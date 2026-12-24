@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TruongHoang2004/PostPilot/internal/api"
+	"github.com/TruongHoang2004/PostPilot/internal/app/credentials"
 	"github.com/TruongHoang2004/PostPilot/internal/config"
 	"github.com/TruongHoang2004/PostPilot/internal/crypto"
 	"github.com/TruongHoang2004/PostPilot/internal/database"
@@ -74,9 +75,10 @@ func main() {
 	}
 	aiGen := ai.NewGeminiGenerator(cfg.GeminiAPIKey, cfg.GeminiModel)
 	notif := notifier.NewTelegramNotifier(cfg.TelegramBotToken, cfg.TelegramChatID, logger)
-	proc := worker.NewProcessor(cfg, store, redisClient, cipher, registry, notif, logger)
+	creds := credentials.New(store, cipher, registry, platform.OAuthApps(cfg), logger)
+	proc := worker.NewProcessor(cfg, store, redisClient, creds, registry, notif, logger)
 
-	apiServer := api.NewServer(cfg, store, redisClient, cipher, registry, fbClient, s3Service, aiGen, notif, proc, logger)
+	apiServer := api.NewServer(cfg, store, redisClient, cipher, creds, registry, fbClient, s3Service, aiGen, notif, proc, logger)
 
 	httpSrv := &http.Server{
 		Addr:         ":" + cfg.HTTPPort,
@@ -100,7 +102,17 @@ func main() {
 	<-ctx.Done()
 	logger.Info("Shutting down API server gracefully...")
 
+	// A platform may already have replaced a refresh token whose answer is not stored yet.
+	credsClosed := make(chan error, 1)
+	go func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		credsClosed <- creds.Close(closeCtx)
+	}()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
+	if err := <-credsClosed; err != nil {
+		logger.Error("Stopped before a refreshed credential was stored", "error", err)
+	}
 }

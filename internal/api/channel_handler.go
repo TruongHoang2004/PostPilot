@@ -3,12 +3,14 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/TruongHoang2004/PostPilot/internal/app/credentials"
 	"github.com/TruongHoang2004/PostPilot/internal/crypto"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 )
@@ -163,15 +165,26 @@ func (s *Server) handleVerifyChannelToken(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	rawToken, err := s.cipher.Decrypt(channel.EncryptedAccessToken)
-	if err != nil {
+	rawToken, err := s.creds.AccessToken(ctx, channel)
+	var corrupt *credentials.CorruptError
+	if errors.As(err, &corrupt) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "decrypt token failed"})
+		return
+	}
+	if err != nil {
+		s.writeCredentialCheck(w, r, channel, nil, err)
 		return
 	}
 
 	publisher, err := s.registry.Get(channel.Platform)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	if channel.HasRefreshToken() {
+		health, err := s.creds.Verify(ctx, channel, publisher, rawToken)
+		s.writeCredentialCheck(w, r, channel, health, err)
 		return
 	}
 
@@ -197,8 +210,29 @@ func (s *Server) handleVerifyChannelToken(w http.ResponseWriter, r *http.Request
 		"channel_id":   channel.ID,
 		"token_status": domain.TokenStatusActive,
 		"is_valid":     true,
-		"debug_info":   health.RawInfo,
+		"debug_info":   health.Info,
 	})
+}
+
+// writeCredentialCheck answers verify-token for a channel with a refresh token. Its status is never written here: only
+// a refused refresh token disconnects such a channel, and the credential service records that itself.
+func (s *Server) writeCredentialCheck(w http.ResponseWriter, r *http.Request, channel *domain.Channel, health *domain.TokenHealthResult, err error) {
+	body := map[string]any{"channel_id": channel.ID, "token_status": channel.TokenStatus, "is_valid": err == nil}
+	switch {
+	case err == nil:
+		body["debug_info"] = health.Info
+	case errors.Is(err, credentials.ErrChannelDisconnected):
+		body["error"] = "token invalid"
+	case errors.Is(err, credentials.ErrCredentialUnavailable):
+		body["error"] = "token verification unavailable; check connection and retry"
+		writeJSON(w, http.StatusOK, body)
+		return
+	default:
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	_ = s.store.MarkChannelTokenChecked(r.Context(), channel.ID, time.Now().UTC())
+	writeJSON(w, http.StatusOK, body)
 }
 
 // handleDeleteChannel removes a channel and purges related cached data.

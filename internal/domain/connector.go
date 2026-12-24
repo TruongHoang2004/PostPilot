@@ -1,6 +1,9 @@
 package domain
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // OAuthApp is the platform application PostPilot connects accounts with. It comes from configuration only.
 type OAuthApp struct {
@@ -26,6 +29,11 @@ type ConnectableAccount struct {
 	Name        string
 	Category    string
 	AccessToken string
+
+	// Set by adapters that implement TokenRefresher; zero values mean the access token does not expire.
+	RefreshToken     string
+	ExpiresAt        time.Time
+	RefreshExpiresAt time.Time
 }
 
 // ConnectListing is every account a grant covers. AccountID and AccountName identify who granted access; they are

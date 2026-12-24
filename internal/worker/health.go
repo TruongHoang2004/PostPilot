@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/TruongHoang2004/PostPilot/internal/crypto"
+	"github.com/TruongHoang2004/PostPilot/internal/app/credentials"
 	"github.com/TruongHoang2004/PostPilot/internal/database"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/notifier"
@@ -25,7 +25,7 @@ var (
 // domain.HealthMissingConfirm consecutive checks is flagged once, with a Telegram alert.
 type HealthCollector struct {
 	store       database.Store
-	cipher      *crypto.TokenCipher
+	creds       *credentials.Service
 	registry    *domain.PublisherRegistry
 	notifier    *notifier.TelegramNotifier
 	frontendURL string
@@ -34,9 +34,9 @@ type HealthCollector struct {
 }
 
 // NewHealthCollector builds a collector over the given adapter registry.
-func NewHealthCollector(store database.Store, cipher *crypto.TokenCipher, registry *domain.PublisherRegistry,
+func NewHealthCollector(store database.Store, creds *credentials.Service, registry *domain.PublisherRegistry,
 	notif *notifier.TelegramNotifier, frontendURL string, logger *slog.Logger) *HealthCollector {
-	return &HealthCollector{store: store, cipher: cipher, registry: registry, notifier: notif,
+	return &HealthCollector{store: store, creds: creds, registry: registry, notifier: notif,
 		frontendURL: frontendURL, logger: logger, now: time.Now}
 }
 
@@ -101,9 +101,15 @@ func (h *HealthCollector) CollectChannel(ctx context.Context, ch domain.Channel)
 	if !ok {
 		return nil, ErrHealthUnsupported
 	}
-	token, err := h.cipher.Decrypt(ch.EncryptedAccessToken)
-	if err != nil {
+	token, err := h.creds.AccessToken(ctx, &ch)
+	var corrupt *credentials.CorruptError
+	switch {
+	case errors.As(err, &corrupt):
 		return nil, fmt.Errorf("decrypt page token: %w", err)
+	case errors.Is(err, credentials.ErrChannelDisconnected):
+		return nil, ErrHealthChannelUnusable
+	case err != nil:
+		return nil, err
 	}
 	now := h.now().UTC()
 	res := &CollectResult{}

@@ -39,6 +39,14 @@ func BuildFromConfig(cfg *config.Config) (*domain.PublisherRegistry, *facebook.C
 	return registry, fbClient, nil
 }
 
+// OAuthApps looks up the application a platform's tokens are refreshed with.
+func OAuthApps(cfg *config.Config) func(domain.PlatformType) (domain.OAuthApp, bool) {
+	return func(platform domain.PlatformType) (domain.OAuthApp, bool) {
+		app, ok := cfg.OAuthApp(platform)
+		return app.OAuthApp, ok
+	}
+}
+
 // Names renders the registered platforms for the startup log, e.g. "[FACEBOOK]".
 func Names(registry *domain.PublisherRegistry) string {
 	names := []domain.PlatformType{}

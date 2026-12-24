@@ -57,7 +57,7 @@ func setupPlatformServer(t *testing.T) (*Server, http.Handler, *countingTranspor
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := NewServer(base.cfg, store, base.redis, base.cipher, registry, fb, base.s3, base.aiGen, base.notifier, base.processor, base.logger)
+	s := NewServer(base.cfg, store, base.redis, base.cipher, testCreds(store, base.cipher, registry), registry, fb, base.s3, base.aiGen, base.notifier, base.processor, base.logger)
 	return s, s.Handler(), graph
 }
 
@@ -92,6 +92,9 @@ func TestManualChannelOnlyForRegisteredFacebook(t *testing.T) {
 		if rec := callAPI(t, s, h, "POST", "/api/v1/channels", body(platform)); rec.Code != 201 || !strings.Contains(rec.Body.String(), `"platform":"FACEBOOK"`) {
 			t.Fatalf("platform %q must connect as FACEBOOK, got %d %s", platform, rec.Code, rec.Body.String())
 		}
+	}
+	if channels, _ := s.store.ListChannels(ctx); len(channels) != 1 || channels[0].HasRefreshToken() || channels[0].TokenExpiresAt != nil || channels[0].RefreshTokenExpiresAt != nil {
+		t.Fatalf("a manual token has no refresh token and no expiry: %+v", channels)
 	}
 }
 
@@ -131,7 +134,7 @@ func TestNewServerRefusesANilRegistry(t *testing.T) {
 			t.Fatal("want a panic")
 		}
 	}()
-	NewServer(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	NewServer(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 }
 
 var _ publishing.PlatformCatalog = (*domain.PublisherRegistry)(nil)
