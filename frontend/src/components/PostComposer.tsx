@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Calendar, Clock, Eye, Save, Send, X } from "lucide-react";
 import { Channel, LibraryItem, MediaType, Post, PostPatch } from "@/lib/types";
 import { api } from "@/lib/api";
-import { fromLocalInputValue, postDate, toLocalInputValue, validateMedia } from "@/lib/schedule";
+import { fromLocalInputValue, isWaiting, postDate, toLocalInputValue, validateMedia } from "@/lib/schedule";
 import { loadSchedulePrefs, SchedulePrefs } from "@/lib/preferences";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
@@ -151,7 +151,7 @@ export function PostComposer({ channels, posts, onSuccess, edit, onClose }: Post
       else {
         const updated = await api.updatePost(editPost.id, patch);
         toast(updated.status === "PENDING_APPROVAL" && editPost.status !== "PENDING_APPROVAL" ? "Đã lưu. Bài quay về chờ duyệt vì nội dung thay đổi."
-          : editPost.status === "FAILED" ? (patch.scheduled_at ? "Đã đổi lịch; bài sẽ được thử đăng lại vào giờ mới." : "Đã lưu. Bài vẫn ở trạng thái lỗi: đổi giờ hoặc bấm thử lại để đăng.") : "Đã lưu thay đổi.", "success");
+          : editPost.status === "FAILED" && !(isWaiting(editPost) && !patch.scheduled_at) ? (patch.scheduled_at ? "Đã đổi lịch; bài sẽ được thử đăng lại vào giờ mới." : "Đã lưu. Bài vẫn ở trạng thái lỗi: đổi giờ hoặc bấm thử lại để đăng.") : "Đã lưu thay đổi.", "success");
       }
       onClose?.(true);
     } catch (err) {

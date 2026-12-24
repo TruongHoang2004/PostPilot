@@ -5,6 +5,7 @@ import { Clock, Copy, ExternalLink, FileText, Link2, Pencil, Trash2, Undo2 } fro
 import { Channel, LibraryItem, MediaType, Post } from "@/lib/types";
 import { api } from "@/lib/api";
 import { boardHours, boardTime, canUnschedule, dateFromKey, formatDateTimeShort, formatTime, fromLocalInputValue, groupPostsByDay, isCancellable, isEditable, localDateKey, mediaLabels, monthGrid, postDate, postStateLabel, postTone, sameMonth, toLocalInputValue, weekDays, weekdayShort } from "@/lib/schedule";
+import { platformName } from "@/lib/platforms";
 import { loadSchedulePrefs } from "@/lib/preferences";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
@@ -215,7 +216,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
     const post = ref.kind === "post" ? visible.find(p => p.id === ref.id) : undefined;
     if (!item) return;
     if (post && !isCancellable(post)) { refuse(`Bài “${postStateLabel(post)}” không xoá được từ lịch.`); return; }
-    if (!await confirm({ title: "Xoá bài", message: `Xoá “${label(item).slice(0, 60)}”? ${post?.publication_unconfirmed ? "Bài có thể đã lên Facebook, xoá ở đây không gỡ bài đó." : "Các bản sao khác không bị ảnh hưởng."}`, confirmText: "Xoá", variant: "danger" })) return;
+    if (!await confirm({ title: "Xoá bài", message: `Xoá “${label(item).slice(0, 60)}”? ${post?.publication_unconfirmed ? `Bài có thể đã lên ${platformName(post.platform)}, xoá ở đây không gỡ bài đó.` : "Các bản sao khác không bị ảnh hưởng."}`, confirmText: "Xoá", variant: "danger" })) return;
     void run("Đã xoá.", async () => {
       if (!post) return api.deleteLibraryItem(ref.id);
       await api.cancelPost(post.id);

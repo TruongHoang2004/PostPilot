@@ -127,6 +127,46 @@ assert.equal(postStateLabel({ status: "AWAITING_PLATFORM" }), "Nền tảng đan
 assert.equal(postStateLabel({ status: "FAILED", publication_unconfirmed: true }), "Chưa rõ đã đăng hay chưa");
 assert.equal(postTone({ status: "FAILED" }), "danger");
 assert.equal(postTone({ status: "FAILED", publication_unconfirmed: true }), "warning");
+{
+  // What the studio shows and offers for every state the API can report. "+" marks a button that sends the post again
+  // although it may be public, "?" one that only goes through the queue.
+  const { isWaiting, lastError, nextTryText, sendActions } = moduleContext.exports;
+  const waits = { waiting_until: "2026-12-26T08:01:00Z" }, open = { publication_unconfirmed: true };
+  const buttons = state => sendActions(state).map(a => `${a.label}${a.resend ? "+" : ""}${a.sync ? "" : "?"}`).join(" | ");
+  for (const [state, label, tone, edit, cancel, send] of [
+    [{ status: "DRAFT" }, "Bản nháp", "neutral", true, true, ""],
+    [{ status: "PENDING_APPROVAL" }, "Chờ duyệt", "warning", true, true, ""],
+    [{ status: "SCHEDULED" }, "Đã lên lịch", "info", true, true, "Đưa vào hàng đợi? | Đăng ngay"],
+    [{ status: "QUEUED" }, "Trong hàng đợi", "info", false, true, ""],
+    [{ status: "QUEUED", ...open }, "Chưa rõ đã đăng hay chưa", "warning", false, true, ""],
+    [{ status: "PROCESSING" }, "Đang đăng", "info", false, false, ""],
+    [{ status: "AWAITING_PLATFORM" }, "Nền tảng đang xử lý", "info", false, false, ""],
+    [{ status: "PUBLISHED" }, "Đã đăng", "success", false, false, ""],
+    [{ status: "FAILED" }, "Đăng thất bại", "danger", true, true, "Thử lại qua hàng đợi? | Thử lại ngay"],
+    [{ status: "FAILED", ...waits }, "Tạm hoãn", "info", true, true, "Thử lại qua hàng đợi? | Thử lại ngay"],
+    [{ status: "FAILED", ...waits, ...open }, "Tạm hoãn", "info", false, true, "Thử lại qua hàng đợi? | Thử lại ngay"],
+    [{ status: "FAILED", ...open }, "Chưa rõ đã đăng hay chưa", "warning", false, true, "Đăng lại qua hàng đợi+? | Đăng lại+"],
+    [{ status: "FAILED", ...open, publication_state: "NOT_CONFIRMED" }, "Chưa rõ đã đăng hay chưa", "warning", false, true, "Đăng lại+ | Kiểm tra lại"],
+    [{ status: "REJECTED" }, "Bị từ chối", "danger", false, true, ""],
+    [{ status: "CANCELLED" }, "Đã hủy", "neutral", false, false, ""],
+  ]) {
+    const name = JSON.stringify(state);
+    assert.equal(postStateLabel(state), label, name);
+    assert.equal(postTone(state), tone, name);
+    assert.equal(isEditable(state), edit, `${name} can be edited`);
+    assert.equal(isCancellable(state), cancel, `${name} can be cancelled`);
+    assert.equal(canUnschedule(state), cancel && !state.publication_unconfirmed, `${name} can be a draft again`);
+    assert.equal(buttons(state), send, name);
+  }
+  assert.equal(nextTryText({ status: "FAILED", ...waits }), "Thử lại lúc 15:01, 26/12");
+  assert.equal(nextTryText({ status: "FAILED" }), "");
+  assert.equal(isWaiting({ status: "FAILED" }), false);
+  const error = (last_error_message, publication_state) => lastError({ status: "FAILED", last_error_message, publication_state }, "YouTube");
+  assert.equal(error("refused (7)"), "refused (7)");
+  assert.equal(error("outcome unknown: connection reset"), "outcome unknown: connection reset");
+  assert.equal(error("outcome unknown: not confirmed within 24 hours", "NOT_CONFIRMED"), "YouTube chưa xác nhận sau 24 giờ.");
+  assert.equal(error("outcome unknown: not confirmed: YouTube không đọc được tệp này (videos.insert 400 invalidVideo)", "NOT_CONFIRMED"), "YouTube không đọc được tệp này (videos.insert 400 invalidVideo)");
+}
 console.log("PASS: month board geometry, month navigation, past-day rule, default slot for a clicked day and status tones");
 
 // The same month geometry must hold in a DST timezone (US fall-back 2026-11-01 and spring-forward 2026-03-08 inside the boards).

@@ -57,15 +57,33 @@ export const GAP_OPTIONS = [15, 30, 60, 120, 180, 360];
 export const TIME_SLOT_PATTERN = /^\d{2}:\d{2}$/;
 const EDITABLE_STATUSES: PostStatus[] = ["DRAFT", "SCHEDULED", "PENDING_APPROVAL", "FAILED"];
 const CANCELLABLE_STATUSES: PostStatus[] = [...EDITABLE_STATUSES, "QUEUED", "REJECTED"];
-type PostState = Pick<Post, "status" | "publication_unconfirmed">;
+export type PostState = Pick<Post, "status" | "publication_unconfirmed" | "publication_state" | "waiting_until">;
 /** Content and time may change. Not for a post that may already be public: it would go out a second time. */
 export const isEditable = (post: PostState) => EDITABLE_STATUSES.includes(post.status) && !post.publication_unconfirmed;
 export const isCancellable = (post: PostState) => CANCELLABLE_STATUSES.includes(post.status);
 /** May become a draft again. */
 export const canUnschedule = (post: PostState) => isCancellable(post) && !post.publication_unconfirmed;
-export const postStateLabel = (post: PostState) => post.publication_unconfirmed ? "Chưa rõ đã đăng hay chưa" : postStatusLabels[post.status] || post.status;
+/** Its platform takes no further post for now, and PostPilot tries again by itself: it has not failed. */
+export const isWaiting = (post: PostState) => Boolean(post.waiting_until);
+export const postStateLabel = (post: PostState) => isWaiting(post) ? "Tạm hoãn" : post.publication_unconfirmed ? "Chưa rõ đã đăng hay chưa" : postStatusLabels[post.status] || post.status;
 /** Visual tone of a post by its state. */
-export const postTone = (post: PostState) => post.publication_unconfirmed ? "warning" : statusTone(post.status);
+export const postTone = (post: PostState) => isWaiting(post) ? "info" : post.publication_unconfirmed ? "warning" : statusTone(post.status);
+
+export interface SendAction { label: string; sync: boolean; resend: boolean }
+/** What an approver can have done with a post now. The last action is the main one. */
+export function sendActions(post: PostState): SendAction[] {
+  if (post.status !== "SCHEDULED" && post.status !== "FAILED") return [];
+  if (post.publication_state) return [{ label: "Đăng lại", sync: true, resend: true }, { label: "Kiểm tra lại", sync: true, resend: false }];
+  const resend = Boolean(post.publication_unconfirmed) && !isWaiting(post); // a waiting post goes on with its publication
+  const [queued, now] = resend ? ["Đăng lại qua hàng đợi", "Đăng lại"] : post.status === "FAILED" ? ["Thử lại qua hàng đợi", "Thử lại ngay"] : ["Đưa vào hàng đợi", "Đăng ngay"];
+  return [{ label: queued, sync: false, resend }, { label: now, sync: true, resend }];
+}
+/** Why the last attempt did not publish the post. */
+export function lastError(post: PostState & Pick<Post, "last_error_message">, platform: string): string {
+  const stored = post.last_error_message || "";
+  if (post.publication_state !== "NOT_CONFIRMED") return stored;
+  return /^outcome unknown: not confirmed: ([\s\S]+)$/.exec(stored)?.[1] || `${platform} chưa xác nhận sau 24 giờ.`;
+}
 export const AUTHOR_ROLES = ["MANAGER", "APPROVER", "EDITOR"];
 
 const VI = "vi-VN";
@@ -75,6 +93,9 @@ export const formatDateTimeShort = (d: Date) => d.toLocaleString(VI, { weekday: 
 export const formatDayLong = (d: Date) => d.toLocaleDateString(VI, { weekday: "long", day: "2-digit", month: "2-digit" });
 /** "09:00". */
 export const formatTime = (d: Date) => d.toLocaleTimeString(VI, { hour: "2-digit", minute: "2-digit" });
+/** "15:01, 26/12". Browsers do not agree on how Vietnamese writes a day and a month. */
+export const formatTimeAndDay = (d: Date) => `${formatTime(d)}, ${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}`;
+export const nextTryText = (post: PostState) => post.waiting_until ? `Thử lại lúc ${formatTimeAndDay(new Date(post.waiting_until))}` : "";
 
 /** Maps server note codes (ScheduleSlot.note_code, warning_codes) to UI text; falls back to the server string. */
 export function describeNote(code: string | undefined, value: number | undefined, fallback?: string): string {

@@ -79,13 +79,16 @@ async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
     if (res.status === 401) expireMatchingSession(responseTokens.get(res));
     let errorMsg = `HTTP Error ${res.status}`;
+    let waitingUntil: string | undefined, reason: string | undefined; // the platform takes no post before, and why
     try {
       const data = await res.json();
       if (data.error) errorMsg = data.error;
+      waitingUntil = data.waiting_until;
+      reason = data.reason;
     } catch {
       // ignore
     }
-    throw new Error(errorMsg);
+    throw Object.assign(new Error(errorMsg), { waitingUntil, reason });
   }
   return res.json() as Promise<T>;
 }

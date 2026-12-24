@@ -11,7 +11,8 @@ import { Modal } from "./Modal";
 import { PostCommentList, toCommentViews } from "./PostCommentList";
 import { PostStatusBadge } from "./PostStatusBadge";
 import { useDialog } from "@/context/DialogContext";
-import { AUTHOR_ROLES, formatDayLong, formatTime, isEditable, mediaLabels, postStateLabel, willDeleteAfterPublish } from "@/lib/schedule";
+import { AUTHOR_ROLES, formatDayLong, formatTime, formatTimeAndDay, isEditable, isWaiting, lastError, mediaLabels, nextTryText, postStateLabel, SendAction, sendActions, willDeleteAfterPublish } from "@/lib/schedule";
+import { platformName } from "@/lib/platforms";
 
 interface PostDetailModalProps {
   postId: string | null;
@@ -57,20 +58,21 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
     catch { alert({ title: "Chưa sao chép được", message: "Trình duyệt không cho phép truy cập bộ nhớ tạm.", variant: "warning" }); }
   };
 
-  const handlePublishNow = async (sync: boolean) => {
+  const handlePublishNow = async ({ sync, resend }: SendAction) => {
     if (!post) return;
     const isRetry = post.status === "FAILED";
-    const resend = Boolean(post.publication_unconfirmed);
-    const ok = await confirm(resend ? {
+    const platform = platformName(post.platform);
+    const onlyAsks = Boolean(post.publication_state) && !resend; // the platform is asked, and nothing is sent
+    const ok = onlyAsks || await confirm(resend ? {
       title: "Đăng lại",
-      message: "Bài có thể đã lên Facebook. Đăng lại?",
+      message: `Bài có thể đã lên ${platform}. Đăng lại?`,
       confirmText: "Đăng lại",
       variant: "warning",
     } : {
       title: isRetry ? "Thử lại đăng bài" : "Xác nhận phát sóng ngay",
       message: isRetry
-        ? (sync ? "Hệ thống sẽ đăng lại bài viết này lên Facebook ngay bây giờ. Tiếp tục?" : "Bài viết sẽ được đưa lại vào hàng đợi để đăng. Tiếp tục?")
-        : "Hệ thống sẽ đẩy bài viết này lên Facebook ngay lập tức. Tiếp tục?",
+        ? (sync ? `Hệ thống sẽ đăng lại bài viết này lên ${platform} ngay bây giờ. Tiếp tục?` : "Bài viết sẽ được đưa lại vào hàng đợi để đăng. Tiếp tục?")
+        : `Hệ thống sẽ đẩy bài viết này lên ${platform} ngay lập tức. Tiếp tục?`,
       confirmText: isRetry ? "Thử lại" : "Đăng ngay",
       variant: "info",
     });
@@ -92,7 +94,8 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
         setLogs(current.publish_logs || []);
         onRefresh();
       }
-      alert({
+      if (err.waitingUntil) alert({ title: "Tạm hoãn", message: `Chưa đăng được: ${err.reason}. Thử lại sau ${formatTimeAndDay(new Date(err.waitingUntil))}.`, variant: "info" });
+      else alert({
         title: current?.post.publication_unconfirmed ? postStateLabel(current.post) : "Lỗi khi đăng bài",
         message: err.message || "Không xác định",
         variant: "danger",
@@ -125,7 +128,7 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
     if (!post) return;
     const ok = await confirm({
       title: "Hủy bài viết",
-      message: post.publication_unconfirmed ? "Bài có thể đã lên Facebook, hủy ở đây không gỡ bài đó. Hủy bài?" : "Bạn có chắc chắn muốn hủy bài viết này không? Bài sẽ không được đăng theo lịch này.",
+      message: post.publication_unconfirmed ? `Bài có thể đã lên ${platformName(post.platform)}, hủy ở đây không gỡ bài đó. Hủy bài?` : "Bạn có chắc chắn muốn hủy bài viết này không? Bài sẽ không được đăng theo lịch này.",
       confirmText: "Hủy bài viết",
       variant: "danger",
     });
@@ -149,7 +152,7 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
   const role = post ? channelRoles[post.channel_id] : undefined;
   const canAuthor = canManageOrg || AUTHOR_ROLES.includes(role || "");
   const canPublish = canManageOrg || ["MANAGER", "APPROVER"].includes(role || "");
-  const publishEligible = post && ["SCHEDULED", "FAILED"].includes(post.status);
+  const actions = post && canPublish ? sendActions(post) : [];
   const editable = post && (isEditable(post) || post.status === "REJECTED");
   const cancellable = post && ["SCHEDULED", "FAILED"].includes(post.status);
   const mediaUrls = post?.media_urls || [];
@@ -172,7 +175,8 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
           {loading ? <p className="dispatch-muted detail-loading" role="status">Đang tải bài viết…</p>
             : error ? <p className="dispatch-error" role="alert">{error}</p>
             : post && when ? <>
-              {post.last_error_message && <div className="detail-alert" role="alert"><AlertCircle size={17} aria-hidden="true" /><div><strong>{post.publication_unconfirmed ? postStateLabel(post) : post.status === "FAILED" ? "Bài chưa đăng được" : "Lần đăng gần nhất gặp lỗi"}</strong><p>{post.last_error_message}</p></div></div>}
+              {isWaiting(post) ? <div className="detail-alert info" role="status"><CalendarClock size={17} aria-hidden="true" /><div><strong>{postStateLabel(post)}</strong><p>{nextTryText(post)}</p></div></div>
+                : post.last_error_message && <div className="detail-alert" role="alert"><AlertCircle size={17} aria-hidden="true" /><div><strong>{post.publication_unconfirmed ? postStateLabel(post) : post.status === "FAILED" ? "Bài chưa đăng được" : "Lần đăng gần nhất gặp lỗi"}</strong><p>{lastError(post, platformName(post.platform))}</p></div></div>}
 
               <div className="detail-columns">
                 {mediaUrls.length > 0 && <div className={`detail-media ${mediaUrls.length > 1 ? "many" : ""}`}>
@@ -225,12 +229,14 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
         </div>
 
         {actionMessage && <p role="status" className="detail-message">{actionMessage}</p>}
-        {post && ((canAuthor && (editable || cancellable)) || (canPublish && publishEligible)) && <footer className="detail-foot">
+        {post && ((canAuthor && (editable || cancellable)) || actions.length > 0) && <footer className="detail-foot">
           {canAuthor && editable && <button type="button" className="dispatch-button" onClick={() => onEdit(post)}><Pencil size={15} aria-hidden="true" />{post.status === "REJECTED" ? "Sửa và gửi duyệt lại" : "Sửa / đổi lịch"}</button>}
           {canAuthor && cancellable && <button type="button" className="dispatch-button danger" onClick={handleCancel}>Hủy lịch đăng</button>}
-          {canPublish && publishEligible && <div>
-            <button type="button" className="dispatch-button" onClick={() => handlePublishNow(false)} disabled={publishing}>{publishing ? "Đang gửi…" : post.publication_unconfirmed ? "Đăng lại qua hàng đợi" : post.status === "FAILED" ? "Thử lại qua hàng đợi" : "Đưa vào hàng đợi"}</button>
-            <button type="button" className="dispatch-button primary" onClick={() => handlePublishNow(true)} disabled={publishing}>{publishing ? "Đang xử lý…" : post.publication_unconfirmed ? "Đăng lại" : post.status === "FAILED" ? "Thử lại ngay" : "Đăng ngay"}</button>
+          {actions.length > 0 && <div>
+            {actions.map((action, i) => {
+              const main = i === actions.length - 1;
+              return <button key={action.label} type="button" className={`dispatch-button${main ? " primary" : ""}`} onClick={() => handlePublishNow(action)} disabled={publishing}>{!publishing ? action.label : main ? "Đang xử lý…" : "Đang gửi…"}</button>;
+            })}
           </div>}
         </footer>}
       </section>

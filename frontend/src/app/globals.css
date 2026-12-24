@@ -633,6 +633,7 @@ html.dark .health-page { --hl-published: #5b8def; --hl-failed: #e0675c; }
 .detail-link { color: var(--accent); font-size: 13px; overflow-wrap: anywhere; text-decoration: underline; }
 .detail-alert { display: flex; gap: 10px; margin-bottom: 20px; padding: 12px 14px; border-radius: 6px; font-size: 13px; line-height: 1.5; color: #a03831; background: #faefed; }
 html.dark .detail-alert { color: #f4b6ad; background: #442c2c; }
+.detail-alert.info, html.dark .detail-alert.info { color: var(--accent); background: var(--accent-soft); }
 .detail-alert svg { flex-shrink: 0; margin-top: 1px; }
 .detail-alert p { overflow-wrap: anywhere; }
 .detail-comments { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; margin-top: 4px; padding-top: 18px; border-top: 1px solid var(--line); }

@@ -129,6 +129,8 @@ export interface Post {
   media_urls?: string[] | null;
   status: PostStatus;
   publication_unconfirmed?: boolean; // the post may be public although PostPilot could not confirm it
+  publication_state?: 'NOT_CONFIRMED'; // waiting does not help any more: ask the platform again, or send the post again
+  waiting_until?: string;           // its platform takes no further post before; PostPilot tries again then
   scheduled_at: string;
   published_at?: string;
   submitted_by?: string;
