@@ -36,7 +36,7 @@ Chỉ Facebook có adapter thực thi; các platform khác bị từ chối khi 
 
 ## Build và deploy
 
-Thứ tự deploy cho bản có migration `000006_post_batches` (lô bài hàng loạt): chỉ `fb-api` chạy migration lúc khởi động, còn mọi lần đọc bài (kể cả worker) đều JOIN bảng `post_batches`. Vì vậy **deploy/khởi động API trước, worker sau**; khi rollback thì hạ binary cũ trước rồi mới `migrate down`. `CREATE INDEX idx_posts_org_channel_sched` chạy không `CONCURRENTLY` nên khoá ghi bảng `posts` trong vài giây với bảng lớn; chọn lúc ít lịch đến hạn.
+Thứ tự deploy cho bản có migration `000006_post_batches` (lô bài hàng loạt): chỉ `fb-api` chạy migration lúc khởi động, còn mọi lần đọc bài (kể cả worker) đều JOIN bảng `post_batches`. Vì vậy **deploy/khởi động API trước, worker sau**; khi rollback thì hạ binary cũ trước rồi mới `migrate down`. Thứ tự rollback này chỉ dành cho 000006; với `000016` và `000017` thì ngược lại, xem [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md). `CREATE INDEX idx_posts_org_channel_sched` chạy không `CONCURRENTLY` nên khoá ghi bảng `posts` trong vài giây với bảng lớn; chọn lúc ít lịch đến hạn.
 
 
 Chạy `go test ./...`, `go build ./...`, `npm run lint` và `npm run build` trong frontend. Script lint hiện là TypeScript `tsc --noEmit`, không phải ESLint.
