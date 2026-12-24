@@ -494,6 +494,33 @@ func TestAnEndingIsToldAlthoughTheDatabaseIsGone(t *testing.T) {
 				}
 			})
 		}
+		t.Run("published, and only that write gets no answer", func(t *testing.T) {
+			w := newWorld(t)
+			w.site.publish = isOut
+			id := w.duePost(w.page, func(p *domain.Post) { p.Comments = []domain.PostComment{{Content: "one"}} }).ID
+			if err := w.sendNow(w.process(fault{kind: writeThenFail, name: "MarkPostPublished"}), id); err == nil {
+				t.Fatal("set-up: no error")
+			}
+			w.wantRest(id, resting{domain.PostStatusPublished, false, 0}, "⚠️ Đã đăng")
+			comments, err := w.store.ListPostComments(w.ctx, id)
+			if err != nil || len(comments) != 1 || comments[0].Status != domain.CommentFailed || len(w.site.comments) != 0 ||
+				!strings.Contains(w.site.texts[0], "Bình luận: 0/1\nLỗi bình luận 1: chưa gửi vì chưa ghi được kết quả đăng") {
+				t.Fatalf("comments %+v %v, sent %v, notice %q", comments, err, w.site.comments, w.site.texts[0])
+			}
+		})
+		t.Run("not stored at all: recovery tells it", func(t *testing.T) {
+			w := newWorld(t)
+			w.site.publish = reply(domain.PublishResult{}, refusal{code: 9})
+			id := w.duePost(w.page, nil).ID
+			if err := w.sendNow(w.process(fault{kind: failUnwritten, name: "MarkPostFailedOrRetry"}), id); err == nil {
+				t.Fatal("set-up: no error")
+			}
+			if got := w.read(id); got.Status != domain.PostStatusProcessing || len(w.site.notices) != 0 {
+				t.Fatalf("%s, notices %q", w.state(id), w.site.notices)
+			}
+			w.settle(id)
+			w.wantRest(id, unknownNone, noticeUnknown)
+		})
 		t.Run("recovery", func(t *testing.T) {
 			w := newWorld(t)
 			cut, lost := w.duePost(w.page, nil), w.duePost(w.page, nil)
