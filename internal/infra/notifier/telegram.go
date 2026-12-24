@@ -51,29 +51,33 @@ func (t *TelegramNotifier) Enabled() bool {
 	return t != nil && t.botToken != "" && t.chatID != ""
 }
 
-// SendAlert sends a problem that needs an operator (failure, expired token).
-func (t *TelegramNotifier) SendAlert(ctx context.Context, title, details string) error {
-	return t.send(ctx, "🚨", title, details)
+// Message is one notification: a short text and an optional button that opens a page.
+type Message struct {
+	Text       string
+	ButtonText string
+	ButtonURL  string
 }
 
-// SendNotice sends an informational event (a post went live).
-func (t *TelegramNotifier) SendNotice(ctx context.Context, title, details string) error {
-	return t.send(ctx, "✅", title, details)
-}
-
-func (t *TelegramNotifier) send(ctx context.Context, icon, title, details string) error {
+// Send delivers one message to the configured chat.
+func (t *TelegramNotifier) Send(ctx context.Context, m Message) error {
 	if !t.Enabled() {
 		return errors.New("telegram notifications disabled: configure bot token and chat ID")
 	}
-	text := fmt.Sprintf("%s [PostPilot] %s\n\n%s", icon, title, details)
+	text := m.Text
+	title, _, _ := strings.Cut(text, "\n")
 	if utf8.RuneCountInString(text) > telegramMaxText {
 		text = string([]rune(text)[:telegramMaxText-1]) + "…"
 	}
-	raw, _ := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"chat_id":              t.chatID,
 		"text":                 text,
 		"link_preview_options": map[string]any{"is_disabled": true},
-	})
+	}
+	// Telegram rejects the whole message when a button URL is not public (localhost in development).
+	if strings.HasPrefix(m.ButtonURL, "https://") {
+		payload["reply_markup"] = map[string]any{"inline_keyboard": [][]map[string]string{{{"text": m.ButtonText, "url": m.ButtonURL}}}}
+	}
+	raw, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.apiBase+"/bot"+t.botToken+"/sendMessage", bytes.NewReader(raw))
 	if err != nil {
 		return err

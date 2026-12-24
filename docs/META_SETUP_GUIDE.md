@@ -25,10 +25,12 @@
 2. Ở cột bên phải:
    * **Meta App:** Chọn ứng dụng bạn vừa tạo ở Bước 1.
    * **User or Page:** Giữ nguyên là **User Token**.
-   * **Permissions (Quyền):** Nhấn *Add a Permission* và thêm đủ 3 quyền sau:
+   * **Permissions (Quyền):** Nhấn *Add a Permission* và thêm đủ 5 quyền sau:
      * `pages_manage_posts` (Quyền cốt lõi để tạo bài đăng Text, Ảnh, Video, Reels).
      * `pages_read_engagement` (Quyền đọc thông tin tương tác và metadata của Trang).
      * `pages_show_list` (Quyền liệt kê danh sách các Fanpage bạn đang làm Quản trị viên).
+     * `pages_manage_engagement` (Quyền đăng bình luận tự động dưới bài viết).
+     * `pages_read_user_content` (Quyền đọc cảm xúc, bình luận của bài viết và Reels để theo dõi sức khoẻ Page).
 3. Nhấn nút **Generate Access Token** và xác nhận cấp quyền cho các Fanpage bạn muốn hệ thống quản lý.
 4. Sao chép chuỗi **User Access Token** vừa sinh ra (Token này chỉ có hạn 1–2 giờ, gọi là `short_lived_user_token`).
 

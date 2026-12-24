@@ -66,9 +66,7 @@ func TestOperatorMessagesUseThePlatformWording(t *testing.T) {
 		if err := f.processor().ProcessPostByID(f.ctx, post.ID); err != nil {
 			t.Fatal(err)
 		}
-		f.wantTexts(t,
-			"✅ [PostPilot] Đã đăng bài\n\nStudio: My Studio\nNội dung: hello world\nPostPilot: "+post.ID+" (https://studio.example)\nBình luận: 0/1 đã đăng",
-			"🚨 [PostPilot] Bình luận tự động lỗi\n\nStudio: My Studio\nBài: "+post.ID+" (https://studio.example)\n\n#1 “first”: comment refused\n\nBài vẫn đã đăng. Mở bài trong PostPilot và bấm \"Thử lại bình luận lỗi\".")
+		f.wantTexts(t, "⚠️ Đã đăng · My Studio\nBình luận: 0/1\nLỗi bình luận 1: comment refused")
 	})
 	t.Run("token invalid while publishing", func(t *testing.T) {
 		f := newStubPlatformFixture(t, stubPlatformError{tokenInvalid: true})
@@ -76,14 +74,12 @@ func TestOperatorMessagesUseThePlatformWording(t *testing.T) {
 		if err := f.processor().ProcessPostByID(f.ctx, post.ID); err == nil {
 			t.Fatal("want a publish error")
 		}
-		f.wantTexts(t,
-			"🚨 [PostPilot] Token Studio hết hạn khi đăng bài\n\nStudio: My Studio (s1, TESTPLAT)\nBài: "+post.ID+" (https://studio.example)\nLỗi: stub failure\n\nCần kết nối lại TestPlat cho Studio này.",
-			"🚨 [PostPilot] Đăng bài thất bại\n\nStudio: My Studio (s1)\nBài: "+post.ID+" (https://studio.example)\nNội dung: hello world\nLần thử: 1/3\nLỗi: stub failure")
+		f.wantTexts(t, "❌ Đăng lỗi · My Studio\nKhâu: Kiểm tra nội dung\nLý do: Studio mất kết nối, cần kết nối lại TestPlat")
 	})
 	t.Run("token health check", func(t *testing.T) {
 		f := newStubPlatformFixture(t, nil)
 		f.scheduler().CheckAllChannelTokens(f.ctx)
-		f.wantTexts(t, "🚨 [PostPilot] Token Studio hết hạn hoặc bị thu hồi\n\nStudio: My Studio (s1, TESTPLAT)\nToken không còn hợp lệ. Cần kết nối lại TestPlat cho Studio này trong PostPilot.")
+		f.wantTexts(t, "❌ Studio mất kết nối · My Studio\nCần kết nối lại TestPlat")
 	})
 }
 

@@ -202,9 +202,10 @@ func (s *Scheduler) checkOrganizationTokens(ctx context.Context) {
 		if err != nil || health == nil || !health.IsValid {
 			_ = s.store.UpdateChannelTokenStatus(ctx, channel.ID, domain.TokenStatusExpired, now)
 			desc := publisher.Describe()
-			_ = s.notifier.SendAlert(ctx, fmt.Sprintf("Token %s hết hạn hoặc bị thu hồi", desc.AccountNoun),
-				fmt.Sprintf("%s: %s (%s, %s)%s\nToken không còn hợp lệ. Cần kết nối lại %s cho %s này trong PostPilot.",
-					desc.AccountNoun, channel.Name, channel.ExternalID, channel.Platform, connectionNote(channel), desc.DisplayName, desc.AccountNoun))
+			_ = s.notifier.Send(ctx, notifier.Message{
+				Text:       "❌ " + desc.AccountNoun + " mất kết nối · " + channel.Name + connectionNote(channel) + "\nCần kết nối lại " + desc.DisplayName,
+				ButtonText: openPostLabel, ButtonURL: studioLink(s.cfg.FrontendURL, channel.OrganizationID, "page", channel.ID),
+			})
 			continue
 		}
 

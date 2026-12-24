@@ -50,6 +50,7 @@ export function PageHealthView({ channelId, channels, onSelect, onBack }: PageHe
       const res = await api.refreshChannelHealth(channelId);
       setData(res);
       if (res.skipped) toast("Số liệu vừa được cập nhật dưới 2 phút trước.", "info");
+      else if (res.collect?.errors?.some(e => e.includes("pages_read_user_content"))) toast("Chưa đọc được tương tác: Page cần quyền mới. Hãy kết nối lại Facebook trong tab Fanpage và cấp đủ quyền.", "warning");
       else if (res.collect?.errors?.length) toast(`Đã cập nhật, nhưng ${res.collect.errors.length} lượt đọc từ Facebook bị lỗi.`, "warning");
       else toast(`Đã cập nhật số liệu (${res.collect?.posts_checked ?? 0} bài).`, "success");
     } catch (e) { toast(e instanceof Error ? e.message : "Không cập nhật được số liệu.", "danger"); }

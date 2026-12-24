@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from "react";
 import { Organization, ChannelGroup, User, OrganizationMember, GroupRole } from "@/lib/types";
 import { api } from "@/lib/api";
+import { takeRememberedAddress, urlParam } from "@/lib/links";
 
 interface OrgContextType {
   currentOrg: Organization | null;
@@ -40,6 +41,8 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [facebookLinked, setFacebookLinked] = useState(false);
   const generation = useRef(0);
+  /** Workspace named by the link that opened the app; used once, and only when the user belongs to it. */
+  const linkedOrg = useRef<string | null>(null);
   const reset = useCallback(() => {
     generation.current++;
     setCurrentUser(null); setCurrentMember(null); setCurrentOrg(null);
@@ -62,7 +65,8 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       const orgs = await api.getOrganizations();
       if (epoch !== generation.current) return;
       setOrganizations(orgs);
-      const active = orgs.find(o => o.id === api.getActiveOrgId()) || orgs[0];
+      const active = orgs.find(o => o.id === linkedOrg.current) || orgs.find(o => o.id === api.getActiveOrgId()) || orgs[0];
+      linkedOrg.current = null;
       if (!active) throw new Error("Tài khoản chưa có workspace. Hãy liên hệ quản trị viên.");
       api.setActiveOrgId(active.id);
       const me = await api.getMe();
@@ -80,9 +84,10 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
     if (typeof window !== "undefined" && window.location.hash.includes("fb_token=")) {
       const hash = new URLSearchParams(window.location.hash.slice(1));
       const token = hash.get("fb_token"), org = hash.get("org");
-      window.history.replaceState({}, "", window.location.pathname + window.location.search);
+      window.history.replaceState({}, "", window.location.pathname + (window.location.search || takeRememberedAddress()));
       if (token) { api.setToken(token); if (org) api.setActiveOrgId(org); }
     }
+    linkedOrg.current = urlParam("org");
     refreshOrgs();
     const expired = () => { reset(); setLoading(false); };
     window.addEventListener("postpilot-session-expired", expired);

@@ -22,8 +22,8 @@ import (
 )
 
 // These tests pin the exact Telegram text operators receive for Facebook, character by character.
-// They were written against the code before the platform descriptor existed and must keep passing
-// unchanged: a wording change for FACEBOOK is a product decision, never a side effect of a refactor.
+// A wording change for FACEBOOK is a product decision, never a side effect of a refactor: the texts
+// below are the short alerts introduced on main (one message per post, the failed stage, the reason).
 
 // messageFixture runs the worker against a fake Graph API and records every Telegram text it sends.
 type messageFixture struct {
@@ -119,9 +119,7 @@ func TestFacebookSuccessNoticeWithoutComments(t *testing.T) {
 	if err := f.processor().ProcessPostByID(f.ctx, post.ID); err != nil {
 		t.Fatal(err)
 	}
-	f.wantTexts(t, "✅ [PostPilot] Đã đăng bài\n\n"+
-		"Page: Shop A\nNội dung: hello world\nFacebook: https://facebook.com/321_654\n"+
-		"PostPilot: "+post.ID+" (https://studio.example)")
+	f.wantTexts(t, "✅ Đã đăng · Shop A\nhttps://facebook.com/321_654")
 }
 
 func TestFacebookSuccessNoticeWithComments(t *testing.T) {
@@ -130,9 +128,7 @@ func TestFacebookSuccessNoticeWithComments(t *testing.T) {
 	if err := f.processor().ProcessPostByID(f.ctx, post.ID); err != nil {
 		t.Fatal(err)
 	}
-	f.wantTexts(t, "✅ [PostPilot] Đã đăng bài\n\n"+
-		"Page: Shop A\nNội dung: hello world\nFacebook: https://facebook.com/321_654\n"+
-		"PostPilot: "+post.ID+" (https://studio.example)\nBình luận: 2/2 đã đăng")
+	f.wantTexts(t, "✅ Đã đăng · Shop A\nhttps://facebook.com/321_654\nBình luận: 2/2")
 }
 
 func TestFacebookCommentFailureAlert(t *testing.T) {
@@ -150,14 +146,8 @@ func TestFacebookCommentFailureAlert(t *testing.T) {
 	if err := f.processor().ProcessPostByID(f.ctx, post.ID); err != nil {
 		t.Fatal(err)
 	}
-	f.wantTexts(t,
-		"✅ [PostPilot] Đã đăng bài\n\n"+
-			"Page: Shop A\nNội dung: hello world\nFacebook: https://facebook.com/321_654\n"+
-			"PostPilot: "+post.ID+" (https://studio.example)\nBình luận: 1/2 đã đăng",
-		"🚨 [PostPilot] Bình luận tự động lỗi\n\n"+
-			"Page: Shop A\nBài: "+post.ID+" (https://studio.example)\nFacebook: https://facebook.com/321_654\n\n"+
-			"#1 “first”: meta graph api error (http=403, code=200, subcode=0, type=OAuthException, trace=T1): no permission\n\n"+
-			"Bài vẫn đã đăng. Mở bài trong PostPilot và bấm \"Thử lại bình luận lỗi\".")
+	f.wantTexts(t, "⚠️ Đã đăng · Shop A\nhttps://facebook.com/321_654\nBình luận: 1/2\n"+
+		"Lỗi bình luận 1: Page thiếu quyền, cần kết nối lại Facebook")
 }
 
 func TestFacebookTokenInvalidAlertWhilePublishing(t *testing.T) {
@@ -168,13 +158,7 @@ func TestFacebookTokenInvalidAlertWhilePublishing(t *testing.T) {
 	if err := f.processor().ProcessPostByID(f.ctx, post.ID); err == nil {
 		t.Fatal("want a publish error")
 	}
-	const cause = "meta graph api error (http=400, code=190, subcode=0, type=OAuthException, trace=T1): token expired"
-	f.wantTexts(t,
-		"🚨 [PostPilot] Token Page hết hạn khi đăng bài\n\n"+
-			"Page: Shop A (321, FACEBOOK)\nBài: "+post.ID+" (https://studio.example)\nLỗi: "+cause+"\n\n"+
-			"Cần kết nối lại Facebook cho Page này.",
-		"🚨 [PostPilot] Đăng bài thất bại\n\n"+
-			"Page: Shop A (321)\nBài: "+post.ID+" (https://studio.example)\nNội dung: hello world\nLần thử: 1/3\nLỗi: "+cause)
+	f.wantTexts(t, "❌ Đăng lỗi · Shop A\nKhâu: Đăng bài viết\nLý do: Page mất kết nối, cần kết nối lại Facebook")
 }
 
 func TestFacebookPermanentFailureAlert(t *testing.T) {
@@ -185,9 +169,7 @@ func TestFacebookPermanentFailureAlert(t *testing.T) {
 	if err := f.processor().ProcessPostByID(f.ctx, post.ID); err == nil {
 		t.Fatal("want a publish error")
 	}
-	f.wantTexts(t, "🚨 [PostPilot] Đăng bài thất bại\n\n"+
-		"Page: Shop A (321)\nBài: "+post.ID+" (https://studio.example)\nNội dung: hello world\nLần thử: 1/3\n"+
-		"Lỗi: meta graph api error (http=403, code=200, subcode=0, type=OAuthException, trace=T1): no permission")
+	f.wantTexts(t, "❌ Đăng lỗi · Shop A\nKhâu: Đăng bài viết\nLý do: Page thiếu quyền, cần kết nối lại Facebook")
 }
 
 func TestFacebookTokenHealthAlert(t *testing.T) {
@@ -212,9 +194,7 @@ func TestFacebookTokenHealthAlert(t *testing.T) {
 				}
 			}
 			f.scheduler().CheckAllChannelTokens(f.ctx)
-			f.wantTexts(t, "🚨 [PostPilot] Token Page hết hạn hoặc bị thu hồi\n\n"+
-				"Page: Shop A (321, FACEBOOK)"+tc.note+"\n"+
-				"Token không còn hợp lệ. Cần kết nối lại Facebook cho Page này trong PostPilot.")
+			f.wantTexts(t, "❌ Page mất kết nối · Shop A"+tc.note+"\nCần kết nối lại Facebook")
 		})
 	}
 }

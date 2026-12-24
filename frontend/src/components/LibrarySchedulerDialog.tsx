@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, CalendarClock, FileText, Search, Trash2, X } from "lucide-react";
 import { Channel, LibraryItem, Post } from "@/lib/types";
 import { api } from "@/lib/api";
+import { useDebouncedSearch } from "@/lib/useDebouncedSearch";
 import { dateFromKey, defaultSlotForDay, formatDayLong, fromLocalInputValue, mediaLabels, toLocalInputValue } from "@/lib/schedule";
 import { loadSchedulePrefs, saveSchedulePrefs, SchedulePrefs } from "@/lib/preferences";
 import { useDialog } from "@/context/DialogContext";
@@ -34,6 +35,7 @@ export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const query = useDebouncedSearch(search);
   const [selected, setSelected] = useState<LibraryItem | null>(initialItem || null);   // kept apart from the search results
   const [target, setTarget] = useState<TargetSelection>(() => {
     const base = defaultTarget(channels, channelGroups);
@@ -53,20 +55,21 @@ export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, 
   // Server-side search (debounced); the initial item stays pinned so the library tab can open any item.
   useEffect(() => {
     let cancelled = false;
-    const timer = setTimeout(async () => {
+    const load = async () => {
       setLoading(true);
       try {
-        const page = await api.getLibrary({ q: search, limit: 100 });
+        const page = await api.getLibrary({ q: query, limit: 100 });
         if (cancelled) return;
-        setItems(initialItem && !search.trim() && !page.items.some(i => i.id === initialItem.id) ? [initialItem, ...page.items] : page.items);
+        setItems(initialItem && !query && !page.items.some(i => i.id === initialItem.id) ? [initialItem, ...page.items] : page.items);
         setHasMore(page.has_more);
         setLoadError(null);
       } catch (err) {
         if (!cancelled) setLoadError(err instanceof Error ? err.message : "Không tải được kho nội dung");
       } finally { if (!cancelled) setLoading(false); }
-    }, search ? 250 : 0);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [search, initialItem]);
+    };
+    void load();
+    return () => { cancelled = true; };
+  }, [query, initialItem]);
 
   const channelIds = useMemo(() => targetChannelIds(target, channels, channelGroups), [target, channels, channelGroups]);
   const selectedGroup = channelGroups.find(g => g.id === target.groupId);
@@ -108,7 +111,7 @@ export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, 
 
   return <Modal labelledBy="library-schedule-heading" onClose={requestClose} dismissOnBackdrop={false}>
     <section className="dispatch-panel library-dialog">
-      <div className="dispatch-section-heading"><div><h2 id="library-schedule-heading">Lên lịch bài trong kho</h2><p className="dispatch-muted text-sm mt-1">Ngày {formatDayLong(dateFromKey(dateKey))} · chọn bài, giờ đăng và Fanpage.</p></div><button type="button" className="dispatch-icon-button" onClick={requestClose} disabled={submitting} aria-label="Đóng"><X size={20} /></button></div>
+      <div className="dispatch-section-heading"><div><h2 id="library-schedule-heading">Lên lịch bài trong kho</h2><p className="dispatch-muted text-sm mt-1">{formatDayLong(dateFromKey(dateKey))}</p></div><button type="button" className="dispatch-icon-button" onClick={requestClose} disabled={submitting} aria-label="Đóng"><X size={20} /></button></div>
       <div className="library-dialog-body">
         <div className="library-picker">
           <label className="dispatch-field library-search">Tìm trong kho<div><Search size={16} aria-hidden="true" /><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Tiêu đề hoặc nội dung…" /></div></label>
@@ -127,10 +130,10 @@ export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, 
         <form className="library-dialog-form" onSubmit={event => { event.preventDefault(); void submit(); }} aria-label="Thiết lập lịch đăng">
           {selected ? <div className="library-preview"><p className="dispatch-eyebrow">Bài đã chọn</p><p className="library-preview-content">{selected.content || mediaLabels[selected.media_type]}</p>
             {["IMAGE", "ALBUM"].includes(selected.media_type) && selected.media_urls?.[0] && <img src={selected.media_urls[0]} alt="" className="library-preview-media" loading="lazy" onError={event => { event.currentTarget.style.display = "none"; }} />}</div>
-            : <p className="dispatch-note"><FileText size={14} aria-hidden="true" />Chọn một bài trong danh sách.</p>}
+            : <p className="dispatch-note"><FileText size={14} aria-hidden="true" />Chưa chọn bài.</p>}
           <TargetPicker channels={channels} channelGroups={channelGroups} value={target} onChange={setTarget} idPrefix="library-schedule" />
           <SchedulePicker id="library-schedule-time" label="Giờ đăng" pastNote="Giờ đã qua. Hãy chọn một thời điểm trong tương lai." value={scheduledAt} onChange={v => { timeTouched.current = true; setScheduledAt(v); }} posts={posts} channelIds={channelIds} prefs={prefs} onPrefsChange={updatePrefs} allowEmpty={false} />
-          <label className="library-delete-option"><input type="checkbox" checked={deleteAfter} onChange={event => setDeleteAfter(event.target.checked)} /><span><strong><Trash2 size={14} aria-hidden="true" />Xoá sau khi đăng</strong><small>Xoá mềm: sau khi đăng thành công, bài trong kho chuyển sang mục “Đã đăng” để bạn quyết định giữ lại hay xoá hẳn.</small></span></label>
+          <label className="library-delete-option"><input type="checkbox" checked={deleteAfter} onChange={event => setDeleteAfter(event.target.checked)} /><span><strong><Trash2 size={14} aria-hidden="true" />Xoá khỏi kho sau khi đăng</strong></span></label>
           {isEditorOnApprovalGroup && <p className="dispatch-note warning">Fanpage này cần phê duyệt: bài sẽ được gửi vào hộp phê duyệt thay vì lên lịch ngay.</p>}
           <div className="composer-actions"><button type="button" className="dispatch-button" onClick={requestClose} disabled={submitting}>Huỷ</button><button className="dispatch-button primary" disabled={submitting || !selected || !canCreatePost}><CalendarClock size={16} aria-hidden="true" />{submitting ? "Đang lên lịch…" : isEditorOnApprovalGroup ? "Gửi duyệt" : "Lên lịch"}</button></div>
         </form>

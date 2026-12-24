@@ -90,14 +90,31 @@ func (s *PostgresStore) CreateLibraryItem(ctx context.Context, item *domain.Libr
 	if createdBy == "" {
 		createdBy = tc.UserID
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	var id string
-	if err := s.db.QueryRowContext(ctx, `
+	if err := tx.QueryRowContext(ctx, `
 	INSERT INTO library_items (organization_id, channel_id, title, content, link_url, media_type, media_urls, created_by)
 	VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7::jsonb, $8)
 	RETURNING id;`, tc.OrganizationID, item.ChannelID, item.Title, item.Content, item.LinkURL, item.MediaType, string(mediaJSON), createdBy).Scan(&id); err != nil {
 		return nil, err
 	}
-	return s.GetLibraryItem(ctx, id)
+	comments := append([]domain.PostComment(nil), item.Comments...)
+	if err := insertComments(ctx, tx, tc.OrganizationID, commentOwnerLibrary, id, comments); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	created, err := s.GetLibraryItem(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	created.Comments = comments
+	return created, nil
 }
 
 func (s *PostgresStore) GetLibraryItem(ctx context.Context, id string) (*domain.LibraryItem, error) {
@@ -214,11 +231,31 @@ func (s *PostgresStore) UpdateLibraryItem(ctx context.Context, id string, patch 
 		}
 		sets = append(sets, "media_urls = "+next(string(raw))+"::jsonb")
 	}
-	res, err := s.db.ExecContext(ctx, "UPDATE library_items SET "+strings.Join(sets, ", ")+" WHERE id = $1::uuid AND organization_id = $2 AND archived_at IS NULL", args...)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, "UPDATE library_items SET "+strings.Join(sets, ", ")+" WHERE id = $1::uuid AND organization_id = $2 AND archived_at IS NULL", args...)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
+	var comments []domain.PostComment
+	if n > 0 && patch.Comments != nil {
+		orgID := TenantFromContext(ctx).OrganizationID
+		if _, err := tx.ExecContext(ctx, "DELETE FROM post_comments WHERE library_item_id = $1::uuid AND organization_id = $2", id, orgID); err != nil {
+			return nil, err
+		}
+		comments = commentsFromDrafts(*patch.Comments)
+		if err := insertComments(ctx, tx, orgID, commentOwnerLibrary, id, comments); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if n == 0 {
 		existing, gerr := s.GetLibraryItem(ctx, id)
 		if gerr != nil {
 			return nil, gerr
@@ -228,7 +265,23 @@ func (s *PostgresStore) UpdateLibraryItem(ctx context.Context, id string, patch 
 		}
 		return nil, domain.ErrLibraryItemNotFound
 	}
-	return s.GetLibraryItem(ctx, id)
+	updated, err := s.GetLibraryItem(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if patch.Comments != nil {
+		updated.Comments = comments
+	}
+	return updated, nil
+}
+
+// commentsFromDrafts turns validated drafts into comment rows for a library item.
+func commentsFromDrafts(drafts []domain.CommentDraft) []domain.PostComment {
+	out := make([]domain.PostComment, len(drafts))
+	for i, d := range drafts {
+		out[i] = domain.PostComment{Content: d.Content, Attachments: append([]domain.CommentAttachment(nil), d.Attachments...)}
+	}
+	return out
 }
 
 func (s *PostgresStore) DeleteLibraryItem(ctx context.Context, id string) error {
@@ -417,8 +470,15 @@ func (m *InMemoryStore) CreateLibraryItem(ctx context.Context, item *domain.Libr
 	stored.PublishCount, stored.LastPublishedAt, stored.ArchivedAt = 0, nil, nil
 	now := time.Now().UTC()
 	stored.CreatedAt, stored.UpdatedAt = now, now
+	comments, err := m.buildCommentsLocked(tc.OrganizationID, commentOwnerLibrary, stored.ID, item.Comments, now)
+	if err != nil {
+		return nil, err
+	}
+	stored.Comments = nil
 	m.library[stored.ID] = &stored
+	m.libraryComments[stored.ID] = comments
 	out := m.enrichLibraryItemLocked(&stored)
+	out.Comments = cloneComments(comments)
 	return &out, nil
 }
 
@@ -491,6 +551,13 @@ func (m *InMemoryStore) UpdateLibraryItem(ctx context.Context, id string, patch 
 	if patch.ChannelID != nil && *patch.ChannelID != "" && !m.channelInOrgLocked(*patch.ChannelID, item.OrganizationID) {
 		return nil, errors.New("channel not found")
 	}
+	var comments []domain.PostComment
+	if patch.Comments != nil { // validate first so a bad asset leaves the item unchanged, like the PostgreSQL transaction
+		comments, err = m.buildCommentsLocked(item.OrganizationID, commentOwnerLibrary, item.ID, commentsFromDrafts(*patch.Comments), time.Now().UTC())
+		if err != nil {
+			return nil, err
+		}
+	}
 	if patch.Title != nil {
 		item.Title = *patch.Title
 	}
@@ -509,8 +576,14 @@ func (m *InMemoryStore) UpdateLibraryItem(ctx context.Context, id string, patch 
 	if patch.MediaURLs != nil {
 		item.MediaURLs = append([]string{}, (*patch.MediaURLs)...)
 	}
+	if patch.Comments != nil {
+		m.libraryComments[item.ID] = comments
+	}
 	item.UpdatedAt = time.Now().UTC()
 	out := m.enrichLibraryItemLocked(item)
+	if patch.Comments != nil {
+		out.Comments = cloneComments(comments)
+	}
 	return &out, nil
 }
 
@@ -525,7 +598,8 @@ func (m *InMemoryStore) DeleteLibraryItem(ctx context.Context, id string) error 
 		return err
 	}
 	delete(m.library, item.ID)
-	for _, p := range m.posts { // mirrors ON DELETE SET NULL
+	delete(m.libraryComments, item.ID) // mirrors ON DELETE CASCADE
+	for _, p := range m.posts {        // mirrors ON DELETE SET NULL
 		if p.LibraryItemID == item.ID {
 			p.LibraryItemID = ""
 		}

@@ -171,6 +171,11 @@ func object(desc string) map[string]any { return map[string]any{"type": "object"
 
 const mediaTypes = "media_type: NONE (text), LINK (needs link_url), IMAGE (1 url), ALBUM (several image urls), VIDEO, REEL (video url)."
 
+// commentList is the schema of a post's comments; desc says what sending them does.
+func commentList(desc string) map[string]any {
+	return map[string]any{"type": "array", "description": desc + " Each is a message plus at most one image attachment (a media_asset_id from an upload). Put any number of links directly in the message text.", "items": map[string]any{"type": "object", "properties": map[string]any{"content": str("Comment text (may be empty when an attachment is given)."), "attachments": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"media_asset_id": str("Id of an uploaded image (media_assets).")}}}}}}
+}
+
 func postFields() map[string]any {
 	return map[string]any{
 		"channel_id":          str("Target channel (Facebook Page) id. Use list_channels to find ids."),
@@ -180,7 +185,7 @@ func postFields() map[string]any {
 		"link_url":            str("Link to attach when media_type is LINK."),
 		"media_type":          str("One of NONE, LINK, IMAGE, ALBUM, VIDEO, REEL."),
 		"media_urls":          strList("Public media URLs matching media_type (max 10)."),
-		"comments":            map[string]any{"type": "array", "description": "Optional comments (max 10) the system posts under the post, in order, right after it is published, to boost engagement. Each is a message plus at most one image attachment (a media_asset_id from an upload). Put any number of links directly in the message text.", "items": map[string]any{"type": "object", "properties": map[string]any{"content": str("Comment text (may be empty when an attachment is given)."), "attachments": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"media_asset_id": str("Id of an uploaded image (media_assets).")}}}}}},
+		"comments":            commentList("Optional comments (max 10) the system posts under the post, in order, right after it is published, to boost engagement."),
 		"scheduled_at":        str("RFC3339 time, e.g. 2026-12-24T09:00:00+07:00. Omit to save a draft."),
 		"max_retries":         integer("Publish retry budget (default server-side)."),
 		"submit_for_approval": boolean("Send into the approval queue instead of scheduling directly."),
@@ -227,12 +232,13 @@ func allTools() []Tool {
 			method:      http.MethodPost, path: "/api/v1/posts", body: []string{"channel_id", "channel_ids", "channel_group_id", "content", "link_url", "media_type", "media_urls", "comments", "scheduled_at", "max_retries", "submit_for_approval"},
 			props: postFields()},
 		{Name: "update_post", Write: true,
-			Description: "Edit a DRAFT, SCHEDULED, PENDING_APPROVAL or FAILED post (content, link, media, schedule). A FAILED post returns to SCHEDULED only when a new scheduled_at is given.",
+			Description: "Edit a DRAFT, SCHEDULED, PENDING_APPROVAL or FAILED post (content, link, media, comments, schedule). A FAILED post returns to SCHEDULED only when a new scheduled_at is given.",
 			method:      http.MethodPatch, path: "/api/v1/posts/{id}", pathArgs: []string{"id"},
-			body: []string{"scheduled_at", "content", "link_url", "media_type", "media_urls"},
+			body: []string{"scheduled_at", "content", "link_url", "media_type", "media_urls", "comments"},
 			props: map[string]any{
 				"id": str("Post id."), "scheduled_at": str("New RFC3339 time."), "content": str("New text."),
 				"link_url": str("New link."), "media_type": str("New media type."), "media_urls": strList("New media URLs."),
+				"comments": commentList("New comments (max 10); the list replaces every existing comment, [] removes them all."),
 			}, required: []string{"id"}},
 		{Name: "cancel_post", Write: true,
 			Description: "Cancel a DRAFT, SCHEDULED or FAILED post so it will not be published.",
@@ -243,10 +249,15 @@ func allTools() []Tool {
 			method:      http.MethodPost, path: "/api/v1/posts/{id}/unschedule", pathArgs: []string{"id"},
 			props: idProp("Post id."), required: []string{"id"}},
 		{Name: "submit_for_approval", Write: true,
-			Description: "Submit a DRAFT or REJECTED post for editorial approval; optionally update content/scheduled_at first.",
+			Description: "Submit a DRAFT or REJECTED post for editorial approval; optionally update its content, link, media, comments or scheduled_at first.",
 			method:      http.MethodPost, path: "/api/v1/posts/{id}/submit-approval", pathArgs: []string{"id"},
-			body:     []string{"content", "scheduled_at"},
-			props:    map[string]any{"id": str("Post id."), "content": str("Optional replacement text."), "scheduled_at": str("Optional RFC3339 time.")},
+			body: []string{"content", "link_url", "media_type", "media_urls", "comments", "scheduled_at"},
+			props: map[string]any{
+				"id": str("Post id."), "content": str("Optional replacement text."), "link_url": str("New link."),
+				"media_type": str("New media type."), "media_urls": strList("New media URLs."),
+				"comments":     commentList("New comments (max 10); the list replaces every existing comment."),
+				"scheduled_at": str("Optional RFC3339 time."),
+			},
 			required: []string{"id"}},
 		{Name: "review_post", Write: true,
 			Description: "Approve or reject a PENDING_APPROVAL post (needs APPROVER/MANAGER or org admin rights). Approving lets it be published on schedule.",

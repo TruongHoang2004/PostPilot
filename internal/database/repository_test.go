@@ -397,7 +397,8 @@ func TestInMemoryStore_PostWorkflowAndApprovals(t *testing.T) {
 	}
 
 	// 3. Resubmit post
-	resubmittedPost, err := store.ResubmitPost(ctx, post.ID, "Campaign concept v2 (Punchline added)", future.Add(1*time.Hour))
+	newContent, newTime := "Campaign concept v2 (Punchline added)", future.Add(1*time.Hour)
+	resubmittedPost, err := store.UpdatePost(ctx, post.ID, domain.PostPatch{Resubmit: true, RequireReview: true, Content: &newContent, ScheduledAt: &newTime})
 	if err != nil {
 		t.Fatalf("resubmit post failed: %v", err)
 	}

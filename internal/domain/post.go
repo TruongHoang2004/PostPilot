@@ -83,11 +83,29 @@ func NormalizeCommentDrafts(in []CommentDraft) ([]CommentDraft, error) {
 	return out, nil
 }
 
-// PostComment is a comment the system posts under a published post (one post has many).
+// CommentDrafts turns stored comments back into author input (used to copy library comments onto posts).
+func CommentDrafts(in []PostComment) []CommentDraft {
+	out := make([]CommentDraft, 0, len(in))
+	for _, c := range in {
+		d := CommentDraft{Content: c.Content}
+		for _, a := range c.Attachments {
+			if a.MediaAssetID != "" {
+				d.Attachments = append(d.Attachments, CommentAttachment{MediaAssetID: a.MediaAssetID})
+			}
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// PostComment is a comment the system posts under a published post (one post has many). The same
+// entity also serves as a template on a content-library item: exactly one of PostID / LibraryItemID
+// is set, and library comments are never posted themselves.
 type PostComment struct {
 	ID                string              `json:"id"`
 	OrganizationID    string              `json:"organization_id,omitempty"`
 	PostID            string              `json:"post_id,omitempty"`
+	LibraryItemID     string              `json:"library_item_id,omitempty"`
 	Position          int                 `json:"position"`
 	Content           string              `json:"content"`
 	Attachments       []CommentAttachment `json:"attachments,omitempty"`
@@ -281,6 +299,11 @@ type SystemStats struct {
 	HeavyQueueDepth      int `json:"heavy_queue_depth"`
 }
 
+// CanResubmit reports whether an author may send the post to review (a draft, or one a reviewer rejected).
+func (p *Post) CanResubmit() bool {
+	return p.Status == PostStatusDraft || p.Status == PostStatusRejected
+}
+
 // CanEdit reports whether content and schedule may still be changed by an author.
 func (p *Post) CanEdit() bool {
 	for _, s := range EditablePostStatuses() {
@@ -296,7 +319,11 @@ func (p *Post) CanEdit() bool {
 // a content-only edit of a FAILED post keeps it FAILED. RequireReview sends the post back to
 // PENDING_APPROVAL and clears the previous decision.
 func (p *Post) ApplyPatch(patch PostPatch, now time.Time) error {
-	if !p.CanEdit() {
+	if patch.Resubmit {
+		if !p.CanResubmit() {
+			return ErrPostNotEditable
+		}
+	} else if !p.CanEdit() {
 		return ErrPostNotEditable
 	}
 	if patch.Content != nil {

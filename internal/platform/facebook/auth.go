@@ -24,19 +24,27 @@ type TokenDebugInfo struct {
 	Scopes    []string `json:"scopes"`
 }
 
+// OAuthScopes are the Page permissions PostPilot asks for:
+//   - pages_manage_posts: publish posts, photos, videos and reels
+//   - pages_read_engagement: Page metadata and follower counts
+//   - pages_show_list: list the Pages the user manages
+//   - pages_manage_engagement: post the automatic comments under published posts
+//   - pages_read_user_content: read reactions and comments of posts and reels (Page health)
+func OAuthScopes() []string {
+	return []string{"pages_manage_posts", "pages_read_engagement", "pages_show_list", "pages_manage_engagement", "pages_read_user_content"}
+}
+
 // BuildOAuthLoginURL constructs the Facebook OAuth2 login dialog URL with page management scopes.
 func (c *Client) BuildOAuthLoginURL(appID, redirectURI, state string) string {
-	scopes := []string{
-		"pages_manage_posts",
-		"pages_read_engagement",
-		"pages_show_list",
-	}
+	scopes := OAuthScopes()
 	q := url.Values{}
 	q.Set("client_id", appID)
 	q.Set("redirect_uri", redirectURI)
 	q.Set("state", state)
 	q.Set("scope", strings.Join(scopes, ","))
 	q.Set("response_type", "code")
+	// Ask again for permissions the user declined earlier (new ones are prompted for anyway).
+	q.Set("auth_type", "rerequest")
 
 	return fmt.Sprintf("https://www.facebook.com/%s/dialog/oauth?%s", c.version, q.Encode())
 }

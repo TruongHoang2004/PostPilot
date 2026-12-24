@@ -78,6 +78,7 @@ type Store interface {
 	CancelPost(ctx context.Context, postID string) error
 	// ListPostComments returns a post's comments in posting order; SetPostCommentResult records one outcome.
 	ListPostComments(ctx context.Context, postID string) ([]domain.PostComment, error)
+	ListLibraryItemComments(ctx context.Context, itemID string) ([]domain.PostComment, error)
 	GetMediaAsset(ctx context.Context, id string) (*domain.MediaAsset, error)
 	SetPostCommentResult(ctx context.Context, commentID, status, externalID, errMsg string) error
 	// ClaimFailedComment moves one FAILED comment back to PENDING for a manual retry. It reports false when
@@ -128,7 +129,6 @@ type Store interface {
 
 	// Post Workflow & Approvals
 	ReviewPost(ctx context.Context, postID string, reviewerID string, action domain.ApprovalAction, feedbackNote string) (*domain.Post, error)
-	ResubmitPost(ctx context.Context, postID string, content string, scheduledAt time.Time) (*domain.Post, error)
 	ListPostApprovals(ctx context.Context, postID string) ([]domain.PostApproval, error)
 
 	// Audit Logs & Media Assets
@@ -1340,43 +1340,6 @@ func (s *PostgresStore) ReviewPost(ctx context.Context, postID string, reviewerI
 	return s.GetPostByID(ctx, postID)
 }
 
-func (s *PostgresStore) ResubmitPost(ctx context.Context, postID string, content string, scheduledAt time.Time) (*domain.Post, error) {
-	if err := requireOrganization(ctx); err != nil {
-		return nil, err
-	}
-
-	post, err := s.GetPostByID(ctx, postID)
-	if err != nil {
-		return nil, err
-	}
-	if post.Status != domain.PostStatusRejected && post.Status != domain.PostStatusDraft {
-		return nil, fmt.Errorf("only rejected or draft posts can be resubmitted (status: %s)", post.Status)
-	}
-
-	var schedArg any
-	if !scheduledAt.IsZero() {
-		schedArg = scheduledAt.UTC()
-	}
-
-	query := `
-	UPDATE posts
-	SET status = 'PENDING_APPROVAL',
-	    content = CASE WHEN $1 <> '' THEN $1 ELSE content END,
-	    scheduled_at = CASE WHEN $2::timestamptz IS NOT NULL THEN $2::timestamptz ELSE scheduled_at END,
-	    rejection_note = '',
-	    reviewed_by = NULL,
-	    reviewed_at = NULL,
-	    updated_at = NOW()
-	WHERE id = $3 AND organization_id = $4 AND status IN ('DRAFT','REJECTED');`
-
-	result, err := s.db.ExecContext(ctx, query, content, schedArg, postID, TenantFromContext(ctx).OrganizationID)
-	if err = affected(result, err); err != nil {
-		return nil, err
-	}
-
-	return s.GetPostByID(ctx, postID)
-}
-
 func (s *PostgresStore) ListPostApprovals(ctx context.Context, postID string) ([]domain.PostApproval, error) {
 	if err := requireOrganization(ctx); err != nil {
 		return nil, err
@@ -1671,6 +1634,7 @@ type InMemoryStore struct {
 	posts                   map[string]*domain.Post
 	batches                 map[string]*domain.PostBatch
 	library                 map[string]*domain.LibraryItem
+	libraryComments         map[string][]domain.PostComment  // library item ID -> comment templates
 	postApprovals           map[string][]domain.PostApproval // post.ID -> []PostApproval
 	logs                    map[string][]domain.PublishLog
 	media                   map[string]*domain.MediaAsset
@@ -1692,6 +1656,7 @@ func NewInMemoryStore() *InMemoryStore {
 		channelGroupItems:       make(map[string][]string),
 		channelGroupPermissions: make(map[string]*domain.ChannelGroupPermission),
 		channels:                make(map[string]*domain.Channel),
+		libraryComments:         make(map[string][]domain.PostComment),
 		posts:                   make(map[string]*domain.Post),
 		batches:                 make(map[string]*domain.PostBatch),
 		library:                 make(map[string]*domain.LibraryItem),
@@ -2779,44 +2744,6 @@ func (m *InMemoryStore) ReviewPost(ctx context.Context, postID string, reviewerI
 		}
 	}
 	m.postApprovals[postID] = append(m.postApprovals[postID], approval)
-
-	cp := *p
-	if ch, exists := m.channels[cp.ChannelID]; exists {
-		cp.ChannelName = ch.Name
-		cp.Platform = ch.Platform
-		cp.ExternalChannelID = ch.ExternalID
-	}
-	return &cp, nil
-}
-
-func (m *InMemoryStore) ResubmitPost(ctx context.Context, postID string, content string, scheduledAt time.Time) (*domain.Post, error) {
-	if err := requireOrganization(ctx); err != nil {
-		return nil, err
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	p, ok := m.posts[postID]
-	if !ok || p.OrganizationID != TenantFromContext(ctx).OrganizationID {
-		return nil, errors.New("post not found")
-	}
-	if p.Status != domain.PostStatusRejected && p.Status != domain.PostStatusDraft {
-		return nil, fmt.Errorf("only rejected or draft posts can be resubmitted (status: %s)", p.Status)
-	}
-
-	now := time.Now().UTC()
-	p.Status = domain.PostStatusPendingApproval
-	if content != "" {
-		p.Content = content
-	}
-	if !scheduledAt.IsZero() {
-		p.ScheduledAt = scheduledAt.UTC()
-	}
-	p.RejectionNote = ""
-	p.ReviewedBy = ""
-	p.ReviewedAt = nil
-	p.UpdatedAt = now
 
 	cp := *p
 	if ch, exists := m.channels[cp.ChannelID]; exists {
