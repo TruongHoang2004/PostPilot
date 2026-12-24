@@ -25,7 +25,7 @@ import (
 const noticeLost = "❌ Account mất kết nối"
 
 var secretHandle = domain.PublishHandle{"publish_id": "secret-1", "upload_url": "https://up.test/v?key=a&b=c d",
-	"session_url": "https://up.test/sessions/session-5-long?token=token-6-long"}
+	"session_url": "https://up.test/sessions/session-5-long?token=token-6-long&sig=QUJD+token-7/x==", "part_url": "https://up.test/parts/a%2Fsession-8-long"}
 
 // reply builds a script that answers with one step.
 func reply(result domain.PublishResult, err error) publishScript {
@@ -648,7 +648,8 @@ func TestTheHandleStaysSecret(t *testing.T) {
 		return strings.Join([]string{h["publish_id"], h["upload_url"], url.QueryEscape(h["upload_url"]), url.PathEscape(h["upload_url"]),
 			strings.ToLower(url.QueryEscape(h["upload_url"])), html.EscapeString(h["upload_url"]),
 			`{"u":"https://up.test/v?key=a\u0026b=c d"}`, `{"u":"https:\/\/up.test\/v?key=a&b=c d"}`,
-			"GET /sessions/session-5-long?token=token-6-long: 404", `{"token":"token-6-long"}`, "no session session-5-long"}, " ")
+			"GET /sessions/session-5-long?token=token-6-long: 404", `{"token":"token-6-long"}`, "no session session-5-long",
+			"bad sig QUJD+token-7/x==", "bad sig QUJD token-7/x==", "no part a/session-8-long", "no part a%2Fsession-8-long"}, " ")
 	}
 	leaking := func(result domain.PublishResult, wrap func(error) error) publishScript {
 		return func(_ context.Context, req domain.PublishRequest, _ func() string) (*domain.PublishResult, error) {
@@ -711,7 +712,7 @@ func TestTheHandleStaysSecret(t *testing.T) {
 					if post.HasPublishHandle() && strings.Contains(string(raw), post.EncryptedPublishHandle) {
 						t.Fatal("a response carries the sealed handle")
 					}
-					for _, secret := range []string{"secret-1", "up.test", "key=a", "key%3Da", "key%3da", "session-5", "token-6"} {
+					for _, secret := range []string{"secret-1", "up.test", "key=a", "key%3Da", "key%3da", "session-5", "token-6", "token-7", "session-8"} {
 						if strings.Contains(seen.String(), secret) {
 							t.Fatalf("%q got out:\n%s", secret, seen.String())
 						}

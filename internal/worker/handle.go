@@ -89,16 +89,26 @@ func (s *secrets) add(handle domain.PublishHandle) {
 }
 
 // secretParts are the value itself and, of an address, what may give access without the rest: the path with its query,
-// long path segments and long query values.
+// long path segments and long query values, both as they are written and decoded.
 func secretParts(value string) []string {
 	parts := []string{value}
 	address, err := url.Parse(value)
 	if err != nil || address.Host == "" {
 		return parts
 	}
-	candidates := append(strings.Split(address.EscapedPath(), "/"), address.RequestURI(), address.RawQuery)
-	for _, values := range address.Query() {
-		candidates = append(candidates, values...)
+	written := strings.Split(address.EscapedPath(), "/")
+	for _, pair := range strings.Split(address.RawQuery, "&") {
+		_, value, _ := strings.Cut(pair, "=")
+		written = append(written, value)
+	}
+	candidates := append(written, address.RequestURI(), address.RawQuery)
+	for _, part := range written {
+		if decoded, err := url.PathUnescape(part); err == nil {
+			candidates = append(candidates, decoded)
+		}
+		if decoded, err := url.QueryUnescape(part); err == nil {
+			candidates = append(candidates, decoded)
+		}
 	}
 	for _, part := range candidates {
 		if len(part) >= minSecretPart {
