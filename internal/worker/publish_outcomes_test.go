@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
@@ -163,6 +165,40 @@ func TestFacebookAttemptOutcomes(t *testing.T) {
 			post := f.postIn(t, domain.PostStatusScheduled, tc.retries, tc.change)
 			if err := f.processor().ProcessPostByID(f.ctx, post.ID); err == nil {
 				t.Fatal("want the platform's error")
+			}
+			f.wantAttempt(t, post.ID, tc.want)
+		})
+	}
+}
+
+// An answer whose connection breaks counts as far as it was read.
+func TestFacebookAnswersThatAreCut(t *testing.T) {
+	broken := func(status int, body string) graphFunc {
+		return func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(io.MultiReader(strings.NewReader(body), iotest.ErrReader(io.ErrUnexpectedEOF)))}, nil
+		}
+	}
+	long := `{"id":"321_654","more":"` + strings.Repeat("x", 9<<20) + `"}`
+	published := attempt{status: "PUBLISHED", texts: []string{"✅ Đã đăng · Shop A\nhttps://facebook.com/321_654"}, logs: []string{"PUBLISH_FEED 200 0"}}
+	for name, tc := range map[string]struct {
+		graph graphFunc
+		want  attempt
+	}{
+		"complete, cut afterwards": {broken(200, `{"id":"321_654"}`), published},
+		"9 MiB": {func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(long))}, nil
+		}, published},
+		"200, cut in the middle": {broken(200, `{"id":"321_6`), attempt{status: "FAILED", retries: 1, unknown: true, message: "outcome unknown: publisher returned empty result without error",
+			logs: []string{"PUBLISH_FEED 200 0"}, texts: []string{"⚠️ Chưa rõ đã đăng hay chưa · Shop A\nLý do: Facebook không trả lời rõ ràng\nKiểm tra Page trước khi đăng lại"}}},
+		"400, cut in the middle": {broken(400, `{"error":{"message":"no perm`), attempt{status: "FAILED", retries: 1, message: "meta graph api error (http=400, code=0, subcode=0, type=, trace=): unexpected error from meta graph api",
+			logs: []string{"PUBLISH_FEED 400 0"}, texts: []string{"❌ Đăng lỗi · Shop A\nKhâu: Đăng bài viết\nLý do: unexpected error from meta graph api (mã 0)"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMessageFixture(t, noGraph(t))
+			f.useGraph(t, tc.graph, 0)
+			post := f.postIn(t, domain.PostStatusScheduled, 0, nil)
+			if err := f.processor().ProcessPostByID(f.ctx, post.ID); (err == nil) != (tc.want.status == domain.PostStatusPublished) {
+				t.Fatal(err)
 			}
 			f.wantAttempt(t, post.ID, tc.want)
 		})
