@@ -757,6 +757,36 @@ func TestPostgresRecoveryWithoutAnAnswerToItsCommit(t *testing.T) {
 	}
 }
 
+// The writer of an ending learns that it may be stored, because then nobody else tells the operators.
+func TestPostgresEndingWithoutAnAnswerToItsCommit(t *testing.T) {
+	for name, committed := range map[string]bool{"committed": true, "not committed": false} {
+		t.Run(name, func(t *testing.T) {
+			onPostgres(t, func(t *testing.T, e *credEnv) {
+				db := sql.OpenDB(lossy{committed})
+				t.Cleanup(func() { db.Close() })
+				store, page := database.NewPostgresStore(db), e.page()
+				failed, published := e.duePost(page, nil), e.duePost(page, nil)
+				for _, p := range []*domain.Post{failed, published} {
+					e.force(p.ID, domain.PostStatusProcessing, "run", false)
+				}
+				if err := store.MarkPostFailedOrRetry(e.ctx, failed.ID, "run", domain.RunFailure{NewRun: "next", RetryCount: 1, Message: "x"}); !errors.Is(err, domain.ErrMaybeStored) {
+					t.Fatalf("failed: %v", err)
+				}
+				rec, err := store.MarkPostPublished(e.ctx, published.ID, domain.Publication{Run: "run", NewRun: "next", ExternalPostID: "ext", PublishedAt: time.Now()})
+				if err == nil || !rec.Changed {
+					t.Fatalf("published: %+v %v", rec, err)
+				}
+				if got := e.read(failed.ID).Status == domain.PostStatusFailed; got != committed {
+					t.Fatalf("set-up: stored %s", e.state(failed.ID))
+				}
+				if got := e.read(published.ID).Status == domain.PostStatusPublished; got != committed {
+					t.Fatalf("set-up: stored %s", e.state(published.ID))
+				}
+			})
+		})
+	}
+}
+
 // Restoring a library item touches the posts that wait for it; that must not hide how late they are.
 func TestLatenessSurvivesOtherWrites(t *testing.T) {
 	onBothStores(t, func(t *testing.T, e *credEnv) {

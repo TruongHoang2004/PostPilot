@@ -611,6 +611,25 @@ func TestStartedWorker(t *testing.T) {
 				}
 			}
 		})
+		t.Run("goes on while the chat hangs", func(t *testing.T) {
+			w := newWorld(t)
+			cut := w.duePost(w.page, nil)
+			w.force(cut.ID, domain.PostStatusProcessing, "run", false)
+			w.age(11 * time.Minute)
+			p := w.process(fault{at: -1}, func(l *worker.Limits) {
+				l.RecoverFirst, l.RecoverEvery, l.Outcome = 10*time.Millisecond, 10*time.Millisecond, time.Minute
+			})
+			telling, answer := make(chan struct{}), make(chan struct{})
+			p.first = map[string]func(){"Telegram": func() { close(telling); <-answer }}
+			ctx, stop := context.WithCancel(w.ctx)
+			p.Start(ctx)
+			defer func() { close(answer); stop(); p.Stop() }()
+			<-telling
+			lost := w.duePost(w.page, nil)
+			w.force(lost.ID, domain.PostStatusProcessing, "run", false)
+			w.age(6 * time.Minute)
+			eventually(t, func() bool { return w.read(lost.ID).Status == domain.PostStatusFailed }, func() string { return w.state(lost.ID) })
+		})
 		t.Run("waits longer after an error", func(t *testing.T) {
 			w := newWorld(t)
 			p := run(w, fault{kind: failUnwritten, name: "RecoverRuns"}, func(l *worker.Limits) { l.RecoverFirst, l.RecoverEvery = 10*time.Millisecond, time.Hour })
@@ -633,7 +652,10 @@ func TestScanWithoutAQueue(t *testing.T) {
 		w := newWorld(t)
 		post, queue := w.duePost(w.page, nil), w.queue
 		w.queue = redis.NewClient("invalid-address", "", 0)
-		w.healthy().sched.ScanAndEnqueueDuePosts(w.ctx)
+		p := w.healthy()
+		ctx, stop := context.WithCancel(w.ctx)
+		p.first = map[string]func(){"MarkPostFailedOrRetry": stop} // also when the process stops right after the claim
+		p.sched.ScanAndEnqueueDuePosts(ctx)
 		got := w.read(post.ID)
 		if got.Status != domain.PostStatusFailed || got.RetryCount != 0 || got.NextRetryAt == nil || time.Until(*got.NextRetryAt) > time.Minute || !strings.HasPrefix(got.LastErrorMessage, "redis enqueue error") {
 			t.Fatalf("stored %s", w.state(post.ID))
