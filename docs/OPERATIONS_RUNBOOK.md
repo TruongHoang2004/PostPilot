@@ -79,7 +79,7 @@ Worker tự phục hồi mỗi phút, không cần sửa tay trong database:
 | `QUEUED`, job bị mất | 10 phút | Đẩy lại job |
 | `QUEUED`, trễ hơn 24 giờ | 10 phút | `FAILED`, cảnh báo ở khâu "Hàng đợi"; chưa gửi gì, có thể đăng lại |
 
-Khi nhận "Chưa rõ đã đăng hay chưa": mở kênh và tìm bài. Bài **chưa** có thì bấm *Đăng lại* (hoặc `publish-now?resend=true`). Bài **đã** có thì huỷ bài trong PostPilot; huỷ không gỡ bài trên kênh.
+Khi nhận "Chưa rõ đã đăng hay chưa": mở kênh và tìm bài. Bài **chưa** có thì bấm *Đăng lại* (hoặc `publish-now?resend=true`). Bài **đã** có thì huỷ bài trong PostPilot; huỷ không gỡ bài trên kênh. Ai đã gửi lại hoặc huỷ: xem audit log (`POST_RESEND`, `POST_CANCEL`).
 
 Xem các bài này:
 ```bash

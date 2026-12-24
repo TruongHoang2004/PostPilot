@@ -611,12 +611,7 @@ func (s *Server) handleCancelPost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, map[string]any{"error": err.Error()})
 		return
 	}
-	// A cancelled post does not show any more that it may be public, so the history has to.
-	tc := domain.TenantFromContext(r.Context())
-	details, _ := json.Marshal(map[string]any{"previous_status": post.Status, "publication_unconfirmed": post.Unconfirmed()})
-	if err := s.store.InsertAuditLog(r.Context(), &domain.AuditLog{OrganizationID: tc.OrganizationID, UserID: &tc.UserID, Action: "POST_CANCEL", EntityType: "POST", EntityID: post.ID, Details: details}); err != nil {
-		s.logger.Warn("audit log write failed", "action", "POST_CANCEL", "entity_id", post.ID, "error", err)
-	}
+	s.auditPost(r.Context(), "POST_CANCEL", post)
 	writeJSON(w, 200, map[string]any{"message": "Post schedule cancelled successfully", "post_id": post.ID})
 }
 

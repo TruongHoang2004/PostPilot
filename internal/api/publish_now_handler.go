@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -51,6 +52,9 @@ func (s *Server) handlePublishPostNow(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not queue the post"})
 			return
 		}
+		if needsResend(post) {
+			s.auditPost(ctx, "POST_RESEND", post)
+		}
 		post = queued
 	}
 	if r.URL.Query().Get("sync") == "true" && s.processor != nil {
@@ -81,10 +85,25 @@ func refusePublishNow(post *domain.Post, resend bool) string {
 		return "post is already being published"
 	case post.Status == domain.PostStatusAwaitingPlatform:
 		return "the platform is still processing the post"
-	case post.Unconfirmed() && !post.HasPublishHandle() && !resend: // with a handle the run only goes on with that publication
+	case needsResend(post) && !resend:
 		return "post may already be public; check the channel, then use resend=true to send it again"
 	}
 	return ""
+}
+
+// needsResend reports whether publishing the post now could put it on the platform twice. With a handle the run only goes on
+// with that publication.
+func needsResend(post *domain.Post) bool { return post.Unconfirmed() && !post.HasPublishHandle() }
+
+// auditPost records what a person did with a post, and the state it was in before: the post itself does not show any more
+// that it may have been public. The action is done, so neither a client that has gone nor a failed entry stops it.
+func (s *Server) auditPost(ctx context.Context, action string, before *domain.Post) {
+	tc := domain.TenantFromContext(ctx)
+	details, _ := json.Marshal(map[string]any{"previous_status": before.Status, "publication_unconfirmed": before.Unconfirmed()})
+	entry := &domain.AuditLog{OrganizationID: tc.OrganizationID, UserID: &tc.UserID, Action: action, EntityType: "POST", EntityID: before.ID, Details: details}
+	if err := s.store.InsertAuditLog(context.WithoutCancel(ctx), entry); err != nil {
+		s.logger.Warn("audit log write failed", "action", action, "entity_id", before.ID, "error", err)
+	}
 }
 
 // writePublishResult answers a request that waited for the result of a run.

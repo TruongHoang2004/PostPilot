@@ -190,7 +190,7 @@ curl -s http://localhost:8080/api/v1/posts/<POST_UUID>
 ```
 
 ### `POST /api/v1/posts/{id}/publish-now?sync=true`
-Đăng bài `SCHEDULED` hoặc `FAILED` ngay. Mặc định bài vào hàng đợi (`202`). `?sync=true` chờ kết quả tối đa 50 giây; hết thời gian hoặc client ngắt kết nối thì lượt đăng vẫn chạy tiếp. `&resend=true` xác nhận đăng lại một bài chưa rõ kết quả (chỉ người có quyền duyệt).
+Đăng bài `SCHEDULED` hoặc `FAILED` ngay. Mặc định bài vào hàng đợi (`202`). `?sync=true` chờ kết quả tối đa 50 giây; hết thời gian hoặc client ngắt kết nối thì lượt đăng vẫn chạy tiếp. `&resend=true` xác nhận đăng lại một bài chưa rõ kết quả (chỉ người có quyền duyệt); mỗi lần gửi lại được ghi vào audit log (`POST_RESEND`).
 
 | Mã | Khi nào |
 | --- | --- |

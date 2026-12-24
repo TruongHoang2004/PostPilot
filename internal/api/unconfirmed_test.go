@@ -354,6 +354,97 @@ func TestPublishNowOnAPlatformThatFinishesLater(t *testing.T) {
 	if p := f.read(t, post.ID); p.HasPublishHandle() || p.Unconfirmed() {
 		t.Fatalf("stored %+v", p)
 	}
+	if got := f.resends(t); len(got) != 0 {
+		t.Fatalf("an open publication that goes on is not sent again: %+v", got)
+	}
+}
+
+// resends are the audit entries of posts that were sent again although they may be public.
+func (f *publishFixture) resends(t *testing.T) (found []domain.AuditLog) {
+	t.Helper()
+	logs, err := f.store.ListAuditLogs(f.ctx, domain.DefaultOrganizationID, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range logs {
+		if entry.Action == "POST_RESEND" {
+			found = append(found, entry)
+		}
+	}
+	return found
+}
+
+// auditStore ends the request once the post is queued, and can refuse audit entries.
+type auditStore struct {
+	database.Store
+	leave  context.CancelFunc
+	refuse bool
+}
+
+func (s auditStore) QueuePost(ctx context.Context, id, run string, now time.Time) (*domain.Post, error) {
+	defer s.leave()
+	return s.Store.QueuePost(ctx, id, run, now)
+}
+
+func (s auditStore) InsertAuditLog(ctx context.Context, entry *domain.AuditLog) error {
+	if s.refuse {
+		return errors.New("audit_logs is not writable")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Store.InsertAuditLog(ctx, entry)
+}
+
+// A resend can put a post on the page twice, so the history says who asked for it: once per resend, and only then.
+func TestAResendIsInTheAuditLog(t *testing.T) {
+	publish := func(t *testing.T, f *publishFixture, ctx context.Context, id, query string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec, req := httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, "POST", "/api/v1/posts/"+id+"/publish-now"+query, nil)
+		authenticateTestRole(t, f.Server, req, "OWNER", "")
+		f.h.ServeHTTP(rec, req)
+		return rec
+	}
+	t.Run("one entry for the click that queues it", func(t *testing.T) {
+		f := newPublishFixture(t, graphOK, nil)
+		post := f.unconfirmed(t)
+		if rec := publish(t, f, t.Context(), post.ID, ""); rec.Code != 409 || len(f.resends(t)) != 0 {
+			t.Fatalf("refused: %d %s, %+v", rec.Code, rec.Body.String(), f.resends(t))
+		}
+		for click := range 2 { // the second one pushes the job of the same run
+			if rec := publish(t, f, t.Context(), post.ID, "?resend=true"); rec.Code != 202 {
+				t.Fatalf("click %d: %d %s", click, rec.Code, rec.Body.String())
+			}
+			got := f.resends(t)
+			if len(got) != 1 || got[0].EntityType != "POST" || got[0].EntityID != post.ID || got[0].UserID == nil || *got[0].UserID == "" ||
+				string(got[0].Details) != `{"previous_status":"FAILED","publication_unconfirmed":true}` {
+				t.Fatalf("click %d: %+v", click, got)
+			}
+		}
+	})
+	t.Run("none for a post that is not in doubt", func(t *testing.T) {
+		f := newPublishFixture(t, graphOK, nil)
+		if rec := publish(t, f, t.Context(), f.post(t, domain.PostStatusScheduled).ID, "?resend=true"); rec.Code != 202 || len(f.resends(t)) != 0 {
+			t.Fatalf("%d %s, %+v", rec.Code, rec.Body.String(), f.resends(t))
+		}
+	})
+	for name, refuse := range map[string]bool{"the client has gone": false, "the entry cannot be written": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newPublishFixture(t, graphOK, nil)
+			post := f.unconfirmed(t)
+			ctx, leave := context.WithCancel(t.Context())
+			f.Server.store = auditStore{Store: f.store, leave: leave, refuse: refuse}
+			publish(t, f, ctx, post.ID, "?sync=true&resend=true")
+			f.processor.Stop() // waits for the run
+			want := 1
+			if refuse {
+				want = 0
+			}
+			if got := f.resends(t); len(got) != want || f.sent != 1 || f.read(t, post.ID).Status != domain.PostStatusPublished {
+				t.Fatalf("%d entries, %d requests, stored %+v", len(got), f.sent, f.read(t, post.ID))
+			}
+		})
+	}
 }
 
 // readOnlyStore refuses to store that a post is published; unreadable: from then on it does not answer at all.
@@ -554,8 +645,14 @@ func TestUnconfirmedPostIsNotSentAgain(t *testing.T) {
 	if out := tool(approver, "get_post", map[string]any{"id": post.ID}); !strings.Contains(out, `publication_unconfirmed\":true`) || strings.Contains(out, post.PublishRun) {
 		t.Fatalf("what a client sees: %s", out)
 	}
+	if got := f.resends(t); len(got) != 0 {
+		t.Fatalf("nothing was sent again, but the history says so: %+v", got)
+	}
 	if out := tool(approver, "publish_now", map[string]any{"id": post.ID, "confirm": true, "sync": true, "resend": true}); strings.Contains(out, `"isError":true`) || f.sent != 1 {
 		t.Fatalf("the approver's resend: %s", out)
+	}
+	if user, err := f.store.GetUserByEmail(f.ctx, "approver@unconfirmed.test"); err != nil || len(f.resends(t)) != 1 || *f.resends(t)[0].UserID != user.ID {
+		t.Fatalf("the history does not name the approver: %+v %v", f.resends(t), err)
 	}
 	if got := f.read(t, post.ID); got.Status != domain.PostStatusPublished || got.Unconfirmed() {
 		t.Fatalf("stored %+v", got)
