@@ -19,15 +19,7 @@ func (p *Processor) recoveryLoop(ctx context.Context) {
 			return
 		case <-next.C:
 		}
-		tell, err := p.recoverAll(ctx)
-		if p.begin() {
-			go func() { // a chat that does not answer must not hold up the next recovery
-				defer p.active.Done()
-				tell()
-			}()
-		} else {
-			tell()
-		}
+		err := p.recoverAll(ctx, p.tellLater)
 		if err != nil {
 			// The runs of every process could not renew either: let them do that before they count as abandoned.
 			p.logger.Error("Recovery failed", "error", err)
@@ -39,59 +31,77 @@ func (p *Processor) recoveryLoop(ctx context.Context) {
 }
 
 // RecoverAll recovers the abandoned posts of every workspace and tells the operators. It stops at the first error.
-func (p *Processor) RecoverAll(ctx context.Context) error {
-	tell, err := p.recoverAll(ctx)
-	tell()
-	return err
-}
+func (p *Processor) RecoverAll(ctx context.Context) error { return p.recoverAll(ctx, inTurn) }
 
-// recoverAll recovers the abandoned posts of every workspace. tell sends the alerts about them.
-func (p *Processor) recoverAll(ctx context.Context) (tell func(), err error) {
-	var alerts []func()
-	tell = func() {
-		for _, alert := range alerts {
-			alert()
-		}
-	}
+// recoverAll hands the alerts of a workspace to tell at once, because no later recovery finds those posts again. Lost jobs
+// are pushed at the end: a queue that does not answer holds up nobody, and the next recovery finds them again.
+func (p *Processor) recoverAll(ctx context.Context, tell func(alerts []func())) error {
 	orgs, err := p.store.ListOrganizationsForWorker(ctx)
 	if err != nil {
-		return tell, err
+		return err
 	}
+	var jobs []func()
+	defer func() { inTurn(jobs) }()
 	for _, org := range orgs {
 		if ctx.Err() != nil {
-			break
+			return nil
 		}
-		ended, err := p.recoverWorkspace(domain.WithTenantContext(ctx, &domain.TenantContext{OrganizationID: org.ID}))
-		alerts = append(alerts, ended...)
+		alerts, lost, err := p.recoverWorkspace(domain.WithTenantContext(ctx, &domain.TenantContext{OrganizationID: org.ID}))
+		tell(alerts)
+		jobs = append(jobs, lost...)
 		if err != nil {
-			return tell, err
+			return err
 		}
 	}
-	return tell, nil
+	return nil
 }
 
-// recoverWorkspace recovers the abandoned posts of the workspace in ctx and returns the alerts about them. What has been stored
-// is also pushed and told when ctx ends or the commit's answer is lost.
-func (p *Processor) recoverWorkspace(ctx context.Context) (alerts []func(), err error) {
+func inTurn(steps []func()) {
+	for _, step := range steps {
+		step()
+	}
+}
+
+// tellLater sends alerts, one after another, while recovery goes on: a chat that does not answer must not hold it up.
+func (p *Processor) tellLater(alerts []func()) {
+	if len(alerts) == 0 {
+		return
+	}
+	if !p.begin() {
+		inTurn(alerts)
+		return
+	}
+	go func() {
+		defer p.active.Done()
+		p.telling.Lock()
+		defer p.telling.Unlock()
+		inTurn(alerts)
+	}()
+}
+
+// recoverWorkspace recovers the abandoned posts of the workspace in ctx. It returns the alerts about them and the pushes of
+// lost jobs, also when ctx ends or the answer to the commit is lost.
+func (p *Processor) recoverWorkspace(ctx context.Context) (alerts, jobs []func(), err error) {
 	ctx = context.WithoutCancel(ctx)
 	recovered, err := p.store.RecoverRuns(ctx, p.limits.Ages)
 	for _, r := range recovered {
 		post := r.Post
-		if r.Action == domain.RecoveredQueued {
-			p.logger.Warn("The job of a queued post is pushed again", "post_id", post.ID)
-			if err := p.redis.EnqueuePublishJob(ctx, post.Job(time.Now().UTC())); err != nil {
-				p.logger.Error("Could not push the job; recovery tries again", "post_id", post.ID, "error", err)
-			}
-			continue
-		}
-		if post.NextRetryAt != nil {
+		switch {
+		case r.Action == domain.RecoveredQueued:
+			jobs = append(jobs, func() {
+				p.logger.Warn("The job of a queued post is pushed again", "post_id", post.ID)
+				if err := p.redis.EnqueuePublishJob(ctx, post.Job(time.Now().UTC())); err != nil {
+					p.logger.Error("Could not push the job; recovery tries again", "post_id", post.ID, "error", err)
+				}
+			})
+		case post.NextRetryAt != nil:
 			p.logger.Warn("The interrupted publication of a post is continued later", "post_id", post.ID)
-			continue
+		default:
+			p.logger.Error("An abandoned post was ended", "post_id", post.ID, "may_be_public", post.MayBePublic())
+			alerts = append(alerts, func() { p.tellEnded(ctx, &post, r.Action) })
 		}
-		p.logger.Error("An abandoned post was ended", "post_id", post.ID, "may_be_public", post.MayBePublic())
-		alerts = append(alerts, func() { p.tellEnded(ctx, &post, r.Action) })
 	}
-	return alerts, err
+	return alerts, jobs, err
 }
 
 func (p *Processor) tellEnded(ctx context.Context, post *domain.Post, action domain.RecoveryAction) {

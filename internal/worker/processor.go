@@ -34,7 +34,8 @@ type Processor struct {
 
 	mu       sync.Mutex
 	stopping bool
-	active   sync.WaitGroup  // loops and direct runs
+	active   sync.WaitGroup  // loops, direct runs and alerts of recovery
+	telling  sync.Mutex      // held while recovery sends the alerts of a workspace
 	cut      context.Context // ends when running runs have to stop
 	cutAll   context.CancelFunc
 }

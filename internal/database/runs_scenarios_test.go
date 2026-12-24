@@ -454,6 +454,49 @@ func TestRecoveryTellsTheOperators(t *testing.T) {
 	})
 }
 
+// No later recovery finds a post that has ended, but the next one finds a lost job again: the alerts go first.
+func TestRecoveryTellsBeforeItPushes(t *testing.T) {
+	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
+		w := newWorld(t)
+		cut := w.duePost(w.page, nil)
+		for range 2 {
+			w.force(w.duePost(w.page, nil).ID, domain.PostStatusQueued, "run", false)
+		}
+		w.force(cut.ID, domain.PostStatusProcessing, "run", false)
+		w.age(11 * time.Minute)
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		told := make(chan int, 2)
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				w.site.count(func() { told <- len(w.site.notices) })
+				conn.Close()
+			}
+		}()
+		w.queue = redis.NewClient(listener.Addr().String(), "", 0)
+		if err := w.healthy().RecoverAll(w.ctx); err != nil {
+			t.Fatal(err)
+		}
+		for push := range 2 { // the second is tried although the first has failed
+			select {
+			case n := <-told:
+				if n != 1 {
+					t.Fatalf("%d alerts were sent before push %d", n, push)
+				}
+			default:
+				t.Fatalf("push %d is missing", push)
+			}
+		}
+	})
+}
+
 // The database takes a change, then goes away before it has confirmed it. Recovery does not find the post any more, so the
 // process that made the change tells about it, once.
 func TestAnEndingIsToldAlthoughTheDatabaseIsGone(t *testing.T) {

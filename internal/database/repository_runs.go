@@ -42,13 +42,17 @@ func (s *PostgresStore) updatePost(ctx context.Context, query string, args ...an
 	if err != nil {
 		return 0, err
 	}
-	if err := ctx.Err(); err != nil {
-		return 0, err // the commit would not be sent
+	return n, commitChange(tx)
+}
+
+// commitChange commits the change of a post. The error is domain.ErrMaybeStored only if the commit has been sent:
+// database/sql refuses it by itself when the context has ended.
+func commitChange(tx *sql.Tx) error {
+	err := tx.Commit()
+	if err == nil || errors.Is(err, sql.ErrTxDone) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("%w: %w", domain.ErrMaybeStored, err)
-	}
-	return n, nil
+	return fmt.Errorf("%w: %w", domain.ErrMaybeStored, err)
 }
 
 // postInRun returns the post if it has the given status and run id.

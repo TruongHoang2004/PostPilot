@@ -151,7 +151,7 @@ func TestSyncPublishAnswers(t *testing.T) {
 			if got.Post != nil && (got.Post.Status != tc.status || got.Post.Unconfirmed != tc.unknown) {
 				t.Fatalf("answered %+v", got.Post)
 			}
-			if tc.code == 409 && (got.Unconfirmed == nil || !*got.Unconfirmed) {
+			if tc.code >= 409 && (got.Unconfirmed == nil || *got.Unconfirmed != tc.unknown) {
 				t.Fatalf("the client cannot tell why: %s", rec.Body.String())
 			}
 		})
@@ -219,6 +219,23 @@ func TestSyncPublishAnswers(t *testing.T) {
 			t.Fatalf("%d %s, job %+v %v", rec.Code, rec.Body.String(), job, err)
 		}
 	})
+	for name, unreadable := range map[string]bool{"published, but not stored": false, "published, then the database is gone": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newPublishFixture(t, graphOK, nil)
+			post := f.post(t, domain.PostStatusScheduled)
+			store := &readOnlyStore{Store: f.store, unreadable: unreadable}
+			f.Server.store = store
+			limits := worker.APILimits()
+			limits.Outcome = 100 * time.Millisecond
+			f.processor = worker.NewProcessor(f.cfg, store, f.redis, testCreds(f.store, f.cipher, f.registry), f.registry, f.notifier, f.logger).WithLimits(limits)
+			rec := doJSON(t, f.Server, f.h, "POST", "/api/v1/posts/"+post.ID+"/publish-now?sync=true", "", "")
+			var got publishAnswer
+			decode(t, rec, &got)
+			if rec.Code != 502 || got.Error != "the result of publishing could not be recorded" || got.Unconfirmed == nil || !*got.Unconfirmed || f.sent != 1 {
+				t.Fatalf("%d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
 	t.Run("someone else started it", func(t *testing.T) {
 		f := newPublishFixture(t, graphOK, nil)
 		post := f.post(t, domain.PostStatusScheduled)
@@ -322,6 +339,24 @@ func TestPublishNowOnAPlatformThatFinishesLater(t *testing.T) {
 	if p := f.read(t, post.ID); p.HasPublishHandle() || p.Unconfirmed() {
 		t.Fatalf("stored %+v", p)
 	}
+}
+
+// readOnlyStore refuses to store that a post is published; unreadable: from then on it does not answer at all.
+type readOnlyStore struct {
+	database.Store
+	unreadable, gone bool
+}
+
+func (s *readOnlyStore) MarkPostPublished(context.Context, string, domain.Publication) (domain.PublishRecord, error) {
+	s.gone = s.unreadable
+	return domain.PublishRecord{}, errors.New("read-only transaction")
+}
+
+func (s *readOnlyStore) GetPostByID(ctx context.Context, id string) (*domain.Post, error) {
+	if s.gone {
+		return nil, errors.New("connection refused")
+	}
+	return s.Store.GetPostByID(ctx, id)
 }
 
 // startedMeanwhile lets another process start every queued post first.

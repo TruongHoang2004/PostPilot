@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -664,7 +665,7 @@ func TestPostgresPostIsCreatedWholeOrNotAtAll(t *testing.T) {
 		}
 		none("a comment failed")
 		for _, committed := range []bool{false, true} {
-			db := sql.OpenDB(lossy{committed})
+			db := sql.OpenDB(lossy{committed: committed})
 			t.Cleanup(func() { db.Close() })
 			store := database.NewPostgresStore(db)
 			one, err := store.CreatePost(e.ctx, draft())
@@ -709,7 +710,11 @@ func TestALateApprovalIsNotTooLate(t *testing.T) {
 }
 
 // lossy opens connections whose commits are answered with an error: after the commit, or instead of it.
-type lossy struct{ committed bool }
+type lossy struct {
+	committed bool
+	gone      *atomic.Bool // set by a commit; from then on nothing is answered
+	late      bool         // changes of posts are answered when their context has ended
+}
 
 type lossyConn struct {
 	pgConnection
@@ -738,6 +743,21 @@ func (l lossy) Connect(context.Context) (driver.Conn, error) {
 	return lossyConn{conn.(pgConnection), l}, nil
 }
 
+func (c lossyConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if c.gone != nil && c.gone.Load() {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return c.pgConnection.QueryContext(ctx, query, args)
+}
+
+func (c lossyConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	res, err := c.pgConnection.ExecContext(ctx, query, args)
+	if c.late && strings.HasPrefix(query, "UPDATE posts") {
+		<-ctx.Done()
+	}
+	return res, err
+}
+
 func (c lossyConn) Begin() (driver.Tx, error) {
 	tx, err := c.pgConnection.Begin()
 	return lossyTx{tx, c.lossy}, err
@@ -747,6 +767,9 @@ func (t lossyTx) Commit() error {
 	end := t.Tx.Rollback
 	if t.committed {
 		end = t.Tx.Commit
+	}
+	if t.gone != nil {
+		defer t.gone.Store(true)
 	}
 	return errors.Join(end(), io.ErrUnexpectedEOF)
 }
@@ -759,7 +782,7 @@ func TestPostgresRecoveryWithoutAnAnswerToItsCommit(t *testing.T) {
 				post := e.duePost(e.page(), nil)
 				e.force(post.ID, domain.PostStatusProcessing, "run", false)
 				e.age(6 * time.Minute)
-				db := sql.OpenDB(lossy{committed})
+				db := sql.OpenDB(lossy{committed: committed})
 				t.Cleanup(func() { db.Close() })
 				got, err := database.NewPostgresStore(db).RecoverRuns(e.ctx, ages)
 				if err == nil || (len(got) == 1) != committed || (e.read(post.ID).Status == domain.PostStatusFailed) != committed {
@@ -773,12 +796,70 @@ func TestPostgresRecoveryWithoutAnAnswerToItsCommit(t *testing.T) {
 	}
 }
 
+// When nobody can say whether the post has ended, it counts as ended: an alert too many is better than none.
+func TestPostgresRecoveryWithoutADatabaseAfterItsCommit(t *testing.T) {
+	onPostgres(t, func(t *testing.T, e *credEnv) {
+		post := e.duePost(e.page(), nil)
+		e.force(post.ID, domain.PostStatusProcessing, "run", false)
+		e.age(6 * time.Minute)
+		db := sql.OpenDB(lossy{committed: true, gone: new(atomic.Bool)})
+		t.Cleanup(func() { db.Close() })
+		got, err := database.NewPostgresStore(db).RecoverRuns(e.ctx, ages)
+		if err == nil || len(got) != 1 || got[0].Post.ID != post.ID || e.read(post.ID).Status != domain.PostStatusFailed {
+			t.Fatalf("%+v %v, stored %s", got, err, e.state(post.ID))
+		}
+	})
+}
+
+// A post that is queued although the answer was lost is queued: its job has to be pushed.
+func TestPostgresQueueingWithoutAnAnswerToItsCommit(t *testing.T) {
+	onPostgres(t, func(t *testing.T, e *credEnv) {
+		for _, committed := range []bool{true, false} {
+			db := sql.OpenDB(lossy{committed: committed})
+			t.Cleanup(func() { db.Close() })
+			post := e.duePost(e.page(), nil)
+			queued, err := database.NewPostgresStore(db).QueuePost(e.ctx, post.ID, post.PublishRun, time.Now().UTC())
+			if (err == nil) != committed || (e.read(post.ID).Status == domain.PostStatusQueued) != committed {
+				t.Fatalf("committed %v: %v, stored %s", committed, err, e.state(post.ID))
+			}
+			if committed && queued.PublishRun != e.read(post.ID).PublishRun {
+				t.Fatalf("got run %q, stored %s", queued.PublishRun, e.state(post.ID))
+			}
+		}
+	})
+}
+
+// An ending whose commit was never sent is not stored: recovery ends the post and tells about it.
+func TestPostgresEndingThatIsNotCommittedInTime(t *testing.T) {
+	onPostgres(t, func(t *testing.T, e *credEnv) {
+		db := sql.OpenDB(lossy{late: true})
+		t.Cleanup(func() { db.Close() })
+		store, post := database.NewPostgresStore(db), e.duePost(e.page(), nil)
+		e.force(post.ID, domain.PostStatusProcessing, "run", false)
+		short := func() context.Context {
+			ctx, cancel := context.WithTimeout(e.ctx, 200*time.Millisecond)
+			t.Cleanup(cancel)
+			return ctx
+		}
+		if err := store.MarkPostFailedOrRetry(short(), post.ID, "run", domain.RunFailure{NewRun: "next", RetryCount: 1, Message: "x"}); err == nil || errors.Is(err, domain.ErrMaybeStored) {
+			t.Fatalf("failed: %v", err)
+		}
+		rec, err := store.MarkPostPublished(short(), post.ID, domain.Publication{Run: "run", NewRun: "next", ExternalPostID: "ext", PublishedAt: time.Now()})
+		if err == nil || rec != (domain.PublishRecord{}) {
+			t.Fatalf("published: %+v %v", rec, err)
+		}
+		if got := e.read(post.ID); got.Status != domain.PostStatusProcessing || got.PublishRun != "run" {
+			t.Fatalf("stored %s", e.state(post.ID))
+		}
+	})
+}
+
 // The writer of an ending learns that it may be stored, because then nobody else tells the operators.
 func TestPostgresEndingWithoutAnAnswerToItsCommit(t *testing.T) {
 	for name, committed := range map[string]bool{"committed": true, "not committed": false} {
 		t.Run(name, func(t *testing.T) {
 			onPostgres(t, func(t *testing.T, e *credEnv) {
-				db := sql.OpenDB(lossy{committed})
+				db := sql.OpenDB(lossy{committed: committed})
 				t.Cleanup(func() { db.Close() })
 				store, page := database.NewPostgresStore(db), e.page()
 				failed, published := e.duePost(page, nil), e.duePost(page, nil)

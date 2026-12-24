@@ -13,8 +13,8 @@ import (
 var (
 	// ErrStillRunning: the caller stopped waiting; the run goes on and stores its outcome.
 	ErrStillRunning = errors.New("the post is still being published")
-	// ErrNotStarted: this process takes no further run now, or could not start this one. The post is still QUEUED: push
-	// its job.
+	// ErrNotStarted: this process takes no further run now, or could not start this one. Push the job of the post: it is
+	// still QUEUED, or, if only the answer to the start was lost, the job is ignored and recovery ends the post.
 	ErrNotStarted = errors.New("the post could not be published at once")
 	errPanicked   = errors.New("publishing the post failed unexpectedly")
 )

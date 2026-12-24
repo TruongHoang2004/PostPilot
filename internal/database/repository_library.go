@@ -436,7 +436,11 @@ func (s *PostgresStore) MarkPostPublished(ctx context.Context, postID string, pu
 			slog.Warn("library bookkeeping failed after publish; the post stays PUBLISHED", "post_id", postID, "library_item_id", libraryID, "error", err)
 		}
 	}
-	return rec, tx.Commit()
+	err = commitChange(tx)
+	if err != nil && !errors.Is(err, domain.ErrMaybeStored) {
+		return domain.PublishRecord{}, err
+	}
+	return rec, err
 }
 
 // inRun reports whether a post in this status is held by its run, or by the poll that goes on with it.

@@ -197,7 +197,7 @@ curl -s http://localhost:8080/api/v1/posts/<POST_UUID>
 | `200` | `sync=true` và bài đã đăng |
 | `202` | Đã vào hàng đợi, đang đăng sau 50 giây chờ, nền tảng còn đang xử lý bài (`AWAITING_PLATFORM`), hoặc API đang chạy đủ 4 lượt đồng bộ |
 | `409` | Bài `DRAFT`; bài đang đăng hoặc nền tảng đang xử lý; người khác vừa đăng hoặc sửa bài; bài chưa rõ kết quả mà thiếu `resend=true` (kèm `"publication_unconfirmed": true`) |
-| `502` | `sync=true` và đăng lỗi; `post.publication_unconfirmed` cho biết bài có thể đã công khai |
+| `502` | `sync=true` và đăng lỗi; `publication_unconfirmed` cho biết bài có thể đã công khai, kể cả khi chưa ghi được kết quả đăng |
 | `503` | Không đẩy được vào hàng đợi; bài vẫn `QUEUED` và worker sẽ tự đăng sau |
 
 ```bash

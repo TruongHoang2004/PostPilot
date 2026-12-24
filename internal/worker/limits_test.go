@@ -31,6 +31,11 @@ func TestProductionLimits(t *testing.T) {
 			}
 		}
 	}
+	// These are in the approved behaviour, and the alerts say "24 giờ".
+	if l := DefaultLimits; l.Ages.Running != 5*time.Minute || l.Ages.Queued != 10*time.Minute || l.Ages.TooLate != 24*time.Hour || l.RecoverEvery != time.Minute ||
+		l.PollFor != 24*time.Hour || l.Stop != 25*time.Second || l.DirectWait != 50*time.Second {
+		t.Errorf("not what the owner has approved: %+v", l)
+	}
 	if l := DefaultLimits; l.Stop+l.Outcome+credentials > workerGrace {
 		t.Errorf("the worker is killed before it has stopped: %s", l.Stop+l.Outcome+credentials)
 	}
