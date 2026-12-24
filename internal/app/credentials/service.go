@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -67,9 +68,16 @@ type Service struct {
 
 	mu       sync.Mutex
 	attempts map[string]attempt // channel id -> last provider call of this process
+	turns    map[string]*turn   // channel id -> callers of this process that want to refresh it
 	closing  bool
 	running  int           // provider calls whose answer is not stored yet
 	idle     chan struct{} // closed when running drops to 0 while Close waits
+}
+
+// turn lets one caller per channel compete for a slot, so a crowd on one channel cannot take the slots of others.
+type turn struct {
+	taken chan struct{} // one place
+	users int
 }
 
 type attempt struct {
@@ -82,7 +90,7 @@ func New(store Store, cipher *crypto.TokenCipher, registry *domain.PublisherRegi
 	if registry == nil || apps == nil {
 		panic("credentials.New: nil registry or app lookup")
 	}
-	s := &Service{store: store, cipher: cipher, registry: registry, apps: apps, logger: logger, now: time.Now, attempts: map[string]attempt{}}
+	s := &Service{store: store, cipher: cipher, registry: registry, apps: apps, logger: logger, now: time.Now, attempts: map[string]attempt{}, turns: map[string]*turn{}}
 	return s.WithLimits(DefaultLimits)
 }
 
@@ -104,7 +112,8 @@ func (s *Service) SealRefreshToken(organizationID string, platform domain.Platfo
 }
 
 func refreshBinding(organizationID string, platform domain.PlatformType, externalID string) string {
-	return crypto.Binding("refresh_token", organizationID, string(platform), externalID)
+	// A client may spell the workspace id in upper case; the database always returns lower case.
+	return crypto.Binding("refresh_token", strings.ToLower(organizationID), string(platform), externalID)
 }
 
 // AccessToken returns a token the caller can use now, refreshing it when it is due. The credential it ends up with is
@@ -202,6 +211,12 @@ func (s *Service) refresh(ctx context.Context, channel *domain.Channel, refused 
 	// The slot comes before the transaction, so waiting for a slot costs no connection.
 	wait := time.NewTimer(s.limits.Slot)
 	defer wait.Stop()
+	leave, ok := s.takeTurn(ctx, channel.ID, wait.C)
+	if !ok {
+		s.report(channel, "still waiting for another refresh of this channel")
+		return "", ErrCredentialUnavailable
+	}
+	defer leave()
 	select {
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
@@ -245,6 +260,33 @@ func (s *Service) refresh(ctx context.Context, channel *domain.Channel, refused 
 		return "", &CorruptError{err}
 	}
 	return token, nil
+}
+
+// takeTurn waits until no other caller of this process is refreshing the channel.
+func (s *Service) takeTurn(ctx context.Context, channelID string, timeout <-chan time.Time) (leave func(), ok bool) {
+	s.mu.Lock()
+	t := s.turns[channelID]
+	if t == nil {
+		t = &turn{taken: make(chan struct{}, 1)}
+		s.turns[channelID] = t
+	}
+	t.users++
+	s.mu.Unlock()
+	done := func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if t.users--; t.users == 0 {
+			delete(s.turns, channelID)
+		}
+	}
+	select {
+	case t.taken <- struct{}{}:
+		return func() { <-t.taken; done() }, true
+	case <-ctx.Done():
+	case <-timeout:
+	}
+	done()
+	return nil, false
 }
 
 // decide runs under the credential lock. Everything it judges comes from row, never from the caller's older copy.

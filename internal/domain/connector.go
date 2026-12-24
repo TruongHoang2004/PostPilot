@@ -21,6 +21,11 @@ type AuthRequest struct {
 // ConnectGrant is what the platform returned for an authorization code.
 type ConnectGrant struct {
 	AccessToken string
+
+	// For platforms whose access tokens expire; ListAccounts copies them to the accounts they belong to.
+	RefreshToken     string
+	ExpiresAt        time.Time
+	RefreshExpiresAt time.Time
 }
 
 // ConnectableAccount is one account (a Page, a channel) the grant can publish to.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/TruongHoang2004/PostPilot/internal/app/credentials"
+	"github.com/TruongHoang2004/PostPilot/internal/database"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/redis"
 )
@@ -43,6 +44,9 @@ type clipsPlatform struct {
 	refuseAll  bool
 	verified   []string
 	verifyErr  error
+	refusalErr bool   // VerifyToken reports a refused token as an error
+	onVerify   func() // something that happens while the platform checks a token
+	onRefresh  func()
 	commented  []string
 	read       []string
 }
@@ -68,6 +72,12 @@ func (p *clipsPlatform) Publish(_ context.Context, req domain.PublishRequest) (*
 }
 func (p *clipsPlatform) VerifyToken(_ context.Context, token string) (*domain.TokenHealthResult, error) {
 	p.verified = append(p.verified, token)
+	if p.onVerify != nil {
+		p.onVerify()
+	}
+	if p.refusalErr && p.refuses(token) {
+		return nil, clipsError{invalid: true}
+	}
 	return &domain.TokenHealthResult{IsValid: !p.refuses(token)}, p.verifyErr
 }
 func (p *clipsPlatform) Comment(_ context.Context, req domain.CommentRequest) (*domain.CommentResult, error) {
@@ -83,6 +93,9 @@ func (p *clipsPlatform) PostEngagement(context.Context, domain.PostStatsRequest)
 }
 func (p *clipsPlatform) Refresh(context.Context, domain.OAuthApp, string) (*domain.TokenGrant, error) {
 	p.refreshes++
+	if p.onRefresh != nil {
+		p.onRefresh()
+	}
 	if p.refreshErr != nil {
 		return nil, p.refreshErr
 	}
@@ -183,6 +196,13 @@ func (f *clipsFixture) wantRetry(t *testing.T, id string, attempt, code int, mes
 	}
 }
 
+func (f *clipsFixture) wantRetryCount(t *testing.T, id string, want int) {
+	t.Helper()
+	if post, err := f.store.GetPostByID(f.ctx, id); err != nil || post.RetryCount != want {
+		t.Fatalf("retry count %d (%v), want %d", post.RetryCount, err, want)
+	}
+}
+
 // noSecrets checks everything an operator or the database can see.
 func (f *clipsFixture) noSecrets(t *testing.T, postID string) {
 	t.Helper()
@@ -239,6 +259,7 @@ func TestPublishWithoutAUsableCredential(t *testing.T) {
 			switch tc.name {
 			case "rejected":
 				f.wantFailedPost(t, post.ID, 190, textDisconnected)
+				f.wantRetryCount(t, post.ID, 0)
 				f.wantTexts(t, "❌ Đăng lỗi · Kênh A\nKhâu: Kiểm tra kết nối Studio\nLý do: Studio mất kết nối, cần kết nối lại Clips")
 			case "unavailable":
 				f.wantRetry(t, post.ID, 1, 0, textUnavailable)
@@ -247,12 +268,14 @@ func TestPublishWithoutAUsableCredential(t *testing.T) {
 				f.wantRetry(t, post.ID, 2, 0, textUnavailable)
 				run()
 				f.wantFailedPost(t, post.ID, 0, textUnavailable)
+				f.wantRetryCount(t, post.ID, 3)
 				f.wantTexts(t, "❌ Đăng lỗi · Kênh A\nKhâu: Kiểm tra kết nối Studio\nLý do: chưa làm mới được kết nối Clips\nĐã thử 3 lần")
 				if f.plat.refreshes != 3 {
 					t.Fatalf("%d refreshes for 3 attempts", f.plat.refreshes)
 				}
 			default:
 				f.wantFailedPost(t, post.ID, 0, textNotConfigured)
+				f.wantRetryCount(t, post.ID, 0)
 				f.wantTexts(t, "❌ Đăng lỗi · Kênh A\nKhâu: Kiểm tra kết nối Studio\nLý do: PostPilot chưa cấu hình Clips")
 			}
 			f.wantStatus(t, tc.status)
@@ -288,6 +311,28 @@ func TestPublishWithARefusedToken(t *testing.T) {
 		f.wantFailedPost(t, post.ID, 401, "clips refused the request")
 		f.wantTokens(t, f.plat.published, "stale")
 		f.wantStatus(t, domain.TokenStatusActive)
+		f.wantTexts(t, "❌ Đăng lỗi · Kênh A\nKhâu: PUBLISH\nLý do: Clips từ chối quyền truy cập của Studio")
+	})
+	t.Run("and the refresh is unavailable", func(t *testing.T) {
+		f := newClipsFixture(t, "stale", false)
+		f.plat.refreshErr = errLeaky
+		post := f.post(t)
+		_ = f.processor().ProcessPostByID(f.ctx, post.ID)
+		f.wantRetry(t, post.ID, 1, 401, "clips refused the request")
+		f.wantStatus(t, domain.TokenStatusActive)
+		f.wantTexts(t)
+		f.noSecrets(t, post.ID)
+	})
+	t.Run("and the refresh is rejected on the second attempt", func(t *testing.T) {
+		f := newClipsFixture(t, "stale", false)
+		f.plat.refreshErr = errLeaky
+		post := f.post(t)
+		_ = f.processor().ProcessPostByID(f.ctx, post.ID)
+		f.clock, f.plat.refreshErr = f.clock.Add(time.Minute), domain.ErrRefreshRejected
+		_ = f.processor().ProcessPostByID(f.ctx, post.ID)
+		f.wantFailedPost(t, post.ID, 190, textDisconnected)
+		f.wantRetryCount(t, post.ID, 2)
+		f.wantTexts(t, "❌ Đăng lỗi · Kênh A\nKhâu: Kiểm tra kết nối Studio\nLý do: Studio mất kết nối, cần kết nối lại Clips\nĐã thử 2 lần")
 	})
 	t.Run("and the refresh is rejected", func(t *testing.T) {
 		f := newClipsFixture(t, "stale", false)
@@ -314,6 +359,60 @@ func TestPublishWithARefusedToken(t *testing.T) {
 	})
 }
 
+// contextStore refuses to write for a caller that has gone, as database/sql does; the in-memory store does not care.
+type contextStore struct{ database.Store }
+
+func (s contextStore) MarkPostFailedOrRetry(ctx context.Context, id string, retries int, next *time.Time, status string, code int, message string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Store.MarkPostFailedOrRetry(ctx, id, retries, next, status, code, message)
+}
+
+// A worker that stops during a refresh must leave the post waiting for its next attempt, not PROCESSING for ever.
+func TestPublishInterruptedDuringARefresh(t *testing.T) {
+	for name, tc := range map[string]struct {
+		access  string
+		due     bool
+		code    int
+		message string
+	}{
+		"before publishing": {"old", true, 0, textUnavailable},
+		"after a refusal":   {"stale", false, 401, "clips refused the request"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newClipsFixture(t, tc.access, tc.due)
+			post := f.post(t)
+			ctx, stop := context.WithCancel(f.ctx)
+			f.plat.onRefresh = stop
+			proc := NewProcessor(f.cfg, contextStore{f.store}, redis.NewInMemoryClient(), f.creds, f.registry, f.notif, f.logger)
+			if err := proc.ProcessPostByID(ctx, post.ID); err == nil {
+				t.Fatal("want an error")
+			}
+			f.wantRetry(t, post.ID, 1, tc.code, tc.message)
+			f.plat.onRefresh = nil
+			if err := f.processor().ProcessPostByID(f.ctx, post.ID); err != nil {
+				t.Fatal(err)
+			}
+			if last := f.plat.published[len(f.plat.published)-1]; last != "fresh" {
+				t.Fatalf("the refreshed token was not used: %q", f.plat.published)
+			}
+		})
+	}
+	t.Run("on the last attempt", func(t *testing.T) {
+		f := newClipsFixture(t, "old", true)
+		post := f.post(t)
+		if err := f.store.MarkPostFailedOrRetry(f.ctx, post.ID, 2, nil, domain.PostStatusFailed, 0, "before"); err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithCancel(f.ctx)
+		f.plat.onRefresh = stop
+		_ = NewProcessor(f.cfg, contextStore{f.store}, redis.NewInMemoryClient(), f.creds, f.registry, f.notif, f.logger).ProcessPostByID(ctx, post.ID)
+		f.wantFailedPost(t, post.ID, 0, textUnavailable)
+		f.wantTexts(t, "❌ Đăng lỗi · Kênh A\nKhâu: Kiểm tra kết nối Studio\nLý do: chưa làm mới được kết nối Clips\nĐã thử 3 lần")
+	})
+}
+
 func TestTokenCheckOfAnExpiringChannel(t *testing.T) {
 	alert := []string{"❌ Studio mất kết nối · Kênh A\nCần kết nối lại Clips"}
 	for _, tc := range []struct {
@@ -329,6 +428,12 @@ func TestTokenCheckOfAnExpiringChannel(t *testing.T) {
 		{"valid", "good", false, nil, domain.TokenStatusActive, true, []string{"good"}, nil},
 		{"due", "old", true, nil, domain.TokenStatusActive, true, []string{"fresh"}, nil},
 		{"refused, renewed", "stale", false, nil, domain.TokenStatusActive, true, []string{"stale", "fresh"}, nil},
+		{"refused as an error, renewed", "stale", false, func(f *clipsFixture) { f.plat.refusalErr = true }, domain.TokenStatusActive, true, []string{"stale", "fresh"}, nil},
+		{"disconnected elsewhere meanwhile", "good", false, func(f *clipsFixture) {
+			f.plat.onVerify = func() {
+				_ = f.store.UpdateChannelTokenStatus(f.ctx, f.channel.ID, domain.TokenStatusExpired, f.clock)
+			}
+		}, domain.TokenStatusExpired, true, []string{"good"}, nil},
 		{"refused, renewed, refused again", "stale", false, func(f *clipsFixture) { f.plat.refuseAll = true }, domain.TokenStatusActive, false, []string{"stale", "fresh"}, nil},
 		{"refused, refresh rejected", "stale", false, func(f *clipsFixture) { f.plat.refreshErr = domain.ErrRefreshRejected }, domain.TokenStatusExpired, true, []string{"stale"}, alert},
 		{"refused, refresh unavailable", "stale", false, func(f *clipsFixture) { f.plat.refreshErr = errLeaky }, domain.TokenStatusActive, false, []string{"stale"}, nil},
@@ -347,6 +452,22 @@ func TestTokenCheckOfAnExpiringChannel(t *testing.T) {
 			f.wantTokens(t, f.plat.verified, tc.verified...)
 			f.wantTexts(t, tc.texts...)
 			f.noSecrets(t, "")
+		})
+	}
+	for name, tc := range map[string]struct {
+		arrange func(f *clipsFixture)
+		log     string
+	}{
+		"unavailable":    {func(f *clipsFixture) { f.plat.refreshErr = errLeaky }, `level=WARN msg="Channel token not checked this round"`},
+		"no application": {func(f *clipsFixture) { f.app = false }, `level=ERROR msg="Channel token cannot be checked"`},
+	} {
+		t.Run("log line when "+name, func(t *testing.T) {
+			f := newClipsFixture(t, "old", true)
+			tc.arrange(f)
+			f.scheduler().checkOrganizationTokens(f.ctx)
+			if !strings.Contains(f.logs.String(), tc.log) {
+				t.Fatalf("no %s in %s", tc.log, f.logs)
+			}
 		})
 	}
 	t.Run("a disconnected channel is reported at each check", func(t *testing.T) {
@@ -472,5 +593,8 @@ func TestFacebookUndecryptableTokenAlertHasNoAttemptCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = f.processor().ProcessPostByID(f.ctx, post.ID)
+	if after, _ := f.store.GetPostByID(f.ctx, post.ID); after.RetryCount != 1 {
+		t.Fatalf("retry count %d", after.RetryCount)
+	}
 	f.wantTexts(t, "❌ Đăng lỗi · Shop A\nKhâu: Kiểm tra kết nối Page\nLý do: Page mất kết nối, cần kết nối lại Facebook")
 }

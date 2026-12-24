@@ -22,19 +22,42 @@ var errProviderLeak = errors.New("Post https://testplat.example/token?refresh_to
 // expiringPlatform is TESTPLAT with access tokens that expire: it can be connected, refreshed, commented on and read.
 type expiringPlatform struct {
 	connectablePlatform
-	accounts   []domain.ConnectableAccount
+	grant      domain.ConnectGrant // what Exchange returns; every account gets it
+	withhold   string              // account that gets no refresh token
+	accounts   []string
 	refreshErr error
 	refuseAll  bool
 	verifyErr  error
+	refusalErr bool
+	onVerify   func()
 }
+
+type refusal struct{ error }
+
+func (refusal) ErrorCode() int       { return 401 }
+func (refusal) Subcode() int         { return 0 }
+func (refusal) IsRetryable() bool    { return false }
+func (refusal) IsTokenInvalid() bool { return true }
+func (refusal) IsRateLimited() bool  { return false }
 
 func (p *expiringPlatform) Describe() domain.PlatformDescriptor {
 	d := p.connectablePlatform.Describe()
 	d.Comments, d.MediaTypes = true, append(d.MediaTypes, domain.MediaTypeNone)
 	return d
 }
-func (p *expiringPlatform) ListAccounts(context.Context, domain.OAuthApp, domain.ConnectGrant) (*domain.ConnectListing, error) {
-	return &domain.ConnectListing{AccountID: "tp-user", AccountName: "TP User", Accounts: p.accounts}, nil
+func (p *expiringPlatform) Exchange(context.Context, domain.OAuthApp, string, string) (*domain.ConnectGrant, error) {
+	return &p.grant, nil
+}
+func (p *expiringPlatform) ListAccounts(_ context.Context, _ domain.OAuthApp, grant domain.ConnectGrant) (*domain.ConnectListing, error) {
+	listing := &domain.ConnectListing{AccountID: "tp-user", AccountName: "TP User"}
+	for _, id := range p.accounts {
+		acc := domain.ConnectableAccount{ExternalID: id, Name: "Studio " + id, AccessToken: grant.AccessToken, RefreshToken: grant.RefreshToken, ExpiresAt: grant.ExpiresAt, RefreshExpiresAt: grant.RefreshExpiresAt}
+		if id == p.withhold {
+			acc.RefreshToken = ""
+		}
+		listing.Accounts = append(listing.Accounts, acc)
+	}
+	return listing, nil
 }
 func (p *expiringPlatform) Refresh(context.Context, domain.OAuthApp, string) (*domain.TokenGrant, error) {
 	if p.refreshErr != nil {
@@ -44,6 +67,12 @@ func (p *expiringPlatform) Refresh(context.Context, domain.OAuthApp, string) (*d
 }
 func (p *expiringPlatform) VerifyToken(_ context.Context, token string) (*domain.TokenHealthResult, error) {
 	valid := token != "stale" && !p.refuseAll
+	if p.onVerify != nil {
+		p.onVerify()
+	}
+	if p.refusalErr && !valid {
+		return nil, refusal{errors.New("refused")}
+	}
 	return &domain.TokenHealthResult{IsValid: valid, Info: domain.TokenInfo{IsValid: valid, Type: "STUDIO", Scopes: []string{"video.publish"}}}, p.verifyErr
 }
 func (p *expiringPlatform) Comment(context.Context, domain.CommentRequest) (*domain.CommentResult, error) {
@@ -126,6 +155,12 @@ func TestVerifyTokenOfAnExpiringChannel(t *testing.T) {
 		{"valid", "good", false, nil, 200, valid, domain.TokenStatusActive, true},
 		{"due", "old", true, nil, 200, valid, domain.TokenStatusActive, true},
 		{"refused, renewed", "stale", false, nil, 200, valid, domain.TokenStatusActive, true},
+		{"refused as an error, renewed", "stale", false, func(f *expiringFixture) { f.plat.refusalErr = true }, 200, valid, domain.TokenStatusActive, true},
+		{"disconnected elsewhere meanwhile", "good", false, func(f *expiringFixture) {
+			f.plat.onVerify = func() {
+				_ = f.s.store.UpdateChannelTokenStatus(f.tenant(t), f.channels(t)[0].ID, domain.TokenStatusExpired, time.Now())
+			}
+		}, 200, valid, domain.TokenStatusExpired, true},
 		{"refused, renewed, refused again", "stale", false, func(f *expiringFixture) { f.plat.refuseAll = true }, 200, unavailable, domain.TokenStatusActive, false},
 		{"refused, refresh rejected", "stale", false, func(f *expiringFixture) { f.plat.refreshErr = domain.ErrRefreshRejected }, 200, disconnected, domain.TokenStatusExpired, true},
 		{"refused, refresh unavailable", "stale", false, func(f *expiringFixture) { f.plat.refreshErr = errProviderLeak }, 200, unavailable, domain.TokenStatusActive, false},
@@ -226,25 +261,23 @@ func TestConnectStoresExpiringCredentials(t *testing.T) {
 			t.Fatalf("refresh token expiry %v, want %v", got, dies)
 		}
 	}
-	f.plat.accounts = []domain.ConnectableAccount{{ExternalID: "s1", Name: "Studio One", AccessToken: "a1", RefreshToken: "r1", ExpiresAt: expires, RefreshExpiresAt: dies}}
+	f.plat.accounts = []string{"s1"}
+	f.plat.grant = domain.ConnectGrant{AccessToken: "a1", RefreshToken: "r1", ExpiresAt: expires, RefreshExpiresAt: dies}
 	wantRedirect(t, f.finish(t, "testplat", "code=c1", f.begin(t)), "/?oauth=success&count=1")
 	stored("a1", "r1", expires, dies)
 
 	if err := f.s.store.UpdateChannelTokenStatus(f.tenant(t), f.channels(t)[0].ID, domain.TokenStatusExpired, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	f.plat.accounts[0].AccessToken, f.plat.accounts[0].RefreshToken = "a2", "r2"
-	f.plat.accounts[0].ExpiresAt, f.plat.accounts[0].RefreshExpiresAt = expires.Add(time.Hour), time.Time{}
+	f.plat.grant = domain.ConnectGrant{AccessToken: "a2", RefreshToken: "r2", ExpiresAt: expires.Add(time.Hour)}
 	wantRedirect(t, f.finish(t, "testplat", "code=c2", f.begin(t)), "/?oauth=success&count=1")
 	stored("a2", "r2", expires.Add(time.Hour), time.Time{})
 }
 
 func TestConnectRefusesAnAccountThatWouldStopWorking(t *testing.T) {
 	f := newExpiringFixture(t)
-	f.plat.accounts = []domain.ConnectableAccount{
-		{ExternalID: "s1", Name: "Studio One", AccessToken: "a1", RefreshToken: "r1"},
-		{ExternalID: "s2", Name: "Studio Two", AccessToken: "a2"},
-	}
+	f.plat.accounts, f.plat.withhold = []string{"s1", "s2"}, "s2"
+	f.plat.grant = domain.ConnectGrant{AccessToken: "a1", RefreshToken: "r1"}
 	wantRedirect(t, f.finish(t, "testplat", "code=c1", f.begin(t)), connectFailure("TestPlat did not grant lasting access; connect again and approve every permission"))
 	if len(f.channels(t)) != 0 || len(f.connections(t)) != 0 {
 		t.Fatal("nothing may be stored")

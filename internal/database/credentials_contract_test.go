@@ -436,11 +436,30 @@ func TestCredentialSurvivesACallerThatGoesAway(t *testing.T) {
 		wantToken(t, token, err, "", credentials.ErrCredentialUnavailable)
 		e.wantStored(ch.ID, afterFirst)
 
-		other := e.connect("", cred{access: "old", refresh: "r-other", expires: at(due)})
-		token, err = e.service(e.store).AccessToken(ctx, other)
+	})
+}
+
+// lateStore runs a hook right before the credential function, when the lock is already held.
+type lateStore struct {
+	database.Store
+	before func()
+}
+
+func (s lateStore) RefreshChannelCredential(ctx context.Context, id string, lock time.Duration, fn database.CredentialFunc) (domain.ChannelCredential, error) {
+	return s.Store.RefreshChannelCredential(ctx, id, lock, func(row domain.ChannelCredential) (domain.CredentialChange, error) {
+		s.before()
+		return fn(row)
+	})
+}
+
+func TestCredentialNotRefreshedForACallerThatHasGone(t *testing.T) {
+	onBothStores(t, func(t *testing.T, e *credEnv) {
+		ch := e.connect("", cred{access: "old", refresh: "r", expires: at(due)})
+		ctx, cancel := context.WithCancel(e.ctx)
+		token, err := e.service(lateStore{e.store, cancel}).AccessToken(ctx, ch)
 		wantToken(t, token, err, "", credentials.ErrCredentialUnavailable)
-		e.wantCalls(1)
-		e.wantStored(other.ID, "ACTIVE old 1m0s r-other never")
+		e.wantCalls(0)
+		e.wantStored(ch.ID, "ACTIVE old 1m0s r never")
 	})
 }
 
@@ -493,6 +512,32 @@ func TestPostgresCredentialSurvivesALostConnection(t *testing.T) {
 			wantToken(t, token, err, "access-1", nil)
 			e.wantStored(ch.ID, afterFirst)
 		})
+	})
+}
+
+// The second write must not hang behind another session that holds the channel row.
+func TestPostgresCredentialRewriteWaitIsBounded(t *testing.T) {
+	onPostgres(t, func(t *testing.T, e *credEnv) {
+		ch := e.connect("", cred{access: "old", refresh: "r", expires: at(due)})
+		blocker, err := e.postgres.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer blocker.Rollback()
+		if _, err := blocker.ExecContext(t.Context(), "SELECT 1 FROM channels WHERE id=$1 FOR UPDATE", ch.ID); err != nil {
+			t.Fatal(err)
+		}
+		e.limits.Lock = 200 * time.Millisecond
+		e.platform.during = func(int, context.Context) { e.killLockHolder() }
+		started := time.Now()
+		token, err := e.service(e.store).AccessToken(e.ctx, ch)
+		wantToken(t, token, err, "", credentials.ErrCredentialUnavailable)
+		if took := time.Since(started); took > 3*time.Second {
+			t.Fatalf("waited %s", took)
+		}
+		if !strings.Contains(e.logs.String(), `level=ERROR msg="Refreshed channel credential could not be stored`) {
+			t.Fatalf("a lost credential must be logged as an error: %s", e.logs)
+		}
 	})
 }
 
@@ -639,6 +684,34 @@ func TestCredentialRefreshesAreLimited(t *testing.T) {
 			}
 			close(release)
 			<-done
+		})
+		t.Run("a crowd on one channel", func(t *testing.T) {
+			e.t, *e.platform = t, rotatingPlatform{}
+			defer func(l credentials.Limits) { e.limits = l }(e.limits)
+			e.limits.Slots, e.limits.Slot = 2, 300*time.Millisecond
+			busy := e.connect("", cred{access: "old", refresh: "r", expires: at(due)})
+			quiet := e.connect("", cred{access: "old", refresh: "r2", expires: at(due)})
+			svc := e.service(e.store)
+			entered, release := make(chan struct{}), make(chan struct{})
+			e.platform.allowOverlap = true // of two channels
+			e.platform.during = func(n int, _ context.Context) {
+				if n == 1 {
+					close(entered)
+					<-release
+				}
+			}
+			var crowd sync.WaitGroup
+			for range 6 {
+				mine := *busy
+				crowd.Go(func() { _, _ = svc.AccessToken(e.ctx, &mine) })
+			}
+			<-entered
+			time.Sleep(50 * time.Millisecond) // the others are waiting now
+			token, err := svc.AccessToken(e.ctx, quiet)
+			close(release)
+			crowd.Wait()
+			wantToken(t, token, err, "access-2", nil)
+			e.wantCalls(2)
 		})
 		for name, answer := range map[string]func(int) (*domain.TokenGrant, error){
 			"after a failure": func(int) (*domain.TokenGrant, error) { return nil, errors.New("down") },
@@ -795,6 +868,23 @@ func TestCredentialRefreshTokenIsBoundToItsChannel(t *testing.T) {
 				}
 			})
 		}
+	})
+}
+
+// The connect flow seals the token with the workspace id as the client spelled it.
+func TestCredentialWorkspaceIDMayBeUpperCase(t *testing.T) {
+	onBothStores(t, func(t *testing.T, e *credEnv) {
+		ch := e.connect("", cred{access: "old", refresh: "unused", expires: at(due)})
+		sealed, err := e.seal.SealRefreshToken(strings.ToUpper(e.org), rotating, ch.ExternalID, "r")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch.EncryptedRefreshToken = sealed
+		if _, err := e.store.UpsertChannel(e.ctx, ch); err != nil {
+			t.Fatal(err)
+		}
+		token, err := e.service(e.store).AccessToken(e.ctx, e.load(ch.ID))
+		wantToken(t, token, err, "access-1", nil)
 	})
 }
 

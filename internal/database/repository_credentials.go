@@ -51,6 +51,10 @@ func (s *PostgresStore) RefreshChannelCredential(ctx context.Context, channelID 
 		return domain.ChannelCredential{}, err
 	}
 	defer tx.Rollback()
+	// The driver cannot interrupt a statement, so the server has to end a wait for the row.
+	if err := setLockTimeout(again, tx, min(lockTimeout, credentialRewrite)); err != nil {
+		return domain.ChannelCredential{}, err
+	}
 	row, err := writeCredential(again, tx, stored, change)
 	if err != nil {
 		return domain.ChannelCredential{}, err
@@ -77,7 +81,7 @@ func (s *PostgresStore) changeCredentialLocked(ctx context.Context, orgID, chann
 	if _, err = readCredential(ctx, tx, orgID, channelID); err != nil {
 		return stored, change, err
 	}
-	if _, err = tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", max(1, lockTimeout.Milliseconds()))); err != nil {
+	if err = setLockTimeout(ctx, tx, lockTimeout); err != nil {
 		return stored, change, err
 	}
 	// Advisory, not FOR UPDATE: rate-limit and status writes to the row must not wait for a provider.
@@ -101,6 +105,11 @@ func (s *PostgresStore) changeCredentialLocked(ctx context.Context, orgID, chann
 		return stored, change, &credentialWriteError{err}
 	}
 	return row, change, nil
+}
+
+func setLockTimeout(ctx context.Context, tx *sql.Tx, d time.Duration) error {
+	_, err := tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", max(1, d.Milliseconds())))
+	return err
 }
 
 const credentialColumns = `id::text, organization_id::text, platform, external_id, token_status, encrypted_access_token, encrypted_refresh_token`

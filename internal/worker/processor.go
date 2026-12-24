@@ -217,6 +217,11 @@ func (p *Processor) ProcessPostByID(ctx context.Context, postID string) error {
 // handleCredentialFailure ends an attempt that has no access token to publish with. Nothing was sent to the platform.
 func (p *Processor) handleCredentialFailure(ctx context.Context, post *domain.Post, channel domain.Channel, err error) error {
 	attempt := post.RetryCount + 1
+	if channel.HasRefreshToken() {
+		var cancel context.CancelFunc
+		ctx, cancel = outliving(ctx)
+		defer cancel()
+	}
 	if errors.Is(err, credentials.ErrCredentialUnavailable) && p.scheduleRetry(ctx, post, attempt, 0, err) {
 		return err
 	}
@@ -235,6 +240,12 @@ func (p *Processor) handleCredentialFailure(ctx context.Context, post *domain.Po
 	return err
 }
 
+// outliving is a context for recording an outcome after the caller has gone. A refresh does not stop with its caller,
+// so without it a worker shutdown at that moment would leave the post PROCESSING, which nothing picks up again.
+func outliving(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+}
+
 // scheduleRetry plans the next attempt with exponential backoff. It reports false when no attempt is left.
 func (p *Processor) scheduleRetry(ctx context.Context, post *domain.Post, attempt, code int, cause error) bool {
 	if attempt >= post.MaxRetries {
@@ -242,7 +253,10 @@ func (p *Processor) scheduleRetry(ctx context.Context, post *domain.Post, attemp
 	}
 	backoffDuration := ComputeBackoffDuration(attempt)
 	nextRetry := time.Now().UTC().Add(backoffDuration)
-	_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, attempt, &nextRetry, domain.PostStatusFailed, code, cause.Error())
+	if err := p.store.MarkPostFailedOrRetry(ctx, post.ID, attempt, &nextRetry, domain.PostStatusFailed, code, cause.Error()); err != nil {
+		p.logger.Error("Could not record the retry; the post stays PROCESSING", "post_id", post.ID, "attempt", attempt, "error", err)
+		return true
+	}
 	p.logger.Warn("Scheduled post for retry with exponential backoff",
 		"post_id", post.ID,
 		"attempt", attempt,
@@ -286,7 +300,11 @@ func (p *Processor) handlePublishFailure(ctx context.Context, post *domain.Post,
 	reason := pubErr
 	if platErr != nil && platErr.IsTokenInvalid() && channel.HasRefreshToken() {
 		// The channel stays connected as long as its refresh token works. A new token now serves the next attempt.
-		if _, err := p.creds.Renew(ctx, &channel); errors.Is(err, credentials.ErrChannelDisconnected) {
+		_, err := p.creds.Renew(ctx, &channel)
+		var cancel context.CancelFunc
+		ctx, cancel = outliving(ctx)
+		defer cancel()
+		if errors.Is(err, credentials.ErrChannelDisconnected) {
 			_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, attempt, nil, domain.PostStatusFailed, 190, err.Error())
 			p.notifyFailed(ctx, post, channel, stageConnection, attempt, err)
 			return err
