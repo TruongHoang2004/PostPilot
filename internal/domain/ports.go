@@ -69,6 +69,9 @@ type PublishRequest struct {
 	// can make the post public, and stop when it fails. If the platform names the publication only in its answer, call it
 	// right after that answer.
 	SaveHandle func(PublishHandle) error
+	// OpenMedia reads one of the post's media files, named by its URL, from the offset to its end. Close the body. After
+	// ErrMediaNotFound and ErrMediaChanged there is no use in trying again.
+	OpenMedia func(ctx context.Context, url string, offset int64) (*MediaStream, error)
 }
 
 // PublishResult contains the outcome after an adapter publishes a post to the target platform.
@@ -132,6 +135,11 @@ type PlatformDescriptor struct {
 	AccountNoun string       `json:"account_noun"` // what one channel is called in operator text, e.g. "Page"
 	MediaTypes  []string     `json:"media_types"`  // subset of the MediaType* constants
 	Comments    bool         `json:"comments"`     // true iff the adapter implements CommenterPort
+	// OwnMediaOnly: the platform publishes only files that were uploaded to PostPilot by the post's workspace.
+	OwnMediaOnly bool `json:"own_media_only,omitempty"`
+	// SendsFiles: publishing moves the files of a post through this process, which can take many minutes. Such posts have
+	// a queue and workers of their own.
+	SendsFiles bool `json:"-"`
 }
 
 // SupportsMediaType reports whether the platform can publish the given (normalized) media type.

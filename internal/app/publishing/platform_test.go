@@ -20,6 +20,8 @@ func (stubCatalog) Describe(p domain.PlatformType) (domain.PlatformDescriptor, b
 		return domain.PlatformDescriptor{Platform: p, DisplayName: "Facebook", MediaTypes: []string{domain.MediaTypeNone, domain.MediaTypeImage}, Comments: true}, true
 	case "TESTPLAT":
 		return domain.PlatformDescriptor{Platform: p, DisplayName: "TestPlat", MediaTypes: []string{domain.MediaTypeVideo}}, true
+	case "CLIPPLAT":
+		return domain.PlatformDescriptor{Platform: p, DisplayName: "ClipPlat", MediaTypes: []string{domain.MediaTypeVideo}, OwnMediaOnly: true}, true
 	}
 	return domain.PlatformDescriptor{}, false
 }

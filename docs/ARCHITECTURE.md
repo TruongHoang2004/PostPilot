@@ -262,7 +262,7 @@ sequenceDiagram
             Worker->>Redis: LPUSH vào postpilot:queue:fast hoặc postpilot:queue:heavy
         end
 
-        Worker->>Redis: Worker Pool (4 FAST + 2 HEAVY goroutines) gọi BRPOP
+        Worker->>Redis: Worker Pool (4 FAST + 2 HEAVY + 2 UPLOAD goroutines) gọi BRPOP
         Worker->>DB: StartPost: QUEUED -> PROCESSING với publish_run mới; job không khớp publish_run thì bỏ
         Worker->>Redis: Kiểm tra Rate-Limit cache (postpilot:ratelimit:channel:<id>)
         alt Rate Limit >= 80% (Ngưỡng bảo vệ Kênh)
@@ -334,6 +334,8 @@ stateDiagram-v2
   - Kênh mất kết nối thì chỉ chờ, không gọi nền tảng; kết nối lại trong 24 giờ thì hỏi tiếp.
 - **Publish handle** (`posts.encrypted_publish_handle`) là mã nhận dạng lần đăng đang mở ở nền tảng, ví dụ `publish_id` hay địa chỉ upload. Còn handle thì mọi lượt sau chỉ hỏi hoặc tiếp tục lần đăng đó, không tạo lần đăng mới, nên `publish-now` không cần `resend=true`. Giá trị của handle là bí mật: worker xoá chúng, và các phần dài của địa chỉ (đường dẫn, tham số), khỏi lỗi, `publish_logs`, log và thông báo.
 - **Adapter của nền tảng hoàn tất sau** gọi `PublishRequest.SaveHandle` trước yêu cầu đầu tiên có thể làm bài công khai, hoặc ngay sau câu trả lời nếu nền tảng chỉ cho mã ở đó, và dừng khi lưu lỗi. Kết quả trả về bằng `Pending`, `PublishedWithoutID` hoặc `Dead`; trả `domain.ErrOutcomeUnknown` khi nền tảng không còn biết lần đăng.
+- **Hàng đợi tải tệp.** Nền tảng mà worker tự gửi tệp (`SendsFiles`) có hàng đợi riêng `postpilot:queue:upload`: vòng lặp FAST hoặc HEAVY nhận phải job như vậy thì chuyển sang đó, nên video đang tải lên không giữ chỗ của bài Facebook. `posts.queue_tier` không đổi.
+- **Tệp của bài.** Nền tảng chỉ nhận tệp trong PostPilot (`OwnMediaOnly`) đọc qua `PublishRequest.OpenMedia`, không qua địa chỉ công khai. Worker tìm tệp theo `public_url` trong đúng workspace. Tệp bị ghi lại sau khi duyệt thì bài dừng hẳn.
 - **Adapter** bọc lỗi bằng `domain.NothingPublic` khi chắc chắn chưa có gì công khai (không kết nối được, hoặc lỗi ở bước tải ảnh/video trước yêu cầu đăng). Mọi lỗi không rõ khác sau khi đã gửi được coi là chưa rõ kết quả.
 - **Tắt tiến trình.** Tín hiệu dừng chỉ ngắt các vòng lặp. Lượt đang chạy có thêm 25 giây ở worker (10 giây ở API), sau đó bị ngắt và có 10 giây để ghi kết quả.
 
@@ -343,7 +345,7 @@ stateDiagram-v2
 
 ### Lưu trữ media (S3 / MinIO / Cloudflare R2)
 
-`internal/infra/storage` dùng chung một client S3 Signature V4 viết bằng stdlib; `storage.NewFromConfig` chọn `STORAGE_PROVIDER=s3` (mặc định) hoặc `r2` (endpoint `https://<account>.r2.cloudflarestorage.com`, vùng `auto`). Cấu hình thiếu không làm API dừng: `Configured()` trả `false`, upload trả `503` và `/healthz` báo `storage_configured:false`.
+`internal/infra/storage` dùng chung một client S3 Signature V4 viết bằng stdlib; `storage.NewFromConfig` chọn `STORAGE_PROVIDER=s3` (mặc định) hoặc `r2` (endpoint `https://<account>.r2.cloudflarestorage.com`, vùng `auto`). Cấu hình thiếu không làm API dừng: `Configured()` trả `false`, upload trả `503` và `/healthz` báo `storage_configured:false`. Worker cần cùng cấu hình này: nó đọc tệp để gửi cho nền tảng, và ghi nhà cung cấp, host, bucket vào log lúc khởi động.
 
 ---
 
@@ -478,7 +480,7 @@ erDiagram
 5. **Chống trùng lặp khi Scale nhiều Worker (`SELECT ... FOR UPDATE SKIP LOCKED`)**:
    - Hàm `PostgresStore.ClaimDuePosts` sử dụng CTE nguyên tử kết hợp khóa dòng `FOR UPDATE SKIP LOCKED`, đảm bảo nhiều container `fb-worker` chạy song song không bao giờ bốc trùng một bài đăng. Job lặp trong Redis bị chặn ở `StartPost` nhờ `publish_run`.
 6. **Hàng đợi 2 tầng (`FAST` vs `HEAVY`) & Bảo vệ Rate-Limit tự động**:
-   - Tách biệt hàng đợi `postpilot:queue:fast` (4 goroutines cho Text, Link, Ảnh, Album) và `postpilot:queue:heavy` (2 goroutines cho Video Chunked 3 bước & Reels).
+   - Tách biệt hàng đợi `postpilot:queue:fast` (4 goroutines cho Text, Link, Ảnh, Album) và `postpilot:queue:heavy` (2 goroutines cho Video Chunked 3 bước & Reels). `postpilot:queue:upload` (2 goroutines) nhận bài của nền tảng mà worker tự tải tệp lên.
    - Tự động cập nhật `RateLimitUsage` từ adapter sau mỗi lần gọi API và chủ động hoãn bài đăng 5 phút nếu mức sử dụng chạm ngưỡng `80%`.
 
 8. **Tầng Application Service cho Publishing (`internal/app/publishing`)**:

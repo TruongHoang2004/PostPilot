@@ -41,7 +41,7 @@ func (p *Processor) call(ctx context.Context, r *run, publisher domain.Publisher
 		return nil, err
 	}
 	outcome, err := publisher.Publish(ctx, domain.PublishRequest{Channel: r.channel, AccessToken: token, Post: r.post,
-		Handle: maps.Clone(r.handle), SaveHandle: p.saveHandle(ctx, r)})
+		Handle: maps.Clone(r.handle), SaveHandle: p.saveHandle(ctx, r), OpenMedia: p.openMedia(r)})
 	return r.secrets.cleanResult(outcome), r.secrets.cleanError(err)
 }
 

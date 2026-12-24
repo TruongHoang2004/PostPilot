@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	QueueKeyFast  = "postpilot:queue:fast"
-	QueueKeyHeavy = "postpilot:queue:heavy"
-	RateKeyPrefix = "postpilot:ratelimit:channel:"
+	QueueKeyFast   = "postpilot:queue:fast"
+	QueueKeyHeavy  = "postpilot:queue:heavy"
+	QueueKeyUpload = "postpilot:queue:upload"
+	RateKeyPrefix  = "postpilot:ratelimit:channel:"
 )
 
 // ErrQueueEmpty is returned when BRPOP times out without receiving a job.
@@ -77,12 +78,20 @@ func (c *Client) Ping(ctx context.Context) error {
 	return fmt.Errorf("unexpected PING response: %v", resp)
 }
 
-// EnqueuePublishJob pushes a publishing job payload into either the fast or heavy queue.
-func (c *Client) EnqueuePublishJob(ctx context.Context, payload domain.PublishJobPayload) error {
-	queueKey := QueueKeyFast
-	if payload.QueueTier == domain.QueueTierHeavy {
-		queueKey = QueueKeyHeavy
+// queueOf names the list of a tier.
+func queueOf(tier string) string {
+	switch tier {
+	case domain.QueueTierHeavy:
+		return QueueKeyHeavy
+	case domain.QueueTierUpload:
+		return QueueKeyUpload
 	}
+	return QueueKeyFast
+}
+
+// EnqueuePublishJob pushes a publishing job payload into the queue of its tier.
+func (c *Client) EnqueuePublishJob(ctx context.Context, payload domain.PublishJobPayload) error {
+	queueKey := queueOf(payload.QueueTier)
 
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -102,10 +111,7 @@ func (c *Client) EnqueuePublishJob(ctx context.Context, payload domain.PublishJo
 
 // DequeuePublishJob pops a job from the queue (FIFO using RPOP / BRPOP).
 func (c *Client) DequeuePublishJob(ctx context.Context, tier string, timeoutSec int) (*domain.PublishJobPayload, error) {
-	queueKey := QueueKeyFast
-	if tier == domain.QueueTierHeavy {
-		queueKey = QueueKeyHeavy
-	}
+	queueKey := queueOf(tier)
 
 	if c.useMemoryFallback {
 		c.mu.Lock()
@@ -158,10 +164,7 @@ func (c *Client) DequeuePublishJob(ctx context.Context, tier string, timeoutSec 
 
 // QueueDepth returns the number of jobs waiting in the specified queue tier.
 func (c *Client) QueueDepth(ctx context.Context, tier string) (int, error) {
-	queueKey := QueueKeyFast
-	if tier == domain.QueueTierHeavy {
-		queueKey = QueueKeyHeavy
-	}
+	queueKey := queueOf(tier)
 
 	if c.useMemoryFallback {
 		c.mu.Lock()

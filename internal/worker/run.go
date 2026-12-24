@@ -223,6 +223,11 @@ func (p *Processor) prepare(ctx context.Context, r *run) (domain.PublisherPort, 
 	if err := p.openHandle(ctx, r); err != nil {
 		return nil, "", p.stillOpen(ctx, r, nil, &ending{store: domain.RunFailure{RetryCount: r.attempt, Message: err.Error()}, err: err})
 	}
+	if len(r.handle) == 0 && publisher.Describe().OwnMediaOnly { // otherwise the platform has taken the post already, and may not need its files any more
+		if err := p.checkMedia(ctx, r.post); err != nil {
+			return nil, "", p.withoutMedia(r, err)
+		}
+	}
 	token, err := p.creds.AccessToken(ctx, &r.channel)
 	if err != nil {
 		return nil, "", p.withoutCredential(r, err)

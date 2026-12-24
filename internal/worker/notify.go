@@ -177,6 +177,14 @@ func failureReason(desc domain.PlatformDescriptor, err error) string {
 		return desc.DisplayName + " từ chối quyền truy cập của " + desc.AccountNoun
 	case errors.Is(err, errThrottled):
 		return throttledReason(desc)
+	case errors.Is(err, domain.ErrMediaNotFound):
+		return "không tìm thấy tệp của bài trong PostPilot"
+	case errors.Is(err, domain.ErrMediaChanged):
+		return "tệp của bài bị thay sau khi duyệt"
+	case errors.Is(err, errMediaUnread):
+		return "chưa đọc được tệp của bài"
+	case errors.Is(err, errNoStorage):
+		return "PostPilot chưa cấu hình nơi lưu tệp"
 	case errors.Is(err, errQueuedTooLong):
 		return "kẹt hơn 24 giờ, chưa gửi lên " + desc.DisplayName
 	case errors.Is(err, errCommentsHeld):
@@ -208,6 +216,10 @@ func failureReason(desc domain.PlatformDescriptor, err error) string {
 	}
 	return fmt.Sprintf("%s (mã %d)", snippet(msg), code)
 }
+
+// explained is what is kept of a failure for the authors of the post, who do not read these messages: words for people, and
+// what happened exactly.
+func explained(reason string, err error) string { return reason + " (" + err.Error() + ")" }
 
 // wording is the platform's operator vocabulary for a channel. A platform without an adapter in this
 // process still gets a readable line.

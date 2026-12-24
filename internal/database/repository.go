@@ -150,6 +150,7 @@ type Store interface {
 	InsertPublishLog(ctx context.Context, logEntry *domain.PublishLog) error
 	ListPublishLogsByPost(ctx context.Context, postID string) ([]domain.PublishLog, error)
 	CreateMediaAsset(ctx context.Context, asset *domain.MediaAsset) (*domain.MediaAsset, error)
+	FindMediaAssets(ctx context.Context, urls []string) ([]domain.MediaAsset, error)
 	GetSystemStats(ctx context.Context) (*domain.SystemStats, error)
 }
 

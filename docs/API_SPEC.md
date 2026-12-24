@@ -26,7 +26,7 @@ curl -s http://localhost:8080/healthz
 Phản hồi có thêm `storage_provider` (`s3` hoặc `r2`) và `storage_configured` (`false` nghĩa là upload media đang trả 503 cho đến khi cấu hình đủ). Không trả về bất kỳ giá trị bí mật nào.
 
 ### `GET /api/v1/stats`
-Lấy số liệu thống kê tổng quan (`total_channels`, `active_channels`, `scheduled_posts`, `queued_posts`, `published_posts`, `failed_posts`, `fast_queue_depth`, `heavy_queue_depth`).
+Lấy số liệu thống kê tổng quan (`total_channels`, `active_channels`, `scheduled_posts`, `queued_posts`, `published_posts`, `failed_posts`, `fast_queue_depth`, `heavy_queue_depth`, `upload_queue_depth`).
 ```bash
 curl -s http://localhost:8080/api/v1/stats
 ```
@@ -36,6 +36,8 @@ Liệt kê các nền tảng server này đăng bài được và khả năng c�
 ```json
 {"platforms": [{"platform": "FACEBOOK", "display_name": "Facebook", "account_noun": "Page", "media_types": ["NONE", "LINK", "IMAGE", "ALBUM", "VIDEO", "REEL"], "comments": true}]}
 ```
+
+`own_media_only: true` (chỉ có khi đúng) nghĩa là nền tảng chỉ nhận tệp đã tải lên PostPilot: mọi `media_urls` phải là `public_url` của một tệp trong workspace, nếu không server trả `400`.
 
 Khi tạo bài, tạo hàng loạt (kể cả `preview`), sửa nội dung bài hoặc lên lịch từ thư viện, server trả `400` và không ghi gì nếu nền tảng của một kênh đích chưa được hỗ trợ, không hỗ trợ `media_type`, hoặc không hỗ trợ bình luận.
 
@@ -130,7 +132,7 @@ curl -X POST http://localhost:8080/api/v1/posts \
 ```
 
 ### `POST /api/v1/posts` (Đăng ngay lập tức - Publish Now)
-Chỉ cần đặt `"publish_now": true`, bài viết sẽ được đẩy thẳng vào Redis Queue ưu tiên (`postpilot:queue:fast` hoặc `postpilot:queue:heavy`).
+Chỉ cần đặt `"publish_now": true`, bài viết sẽ được đẩy thẳng vào Redis Queue ưu tiên (`postpilot:queue:fast` hoặc `postpilot:queue:heavy`; bài của nền tảng mà PostPilot tự tải tệp lên được worker chuyển tiếp sang `postpilot:queue:upload`).
 ```bash
 curl -X POST http://localhost:8080/api/v1/posts \
   -H "Content-Type: application/json" \

@@ -196,8 +196,9 @@ func (s *Service) ResolveTargets(ctx context.Context, t Targets, publishNow bool
 }
 
 // checkTargets rejects a draft that a target's platform cannot publish, before anything is written. It returns
-// the first problem in request order; mediaType must already be normalised.
-func (s *Service) checkTargets(targets []ResolvedTarget, mediaType string, hasComments bool) *Error {
+// the first problem in request order; the draft must already be normalised.
+func (s *Service) checkTargets(ctx context.Context, targets []ResolvedTarget, mediaType string, mediaURLs []string, hasComments bool) *Error {
+	var own map[string]domain.MediaAsset // the workspace's files among mediaURLs, read when a target needs them
 	for _, t := range targets {
 		desc, ok := s.platforms.Describe(t.Channel.Platform)
 		if !ok {
@@ -208,6 +209,23 @@ func (s *Service) checkTargets(targets []ResolvedTarget, mediaType string, hasCo
 		}
 		if hasComments && !desc.Comments {
 			return fail(http.StatusBadRequest, "%s does not support comments (channel %s)", desc.DisplayName, t.Channel.Name)
+		}
+		if desc.OwnMediaOnly {
+			if own == nil {
+				assets, err := s.store.FindMediaAssets(ctx, mediaURLs)
+				if err != nil {
+					return s.storageFailure("looking up media files", err)
+				}
+				own = make(map[string]domain.MediaAsset, len(assets))
+				for _, a := range assets {
+					own[a.PublicURL] = a
+				}
+			}
+			for _, url := range mediaURLs {
+				if _, ok := own[url]; !ok {
+					return fail(http.StatusBadRequest, "%s only takes files uploaded to PostPilot (channel %s)", desc.DisplayName, t.Channel.Name)
+				}
+			}
 		}
 	}
 	return nil
@@ -318,7 +336,7 @@ func (s *Service) Create(ctx context.Context, targets Targets, draft Draft, opts
 	if ferr != nil {
 		return nil, ferr
 	}
-	if ferr := s.checkTargets(res.Targets, draft.MediaType, len(draft.Comments) > 0); ferr != nil {
+	if ferr := s.checkTargets(ctx, res.Targets, draft.MediaType, draft.MediaURLs, len(draft.Comments) > 0); ferr != nil {
 		return nil, ferr
 	}
 	now := s.now()
@@ -463,7 +481,7 @@ func (s *Service) PlanBulk(ctx context.Context, req *BulkRequest) (*BulkPlan, *E
 		}
 	}
 	for i, item := range req.Items {
-		if ferr := s.checkTargets(res.Targets, item.MediaType, len(item.Comments) > 0); ferr != nil {
+		if ferr := s.checkTargets(ctx, res.Targets, item.MediaType, item.MediaURLs, len(item.Comments) > 0); ferr != nil {
 			return nil, fail(ferr.Status, "items[%d]: %s", i, ferr.Message)
 		}
 	}
@@ -648,7 +666,7 @@ func (s *Service) savePatch(ctx context.Context, post *domain.Post, patch domain
 			s.logger.Error("channel lookup failed", "post_id", post.ID, "channel_id", post.ChannelID, "error", err)
 			return nil, fail(http.StatusServiceUnavailable, "cannot verify the post's channel right now")
 		}
-		if ferr := s.checkTargets([]ResolvedTarget{{Channel: *channel}}, mediaType, false); ferr != nil {
+		if ferr := s.checkTargets(ctx, []ResolvedTarget{{Channel: *channel}}, mediaType, urls, false); ferr != nil {
 			return nil, ferr
 		}
 	}

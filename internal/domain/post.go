@@ -122,6 +122,8 @@ type PostComment struct {
 const (
 	QueueTierFast  = "FAST"  // For NONE, LINK, IMAGE, ALBUM
 	QueueTierHeavy = "HEAVY" // For VIDEO, REEL
+	// QueueTierUpload is for jobs of platforms with SendsFiles. A post never carries it: its worker passes the job on.
+	QueueTierUpload = "UPLOAD"
 )
 
 // Post is the core Aggregate Root of the "Post & Publishing" bounded context.
@@ -309,6 +311,7 @@ type SystemStats struct {
 	RejectedPosts        int `json:"rejected_posts"`
 	FastQueueDepth       int `json:"fast_queue_depth"`
 	HeavyQueueDepth      int `json:"heavy_queue_depth"`
+	UploadQueueDepth     int `json:"upload_queue_depth"`
 }
 
 // CanResubmit reports whether an author may send the post to review (a draft, or one a reviewer rejected).

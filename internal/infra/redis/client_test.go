@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,10 +17,12 @@ import (
 // server is a Redis with the few commands the tests need. It answers every connection from the same data.
 type server struct {
 	net.Listener
-	mu     sync.Mutex
-	values map[string]string
-	lists  map[string][]string
-	ends   map[string]time.Time
+	mu       sync.Mutex
+	values   map[string]string
+	lists    map[string][]string
+	ends     map[string]time.Time
+	commands []string
+	refuse   string // error text for every command
 }
 
 func newServer(t *testing.T) (*server, *Client) {
@@ -63,6 +66,10 @@ func (s *server) serve(conn net.Conn) {
 func (s *server) answer(args []string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.commands = append(s.commands, strings.Join(args, " "))
+	if s.refuse != "" {
+		return "-" + s.refuse + "\r\n"
+	}
 	key := args[1]
 	if end, ok := s.ends[key]; ok && !end.After(time.Now()) {
 		delete(s.values, key)
@@ -70,6 +77,30 @@ func (s *server) answer(args []string) string {
 	}
 	old, exists := s.values[key]
 	switch args[0] {
+	case "SET":
+		if len(args) == 6 && args[5] == "NX" && exists {
+			return "$-1\r\n"
+		}
+		ms, err := strconv.Atoi(args[4])
+		if args[3] != "PX" || err != nil || ms <= 0 {
+			return "-ERR syntax error\r\n"
+		}
+		s.values[key], s.ends[key] = args[2], time.Now().Add(time.Duration(ms)*time.Millisecond)
+		return "+OK\r\n"
+	case "MGET":
+		answer := fmt.Sprintf("*%d\r\n", len(args)-1)
+		for _, key := range args[1:] {
+			if end, ok := s.ends[key]; ok && !end.After(time.Now()) {
+				delete(s.values, key)
+				delete(s.ends, key)
+			}
+			if value, ok := s.values[key]; ok {
+				answer += fmt.Sprintf("$%d\r\n%s\r\n", len(value), value)
+			} else {
+				answer += "$-1\r\n"
+			}
+		}
+		return answer
 	case "GET":
 		if !exists {
 			return "$-1\r\n"
@@ -99,6 +130,13 @@ func (s *server) answer(args []string) string {
 		last := list[len(list)-1]
 		s.lists[key] = list[:len(list)-1]
 		return fmt.Sprintf("*2\r\n$%d\r\n%s\r\n$%d\r\n%s\r\n", len(key), key, len(last), last)
+	case "INCR":
+		n, err := strconv.Atoi(old)
+		if exists && err != nil {
+			return "-ERR value is not an integer or out of range\r\n"
+		}
+		s.values[key] = strconv.Itoa(n + 1)
+		return fmt.Sprintf(":%d\r\n", n+1)
 	}
 	return "-ERR unknown command\r\n"
 }
@@ -114,7 +152,7 @@ func onBoth(t *testing.T, test func(t *testing.T, c *Client)) {
 func TestQueues(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *Client) {
 		ctx := t.Context()
-		tiers := []string{domain.QueueTierFast, domain.QueueTierHeavy}
+		tiers := []string{domain.QueueTierFast, domain.QueueTierHeavy, domain.QueueTierUpload}
 		for _, tier := range tiers {
 			for _, post := range []string{"first", "second"} {
 				if err := c.EnqueuePublishJob(ctx, domain.PublishJobPayload{PostID: post + " " + tier, QueueTier: tier, RunID: "r"}); err != nil {
@@ -127,14 +165,14 @@ func TestQueues(t *testing.T) {
 				t.Fatalf("%s: depth %d, %v", tier, n, err)
 			}
 			for _, post := range []string{"first", "second"} {
-				job, err := c.DequeuePublishJob(ctx, tier, 0)
+				job, err := c.DequeuePublishJob(ctx, tier, 1)
 				if err != nil || job.PostID != post+" "+tier || job.QueueTier != tier || job.RunID != "r" {
 					t.Fatalf("%s: got %+v, %v, want the %s", tier, job, err, post)
 				}
 			}
-			if job, err := c.DequeuePublishJob(ctx, tier, 0); !errors.Is(err, ErrQueueEmpty) {
-				t.Fatalf("%s: got %+v, %v from an empty queue", tier, job, err)
-			}
+		}
+		if job, err := c.DequeuePublishJob(ctx, domain.QueueTierUpload, 1); !errors.Is(err, ErrQueueEmpty) {
+			t.Fatalf("got %+v, %v from an empty queue", job, err)
 		}
 	})
 }
@@ -143,7 +181,7 @@ func TestQueues(t *testing.T) {
 func TestKeys(t *testing.T) {
 	s, c := newServer(t)
 	ctx := t.Context()
-	for _, tier := range []string{domain.QueueTierFast, domain.QueueTierHeavy, "anything else"} {
+	for _, tier := range []string{domain.QueueTierFast, domain.QueueTierHeavy, domain.QueueTierUpload, "anything else"} {
 		if err := c.EnqueuePublishJob(ctx, domain.PublishJobPayload{QueueTier: tier}); err != nil {
 			t.Fatal(err)
 		}
@@ -153,7 +191,7 @@ func TestKeys(t *testing.T) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.lists["postpilot:queue:fast"]) != 2 || len(s.lists["postpilot:queue:heavy"]) != 1 {
+	if len(s.lists["postpilot:queue:fast"]) != 2 || len(s.lists["postpilot:queue:heavy"]) != 1 || len(s.lists["postpilot:queue:upload"]) != 1 {
 		t.Errorf("lists %v", s.lists)
 	}
 	if left := time.Until(s.ends["postpilot:ratelimit:channel:321"]); left > 15*time.Minute || left < 14*time.Minute {

@@ -5,6 +5,7 @@ export interface SystemHealth {
   redis_ok: boolean;
   fast_queue_depth: number;
   heavy_queue_depth: number;
+  upload_queue_depth: number;
   timestamp: string;
   storage_provider?: string;       // "s3" (MinIO/S3) or "r2" (Cloudflare R2)
   storage_configured?: boolean;    // false: uploads answer 503 until the storage settings are complete
@@ -21,6 +22,7 @@ export interface SystemStats {
   rejected_posts?: number;
   fast_queue_depth?: number;
   heavy_queue_depth?: number;
+  upload_queue_depth?: number;
 }
 
 export type TokenStatus = 'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'RATE_LIMITED' | 'WARNING';

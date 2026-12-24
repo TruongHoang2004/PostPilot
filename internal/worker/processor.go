@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,8 +18,8 @@ import (
 	"github.com/TruongHoang2004/PostPilot/internal/infra/redis"
 )
 
-// Processor publishes queued posts. The worker process runs its loops over the `FAST` and `HEAVY` queues and its
-// recovery; the API process uses it for requests that wait for the result.
+// Processor publishes queued posts. The worker process runs its loops over the `FAST`, `HEAVY` and `UPLOAD` queues and
+// its recovery; the API process uses it for requests that wait for the result.
 type Processor struct {
 	cfg      *config.Config
 	store    database.Store
@@ -28,6 +29,7 @@ type Processor struct {
 	notifier *notifier.TelegramNotifier
 	logger   *slog.Logger
 	limits   Limits
+	media    domain.MediaSource // nil: no storage
 
 	direct chan struct{} // one entry per run of PublishDirect
 	polls  polls
@@ -73,8 +75,14 @@ func (p *Processor) WithLimits(l Limits) *Processor {
 	return p
 }
 
-// Start launches the loops over both queues, the recovery of abandoned posts and the polling of waiting ones. They end with ctx; the runs they have
-// started do not, see Stop.
+// WithMedia sets where the files of the posts are read from. Call it before the processor is used.
+func (p *Processor) WithMedia(source domain.MediaSource) *Processor {
+	p.media = source
+	return p
+}
+
+// Start launches the loops over the queues, the recovery of abandoned posts and the polling of waiting ones. They end with
+// ctx; the runs they have started do not, see Stop.
 func (p *Processor) Start(ctx context.Context) {
 	launch := func(loop func()) {
 		if !p.begin() {
@@ -90,6 +98,11 @@ func (p *Processor) Start(ctx context.Context) {
 	}
 	for i := 1; i <= p.cfg.HeavyWorkerConcurrency; i++ {
 		launch(func() { p.workerLoop(ctx, fmt.Sprintf("heavy-worker-%d", i), domain.QueueTierHeavy) })
+	}
+	if slices.ContainsFunc(p.registry.Platforms(), func(d domain.PlatformDescriptor) bool { return d.SendsFiles }) {
+		for i := 1; i <= p.cfg.UploadWorkerConcurrency; i++ {
+			launch(func() { p.workerLoop(ctx, fmt.Sprintf("upload-worker-%d", i), domain.QueueTierUpload) })
+		}
 	}
 	launch(func() { p.recoveryLoop(ctx) })
 	launch(func() { p.pollLoop(ctx) })
@@ -194,16 +207,38 @@ func (p *Processor) ProcessJob(ctx context.Context, job domain.PublishJobPayload
 	if err != nil {
 		return fmt.Errorf("load post %s: %w", job.PostID, err)
 	}
-	if job.Fits(post) {
-		err = p.publish(ctx, post)
-	} else {
+	switch {
+	case !job.Fits(post):
 		err = domain.ErrRunConflict
+	case p.passesOn(post, job):
+		return p.passOn(ctx, job)
+	default:
+		err = p.publish(ctx, post)
 	}
 	if errors.Is(err, domain.ErrRunConflict) {
 		p.logger.Info("Dropped a job that does not fit its post any more", "post_id", job.PostID, "status", post.Status)
 		return nil
 	}
 	return err
+}
+
+// passesOn reports whether the job belongs to the upload workers but has come to another one: the post, and with it whoever
+// pushes its job, knows the kind of its media only.
+func (p *Processor) passesOn(post *domain.Post, job domain.PublishJobPayload) bool {
+	desc, ok := p.registry.Describe(post.Platform)
+	return ok && desc.SendsFiles && job.QueueTier != domain.QueueTierUpload
+}
+
+// passOn gives a job to the upload workers. When it is lost on the way the post is still QUEUED, and recovery pushes its
+// job again.
+func (p *Processor) passOn(ctx context.Context, job domain.PublishJobPayload) error {
+	ctx, cancel := p.outliving(ctx)
+	defer cancel()
+	job.QueueTier = domain.QueueTierUpload
+	if err := p.redis.EnqueuePublishJob(ctx, job); err != nil {
+		return fmt.Errorf("pass post %s on to the upload workers: %w", job.PostID, err)
+	}
+	return nil
 }
 
 // postComments posts the post's pending comments in order. It is best effort: the post is already

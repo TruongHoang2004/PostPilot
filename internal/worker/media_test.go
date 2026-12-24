@@ -1,0 +1,286 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TruongHoang2004/PostPilot/internal/database"
+	"github.com/TruongHoang2004/PostPilot/internal/domain"
+	"github.com/TruongHoang2004/PostPilot/internal/infra/redis"
+)
+
+// clipPlatform publishes only files uploaded to PostPilot, and the worker sends them; publish is its Publish method.
+type clipPlatform struct {
+	publish func(context.Context, domain.PublishRequest) (*domain.PublishResult, error)
+}
+
+func (*clipPlatform) Platform() domain.PlatformType { return "CLIPPLAT" }
+func (*clipPlatform) Describe() domain.PlatformDescriptor {
+	return domain.PlatformDescriptor{Platform: "CLIPPLAT", DisplayName: "ClipPlat", AccountNoun: "Kênh", MediaTypes: []string{domain.MediaTypeVideo, domain.MediaTypeImage}, OwnMediaOnly: true, SendsFiles: true}
+}
+func (p *clipPlatform) Publish(ctx context.Context, req domain.PublishRequest) (*domain.PublishResult, error) {
+	return p.publish(ctx, req)
+}
+func (*clipPlatform) VerifyToken(context.Context, string) (*domain.TokenHealthResult, error) {
+	return &domain.TokenHealthResult{IsValid: true}, nil
+}
+
+// shelf is a storage: files by key, all written at the same time.
+type shelf struct {
+	files   map[string]string
+	written time.Time
+	err     error
+}
+
+func (s *shelf) Stat(_ context.Context, key string) (domain.MediaInfo, error) {
+	data, ok := s.files[key]
+	switch {
+	case s.err != nil:
+		return domain.MediaInfo{}, s.err
+	case !ok:
+		return domain.MediaInfo{}, domain.ErrMediaNotFound
+	}
+	return domain.MediaInfo{Size: int64(len(data)), Modified: s.written, Version: "v1"}, nil
+}
+
+func (s *shelf) Open(ctx context.Context, key string, offset int64) (*domain.MediaStream, error) {
+	info, err := s.Stat(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return &domain.MediaStream{MediaInfo: info, Body: io.NopCloser(strings.NewReader(s.files[key][offset:]))}, nil
+}
+
+func clipShelf() *shelf {
+	return &shelf{files: map[string]string{"uploads/clip.mp4": "0123456789", "uploads/theirs.mp4": "theirs"}, written: time.Now().Add(-time.Hour)}
+}
+
+const clipURL = "https://media.example/uploads/clip.mp4"
+
+type mediaLookupFails struct{ database.Store }
+
+func (mediaLookupFails) FindMediaAssets(context.Context, []string) ([]domain.MediaAsset, error) {
+	return nil, errors.New("pq: secret detail")
+}
+
+// newClipFixture has a channel of ClipPlat, a file of its workspace at clipURL and a file of another workspace.
+func newClipFixture(t *testing.T, publish func(context.Context, domain.PublishRequest) (*domain.PublishResult, error)) *messageFixture {
+	t.Helper()
+	f := newMessageFixture(t, noGraph(t))
+	registry, err := domain.NewPublisherRegistry(&clipPlatform{publish})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.registry = registry
+	enc, _ := f.cipher.Encrypt("token")
+	if f.channel, err = f.store.UpsertChannel(f.ctx, &domain.Channel{Platform: "CLIPPLAT", ExternalID: "c1", Name: "Clips", EncryptedAccessToken: enc, TokenStatus: domain.TokenStatusActive, IsActive: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.CreateMediaAsset(f.ctx, &domain.MediaAsset{StorageKey: "uploads/clip.mp4", PublicURL: clipURL, MimeType: "video/mp4", FileSizeBytes: 1}); err != nil {
+		t.Fatal(err)
+	}
+	stranger := domain.WithTenantContext(context.Background(), &domain.TenantContext{OrganizationID: "11111111-1111-4111-8111-111111111111"})
+	if _, err := f.store.CreateMediaAsset(stranger, &domain.MediaAsset{StorageKey: "uploads/theirs.mp4", PublicURL: "https://media.example/uploads/theirs.mp4", MimeType: "video/mp4"}); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func clip(url string) func(*domain.Post) {
+	return func(p *domain.Post) { p.MediaType, p.MediaURLs = domain.MediaTypeVideo, []string{url} }
+}
+
+func (f *messageFixture) publishClip(t *testing.T, storage *shelf, post *domain.Post) error {
+	t.Helper()
+	p := f.processor()
+	if storage != nil {
+		p.WithMedia(storage)
+	}
+	return p.uploadPostByID(f.ctx, post.ID)
+}
+
+func TestAdapterReadsTheFilesOfThePost(t *testing.T) {
+	var got []string
+	storage := clipShelf()
+	read := func(ctx context.Context, req domain.PublishRequest, url string, offset int64) {
+		stream, err := req.OpenMedia(ctx, url, offset)
+		if err != nil {
+			got = append(got, err.Error())
+			return
+		}
+		defer stream.Body.Close()
+		data, _ := io.ReadAll(stream.Body)
+		got = append(got, string(data))
+		if stream.Size != 10 || stream.Version != "v1" {
+			t.Errorf("%+v", stream.MediaInfo)
+		}
+	}
+	f := newClipFixture(t, func(ctx context.Context, req domain.PublishRequest) (*domain.PublishResult, error) {
+		read(ctx, req, clipURL, 0)
+		read(ctx, req, clipURL, 7)
+		read(ctx, req, "https://media.example/uploads/theirs.mp4", 0) // no file of this post
+		storage.err = errors.New("dial tcp 10.0.0.1:443: refused")
+		read(ctx, req, clipURL, 0)
+		return &domain.PublishResult{ExternalPostID: "v1"}, nil
+	})
+	if err := f.publishClip(t, storage, f.postIn(t, domain.PostStatusScheduled, 0, clip(clipURL))); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"0123456789", "789", domain.ErrMediaNotFound.Error(), errMediaUnread.Error()}; !slices.Equal(got, want) {
+		t.Fatalf("read %q, want %q", got, want)
+	}
+}
+
+// A post whose file is not there, not the workspace's own or not the approved one never reaches the platform.
+func TestMediaThatIsNotPublished(t *testing.T) {
+	const text = "❌ Đăng lỗi · Clips\nKhâu: Kiểm tra nội dung\nLý do: "
+	calls := 0
+	f := newClipFixture(t, func(context.Context, domain.PublishRequest) (*domain.PublishResult, error) {
+		calls++
+		return nil, errors.New("must not be called")
+	})
+	approved := func(ago time.Duration) func(*domain.Post) {
+		return func(p *domain.Post) {
+			at := time.Now().Add(-ago)
+			p.MediaType, p.MediaURLs, p.ReviewedAt, p.ReviewedBy = domain.MediaTypeVideo, []string{clipURL}, &at, "approver"
+		}
+	}
+	unfinished := clipShelf()
+	delete(unfinished.files, "uploads/clip.mp4")
+	exchangedNow, broken := clipShelf(), clipShelf()
+	exchangedNow.written = time.Now().Add(time.Minute)
+	broken.err = errors.New("storage read: status 503")
+	for name, tc := range map[string]struct {
+		post    func(*domain.Post)
+		storage *shelf
+		want    error
+		reason  string
+	}{
+		"another workspace's": {clip("https://media.example/uploads/theirs.mp4"), clipShelf(), domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
+		"from the web":        {clip("https://elsewhere.example/clip.mp4"), clipShelf(), domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
+		"with a query":        {clip(clipURL + "?v=2"), clipShelf(), domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
+		"never uploaded":      {clip(clipURL), unfinished, domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
+		"exchanged":           {approved(-30 * time.Second), exchangedNow, domain.ErrMediaChanged, "tệp của bài bị thay sau khi duyệt"},
+		"no storage":          {clip(clipURL), nil, errNoStorage, "PostPilot chưa cấu hình nơi lưu tệp"},
+		"storage down":        {clip(clipURL), broken, errMediaUnread, "chưa đọc được tệp của bài"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f.texts = nil
+			post := f.postIn(t, domain.PostStatusScheduled, 0, tc.post)
+			if err := f.publishClip(t, tc.storage, post); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v", err)
+			}
+			want := attempt{status: "FAILED", message: tc.reason + " (" + tc.want.Error() + ")"}
+			if tc.want == errMediaUnread { // tried again
+				want.retries, want.next = 1, time.Minute
+			} else {
+				want.texts = []string{text + tc.reason}
+			}
+			f.wantAttempt(t, post.ID, want)
+		})
+	}
+	t.Run("the database does not answer", func(t *testing.T) {
+		f.texts = nil
+		post := f.postIn(t, domain.PostStatusScheduled, 0, clip(clipURL))
+		p := f.processor().WithMedia(clipShelf())
+		p.store = mediaLookupFails{f.store}
+		if err := p.uploadPostByID(f.ctx, post.ID); !errors.Is(err, errMediaUnread) {
+			t.Fatalf("got %v", err)
+		}
+		f.wantAttempt(t, post.ID, attempt{status: "FAILED", retries: 1, next: time.Minute, message: "chưa đọc được tệp của bài (" + errMediaUnread.Error() + ")"})
+	})
+	if calls != 0 {
+		t.Fatalf("%d calls", calls)
+	}
+}
+
+func TestExchangedMedia(t *testing.T) {
+	at := func(minute int) time.Time { return time.Date(2026, 12, 25, 10, minute, 0, 0, time.UTC) }
+	approved := at(5)
+	for name, tc := range map[string]struct {
+		approved *time.Time
+		added    time.Time
+		written  time.Time
+		want     bool
+	}{
+		"written before the approval":         {&approved, at(0), at(2), false},
+		"written at the approval":             {&approved, at(0), at(5), false},
+		"written again after it":              {&approved, at(0), at(12), true},
+		"upload finished after it":            {&approved, at(5), at(6), true},
+		"another file, added after it":        {&approved, at(6), at(7), false},
+		"a post that did not need a decision": {nil, at(0), at(12), false},
+	} {
+		if got := exchanged(&domain.Post{ReviewedAt: tc.approved}, domain.MediaAsset{CreatedAt: tc.added}, tc.written); got != tc.want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
+}
+
+// The file is exchanged between the check and the reading.
+func TestMediaExchangedAtTheLastMoment(t *testing.T) {
+	storage := clipShelf()
+	var got error
+	f := newClipFixture(t, func(ctx context.Context, req domain.PublishRequest) (*domain.PublishResult, error) {
+		storage.written = time.Now().Add(time.Hour)
+		_, got = req.OpenMedia(ctx, clipURL, 0)
+		return nil, got
+	})
+	at := time.Now().Add(time.Minute)
+	post := f.postIn(t, domain.PostStatusScheduled, 0, func(p *domain.Post) {
+		p.MediaType, p.MediaURLs, p.ReviewedAt, p.ReviewedBy = domain.MediaTypeVideo, []string{clipURL}, &at, "approver"
+	})
+	if err := f.publishClip(t, storage, post); err == nil || !errors.Is(got, domain.ErrMediaChanged) {
+		t.Fatalf("%v, the adapter got %v", err, got)
+	}
+}
+
+// A publication that is open at the platform may be past the point where it needs the file.
+func TestOpenPublicationGoesOnWithoutItsFile(t *testing.T) {
+	var handles []domain.PublishHandle
+	f := newClipFixture(t, func(_ context.Context, req domain.PublishRequest) (*domain.PublishResult, error) {
+		handles = append(handles, req.Handle)
+		return &domain.PublishResult{ExternalPostID: "v1"}, nil
+	})
+	post := f.postIn(t, domain.PostStatusQueued, 0, clip("https://media.example/uploads/gone.mp4"))
+	sealed, err := testCreds(f.store, f.cipher, f.registry).SealHandle(f.ctx, post, domain.PublishHandle{"video": "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := f.store.StartPost(f.ctx, post.ID, post.PublishRun, "earlier"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.SavePublishHandle(f.ctx, post.ID, "earlier", sealed); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.MarkPostFailedOrRetry(f.ctx, post.ID, "earlier", domain.RunFailure{RetryCount: 1, NextRetryAt: &now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.publishClip(t, nil, post); err != nil || len(handles) != 1 || handles[0]["video"] != "v1" {
+		t.Fatalf("%v, handles %v", err, handles)
+	}
+}
+
+// The API process reads no files: every post of such a platform goes to the queue.
+func TestDirectPublishLeavesFilesToTheWorker(t *testing.T) {
+	calls := 0
+	f := newClipFixture(t, func(context.Context, domain.PublishRequest) (*domain.PublishResult, error) {
+		calls++
+		return &domain.PublishResult{ExternalPostID: "v1"}, nil
+	})
+	p := NewProcessor(f.cfg, f.store, redis.NewInMemoryClient(), testCreds(f.store, f.cipher, f.registry), f.registry, f.notif, f.logger).WithMedia(clipShelf())
+	for _, mediaType := range []string{domain.MediaTypeVideo, domain.MediaTypeImage} {
+		post := f.postIn(t, domain.PostStatusQueued, 0, func(p *domain.Post) { p.MediaType, p.MediaURLs = mediaType, []string{clipURL} })
+		if err := p.PublishDirect(f.ctx, post); !errors.Is(err, ErrNotStarted) || calls != 0 {
+			t.Fatalf("%s: %v, %d calls", mediaType, err, calls)
+		}
+		if got, _ := f.store.GetPostByID(f.ctx, post.ID); got.Status != domain.PostStatusQueued || got.PublishRun != post.PublishRun {
+			t.Fatalf("%s: the post is %s", mediaType, got.Status)
+		}
+	}
+}

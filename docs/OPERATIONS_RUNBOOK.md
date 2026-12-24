@@ -47,7 +47,9 @@ Khi bạn quản lý từ **100 đến 1.000+ Kênh (`Channel`)** hoặc đăng 
   ```env
   FAST_WORKER_CONCURRENCY=10
   HEAVY_WORKER_CONCURRENCY=4
+  UPLOAD_WORKER_CONCURRENCY=4
   ```
+  `UPLOAD_WORKER_CONCURRENCY` là số tệp mỗi worker tự tải lên nền tảng cùng lúc (hàng đợi `postpilot:queue:upload`); chỉ chạy khi có nền tảng cần nó.
 
 ---
 
@@ -97,6 +99,10 @@ Bài đứng yên ở `AWAITING_PLATFORM` thường do kênh mất kết nối: 
 
 Log `The post is on the platform twice` hoặc `could not be stored` (mức ERROR) kèm id của nền tảng: cần đối chiếu bằng tay.
 
+## Worker không đọc được tệp đã tải lên
+
+Bài hỏng với lý do "chưa đọc được tệp của bài" ở mọi kênh: xem dòng log đầu tiên của worker (`uploaded files are read from the object storage`). Nhà cung cấp, host và bucket phải giống API.
+
 ## Triển khai & rollback migration 000016 và 000017
 
 **Triển khai**: chạy `migrate`, dừng worker cũ, rồi khởi động `api` và worker mới. Không chạy hai phiên bản worker cùng lúc: bản cũ không kiểm tra `publish_run`. Mỗi migration chờ khoá tối đa 5 giây; nếu bảng `posts` đang bận nó dừng mà không đổi gì, chạy lại là được. Cả hai chỉ thêm cột có giá trị mặc định và một index.
@@ -115,7 +121,7 @@ Log `The post is on the platform twice` hoặc `could not be stored` (mức ERRO
    SELECT id, channel_id, status, last_error_message FROM posts
    WHERE (outcome_unknown OR encrypted_publish_handle <> '') AND status NOT IN ('PUBLISHED', 'CANCELLED');
    ```
-4. Xoá hai hàng đợi Redis: `DEL postpilot:queue:fast postpilot:queue:heavy`.
+4. Xoá các hàng đợi Redis: `DEL postpilot:queue:fast postpilot:queue:heavy postpilot:queue:upload`. Bản cũ không đọc hàng đợi thứ ba.
 5. Lùi schema **bằng image mới**, trước khi đổi `BACKEND_IMAGE`. Mỗi lần `migrate down` chỉ lùi một migration: lần đầu 000017, lần hai 000016; xem lại bằng `migrate status`. Chạy bằng image cũ sẽ lùi nhầm 000015 và mất refresh token.
    - 000017: mọi bài còn lần đăng đang mở chuyển thành `FAILED`, chưa rõ kết quả, không tự thử lại.
    - 000016: mất thông tin bài nào có thể đã công khai.

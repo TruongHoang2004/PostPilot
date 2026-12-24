@@ -16,6 +16,7 @@ import (
 	_ "github.com/TruongHoang2004/PostPilot/internal/database/pgdriver"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/notifier"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/redis"
+	"github.com/TruongHoang2004/PostPilot/internal/infra/storage"
 	"github.com/TruongHoang2004/PostPilot/internal/platform"
 	"github.com/TruongHoang2004/PostPilot/internal/worker"
 )
@@ -75,7 +76,15 @@ func main() {
 
 	creds := credentials.New(store, cipher, registry, platform.OAuthApps(cfg), logger)
 	sched := worker.NewScheduler(cfg, store, redisClient, creds, registry, notif, logger)
-	proc := worker.NewProcessor(cfg, store, redisClient, creds, registry, notif, logger)
+	// Not fatal: only platforms whose files PostPilot sends itself cannot publish without the storage.
+	files := storage.NewFromConfig(cfg)
+	logger.Info("uploaded files are read from the object storage", "provider", files.Provider, "host", files.Host(), "bucket", files.Bucket)
+	if !files.Configured() {
+		logger.Warn("Object storage is not configured; uploaded files cannot be read", "provider", files.Provider, "problems", files.Problems())
+	} else if cfg.AppEnv == "production" && files.IsLocal() {
+		logger.Warn("Object storage is this machine; give the worker the storage settings of the API", "host", files.Host())
+	}
+	proc := worker.NewProcessor(cfg, store, redisClient, creds, registry, notif, logger).WithMedia(files)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -86,6 +95,7 @@ func main() {
 	logger.Info("FB Auto-Poster Worker Service running",
 		"fast_concurrency", cfg.FastWorkerConcurrency,
 		"heavy_concurrency", cfg.HeavyWorkerConcurrency,
+		"upload_concurrency", cfg.UploadWorkerConcurrency,
 		"scheduler_interval", cfg.SchedulerInterval.String(),
 	)
 
