@@ -76,10 +76,11 @@ type frozen struct {
 	sending chan struct{} // closed when the request has arrived
 	answer  chan struct{} // close it to answer
 	ended   chan struct{} // closed when the run has ended
+	by      *process
 }
 
 func (w *world) freeze(p *process, job domain.PublishJobPayload, reply func(accept func() string) (*domain.PublishResult, error)) *frozen {
-	f := &frozen{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	f := &frozen{make(chan struct{}), make(chan struct{}), make(chan struct{}), p}
 	var first sync.Once
 	w.site.publish = func(_ context.Context, _ domain.PublishRequest, accept func() string) (*domain.PublishResult, error) {
 		held := false
@@ -257,6 +258,23 @@ func TestLateAnswers(t *testing.T) {
 			}
 			close(run.answer)
 			<-run.ended
+			w.wantRest(post.ID, sentOnce, noticeUnknown, "⚠️ Đã đăng")
+			wantHeldComments(t, w, post.ID)
+		})
+		t.Run("published after a cancel, and the answer of the store is lost", func(t *testing.T) {
+			w, post, _, run := arrange(t, accepted)
+			if err := w.store.CancelPost(w.ctx, post.ID); err != nil {
+				t.Fatal(err)
+			}
+			at := len(run.by.log()) + 1 // after the log of the request
+			run.by.mu.Lock()
+			run.by.fault = fault{kind: writeThenFail, at: at}
+			run.by.mu.Unlock()
+			close(run.answer)
+			<-run.ended
+			if calls := run.by.log(); calls[at] != "MarkPostPublished" || calls[at+1] != "MarkPostPublished" {
+				t.Fatalf("set-up: %q", calls)
+			}
 			w.wantRest(post.ID, sentOnce, noticeUnknown, "⚠️ Đã đăng")
 			wantHeldComments(t, w, post.ID)
 		})

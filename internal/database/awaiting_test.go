@@ -192,6 +192,37 @@ func TestResultsOfARunWithAHandle(t *testing.T) {
 	}
 }
 
+// A post that is out without an id cannot be commented on, and there is no link to it.
+func TestPublishedWithoutAnID(t *testing.T) {
+	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
+		for name, send := range map[string]func(w *world, p *process) string{
+			"run": func(w *world, p *process) string {
+				id := w.duePost(w.page, func(p *domain.Post) { p.Comments = []domain.PostComment{{Content: "one"}} }).ID
+				_ = w.sendNow(p, id)
+				return id
+			},
+			"poll": func(w *world, p *process) string {
+				id := w.waiting(func(p *domain.Post) { p.Comments = []domain.PostComment{{Content: "one"}} }).ID
+				w.poll(p)
+				return id
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				w := newWorld(t)
+				w.site.publish = saving(secretHandle, outWithoutID)
+				id := send(w, w.healthy())
+				comments, err := w.store.ListPostComments(w.ctx, id)
+				if err != nil || len(comments) != 1 || comments[0].Status != domain.CommentFailed || len(w.site.comments) != 0 {
+					t.Fatalf("comments %+v %v, sent %v", comments, err, w.site.comments)
+				}
+				if len(w.site.texts) != 1 || !strings.HasPrefix(w.site.texts[0], "⚠️ Đã đăng") || !strings.HasSuffix(w.site.texts[0], "Lỗi bình luận 1: chưa gửi vì Rotating không cho biết mã bài") {
+					t.Fatalf("notice %q", w.site.texts)
+				}
+			})
+		}
+	})
+}
+
 func refreshable(w *world) *domain.Channel {
 	return w.connect("", cred{access: "access-0", refresh: "refresh-0", expires: at(time.Hour)})
 }
