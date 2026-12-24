@@ -374,7 +374,7 @@ func (f *publishFixture) resends(t *testing.T) (found []domain.AuditLog) {
 	return found
 }
 
-// auditStore ends the request once the post is queued, and can refuse audit entries.
+// auditStore ends the request once the post is queued but not read back yet, and can refuse audit entries.
 type auditStore struct {
 	database.Store
 	leave  context.CancelFunc
@@ -382,8 +382,9 @@ type auditStore struct {
 }
 
 func (s auditStore) QueuePost(ctx context.Context, id, run string, now time.Time) (*domain.Post, error) {
-	defer s.leave()
-	return s.Store.QueuePost(ctx, id, run, now)
+	post, err := s.Store.QueuePost(ctx, id, run, now)
+	s.leave()
+	return post, errors.Join(err, ctx.Err())
 }
 
 func (s auditStore) InsertAuditLog(ctx context.Context, entry *domain.AuditLog) error {
