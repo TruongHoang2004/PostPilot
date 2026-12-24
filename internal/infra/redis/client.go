@@ -21,6 +21,9 @@ const (
 	QueueKeyHeavy  = "postpilot:queue:heavy"
 	QueueKeyUpload = "postpilot:queue:upload"
 	RateKeyPrefix  = "postpilot:ratelimit:channel:"
+
+	HoldKeyPrefix  = "postpilot:hold:"
+	ShareKeyPrefix = "postpilot:share:"
 )
 
 // ErrQueueEmpty is returned when BRPOP times out without receiving a job.
@@ -235,6 +238,122 @@ func (c *Client) DeleteChannelRateLimit(ctx context.Context, channelExternalID s
 	}
 	_, err := c.execCommand(ctx, 3*time.Second, "DEL", key)
 	return err
+}
+
+// Hold is why a name is held, and until when. The zero Hold: it is not.
+type Hold struct {
+	Until  time.Time
+	Reason string // as operators read it
+}
+
+// Hold marks a name as held, replacing an earlier mark. It disappears when the hold ends.
+func (c *Client) Hold(ctx context.Context, name string, hold Hold) error {
+	left := time.Until(hold.Until)
+	if left <= 0 {
+		return nil
+	}
+	key, value := HoldKeyPrefix+name, strconv.FormatInt(hold.Until.Unix(), 10)+" "+hold.Reason
+	if c.useMemoryFallback {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.memKV[key] = value
+		return nil
+	}
+	_, err := c.execCommand(ctx, 3*time.Second, "SET", key, value, "PX", strconv.FormatInt(left.Milliseconds()+1, 10))
+	return err
+}
+
+// Held returns the hold on one of the names that ends last.
+func (c *Client) Held(ctx context.Context, names ...string) (Hold, error) {
+	command := []string{"MGET"}
+	for _, name := range names {
+		command = append(command, HoldKeyPrefix+name)
+	}
+	var values []any
+	if c.useMemoryFallback {
+		c.mu.Lock()
+		for _, key := range command[1:] {
+			values = append(values, c.memKV[key])
+		}
+		c.mu.Unlock()
+	} else {
+		resp, err := c.execCommand(ctx, 3*time.Second, command...)
+		if err != nil {
+			return Hold{}, err
+		}
+		values, _ = resp.([]any)
+	}
+	var latest Hold
+	for i, value := range values {
+		text, _ := value.(string)
+		if text == "" {
+			continue
+		}
+		end, reason, _ := strings.Cut(text, " ")
+		seconds, err := strconv.ParseInt(end, 10, 64)
+		if err != nil {
+			return Hold{}, fmt.Errorf("redis: %s holds no time", command[i+1])
+		}
+		if until := time.Unix(seconds, 0).UTC(); until.After(time.Now()) && until.After(latest.Until) {
+			latest = Hold{Until: until, Reason: reason}
+		}
+	}
+	return latest, nil
+}
+
+// Release ends the hold on a name.
+func (c *Client) Release(ctx context.Context, name string) error {
+	key := HoldKeyPrefix + name
+	if c.useMemoryFallback {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		delete(c.memKV, key)
+		return nil
+	}
+	_, err := c.execCommand(ctx, 3*time.Second, "DEL", key)
+	return err
+}
+
+// Share returns how often a share was used.
+func (c *Client) Share(ctx context.Context, name string) (int, error) {
+	key := ShareKeyPrefix + name
+	if c.useMemoryFallback {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		n, _ := strconv.Atoi(c.memKV[key])
+		return n, nil
+	}
+	resp, err := c.execCommand(ctx, 3*time.Second, "GET", key)
+	if err != nil || resp == nil {
+		return 0, err
+	}
+	text, _ := resp.(string)
+	return strconv.Atoi(text)
+}
+
+// CountShare counts one more use of a share and returns how many there are. A new counter lives for keep.
+func (c *Client) CountShare(ctx context.Context, name string, keep time.Duration) (int, error) {
+	key := ShareKeyPrefix + name
+	if c.useMemoryFallback {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		n, _ := strconv.Atoi(c.memKV[key])
+		c.memKV[key] = strconv.Itoa(n + 1)
+		return n + 1, nil
+	}
+	// The counter gets its end before its first value, so that none can stay for ever. INCR keeps the end.
+	if _, err := c.execCommand(ctx, 3*time.Second, "SET", key, "0", "PX", strconv.FormatInt(keep.Milliseconds(), 10), "NX"); err != nil {
+		return 0, err
+	}
+	resp, err := c.execCommand(ctx, 3*time.Second, "INCR", key)
+	if err != nil {
+		return 0, err
+	}
+	n, ok := resp.(int64)
+	if !ok {
+		return 0, fmt.Errorf("redis: unexpected INCR answer %v", resp)
+	}
+	return int(n), nil
 }
 
 // execCommand executes a Redis command complying with the RESP2 protocol over TCP socket.

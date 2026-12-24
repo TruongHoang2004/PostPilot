@@ -279,6 +279,9 @@ sequenceDiagram
         else Không rõ bài đã lên hay chưa (mất kết nối sau khi gửi)
             Worker->>DB: status='FAILED', outcome_unknown = TRUE, không hẹn thử lại
             Worker->>Tele: Báo "Chưa rõ đã đăng hay chưa"
+        else Nền tảng báo chạm giới hạn (LimitedError)
+            Worker->>Redis: SET postpilot:hold:channel hoặc postpilot:hold:platform đến giờ hết giới hạn
+            Worker->>DB: status='FAILED', mã 429, hẹn next_retry_at, không trừ lượt thử (API trả waiting_until)
         else Lỗi tạm thời (PublisherError.IsRetryable() == true)
             Worker->>DB: Tính Exponential Backoff (1p -> 5p -> 15p) & hẹn next_retry_at
         else Lỗi vĩnh viễn (IsTokenExpired() hoặc retry_count >= max_retries)
@@ -305,6 +308,7 @@ stateDiagram-v2
     FAILED --> CANCELLED : POST /api/v1/posts/{id}/cancel (Post.CanCancel)
     QUEUED --> PROCESSING : Worker BRPOP từ Redis (StartPost)
     PROCESSING --> FAILED : Rate Limit >= 80% (Tự động hẹn next_retry_at + 5 phút)
+    PROCESSING --> FAILED : Nền tảng tạm không nhận thêm bài (tạm hoãn, không trừ lượt thử)
     PROCESSING --> PUBLISHED : PublisherPort trả về ExternalPostID thành công
     PROCESSING --> AWAITING_PLATFORM : Nền tảng đã nhận đủ và còn xử lý
     AWAITING_PLATFORM --> PUBLISHED : Hỏi lại, nền tảng xác nhận bài đã lên
@@ -332,8 +336,12 @@ stateDiagram-v2
   - `Store.ClaimPoll` giữ bài trong 2 phút (`next_poll_at`), nên hai worker không hỏi cùng một bài và một worker chết tự mất quyền giữ.
   - Hỏi mỗi 30 giây trong 10 phút đầu, mỗi 2 phút đến hết giờ đầu, sau đó mỗi 10 phút. Sau 24 giờ hỏi thêm một lần, rồi chuyển `FAILED`, chưa rõ kết quả.
   - Kênh mất kết nối thì chỉ chờ, không gọi nền tảng; kết nối lại trong 24 giờ thì hỏi tiếp.
-- **Publish handle** (`posts.encrypted_publish_handle`) là mã nhận dạng lần đăng đang mở ở nền tảng, ví dụ `publish_id` hay địa chỉ upload. Còn handle thì mọi lượt sau chỉ hỏi hoặc tiếp tục lần đăng đó, không tạo lần đăng mới, nên `publish-now` không cần `resend=true`. Giá trị của handle là bí mật: worker xoá chúng, và các phần dài của địa chỉ (đường dẫn, tham số), khỏi lỗi, `publish_logs`, log và thông báo.
+- **Publish handle** (`posts.encrypted_publish_handle`) là mã nhận dạng lần đăng đang mở ở nền tảng, ví dụ `publish_id` hay địa chỉ upload. Còn handle thì mọi lượt sau chỉ hỏi hoặc tiếp tục lần đăng đó, không tạo lần đăng mới, nên `publish-now` không cần `resend=true`. Khi nền tảng không xác nhận sau 24 giờ hoặc từ chối hẳn (`publication_state = NOT_CONFIRMED`), chỉ người có quyền duyệt đi tiếp được: hỏi lại, hoặc `resend=true` để hỏi lại rồi đăng mới nếu vẫn không xác nhận. Worker bỏ handle cũ và đánh dấu `outcome_unknown` trong một câu lệnh (`Store.DropPublishHandle`), ngay trước khi mở lần đăng mới. Bị chặn trước lúc đó (kênh mất kết nối, thiếu tệp, đang tạm hoãn) thì bài giữ nguyên. Giá trị của handle là bí mật: worker xoá chúng, và các phần dài của địa chỉ (đường dẫn, tham số), khỏi lỗi, `publish_logs`, log và thông báo.
 - **Adapter của nền tảng hoàn tất sau** gọi `PublishRequest.SaveHandle` trước yêu cầu đầu tiên có thể làm bài công khai, hoặc ngay sau câu trả lời nếu nền tảng chỉ cho mã ở đó, và dừng khi lưu lỗi. Kết quả trả về bằng `Pending`, `PublishedWithoutID` hoặc `Dead`; trả `domain.ErrOutcomeUnknown` khi nền tảng không còn biết lần đăng.
+- **Tạm hoãn vì giới hạn của nền tảng** ([`internal/worker/held.go`](../internal/worker/held.go)). Adapter có `HasLimits` báo giới hạn bằng `domain.LimitedError`: phạm vi (kênh, hay cả nền tảng vì mọi workspace dùng chung ứng dụng) và chờ bao lâu. Bài thành `FAILED` với mã 429 và `next_retry_at`, không trừ lượt thử; API tính ra `waiting_until`, studio hiện *Tạm hoãn*, thống kê coi là đã lên lịch.
+  - Giờ hết giới hạn nằm trong Redis (`postpilot:hold:channel:<id>`, `postpilot:hold:platform:<nền tảng>`), nên các bài khác cùng phạm vi chờ luôn, không gọi nền tảng. Mất Redis thì bài vẫn được thử và nền tảng tự trả lời.
+  - Bị từ chối nhiều lần liên tiếp thì chờ lâu dần, tối đa 1 giờ mỗi lần. Quá 24 giờ kể từ giờ hẹn hoặc giờ duyệt thì hỏng hẳn, có cảnh báo. Phải chờ hơn 1 giờ thì báo Telegram, một lần cho mỗi đợt chờ.
+  - Hạn mức dùng chung cho mọi workspace (`domain.SharedQuota`): mỗi workspace chỉ dùng được một phần, đếm trong `postpilot:share:<nền tảng>:<kỳ>:<workspace>`.
 - **Hàng đợi tải tệp.** Nền tảng mà worker tự gửi tệp (`SendsFiles`) có hàng đợi riêng `postpilot:queue:upload`: vòng lặp FAST hoặc HEAVY nhận phải job như vậy thì chuyển sang đó, nên video đang tải lên không giữ chỗ của bài Facebook. `posts.queue_tier` không đổi.
 - **Tệp của bài.** Nền tảng chỉ nhận tệp trong PostPilot (`OwnMediaOnly`) đọc qua `PublishRequest.OpenMedia`, không qua địa chỉ công khai. Worker tìm tệp theo `public_url` trong đúng workspace. Tệp bị ghi lại sau khi duyệt thì bài dừng hẳn.
 - **Adapter** bọc lỗi bằng `domain.NothingPublic` khi chắc chắn chưa có gì công khai (không kết nối được, hoặc lỗi ở bước tải ảnh/video trước yêu cầu đăng). Mọi lỗi không rõ khác sau khi đã gửi được coi là chưa rõ kết quả.

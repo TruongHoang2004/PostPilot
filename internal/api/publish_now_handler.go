@@ -12,7 +12,8 @@ import (
 )
 
 // handlePublishPostNow publishes an existing post at once: through the queue, or with `?sync=true` in this process,
-// whose answer then carries the result. `?resend=true` sends a post again that may already be public.
+// whose answer then carries the result. `?resend=true` sends a post again that may already be public. A post is not queued
+// while its platform takes none from anybody, or no more from this workspace: the answer says until when.
 func (s *Server) handlePublishPostNow(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	post, err := s.store.GetPostByID(ctx, r.PathValue("id"))
@@ -36,9 +37,18 @@ func (s *Server) handlePublishPostNow(w http.ResponseWriter, r *http.Request) {
 	if !s.requireChannelRole(w, r, post.ChannelID, domain.CanApprovePost, "insufficient permissions to publish post directly") {
 		return
 	}
-	if reason := refusePublishNow(post, r.URL.Query().Get("resend") == "true"); reason != "" {
+	resend := r.URL.Query().Get("resend") == "true"
+	if reason := refusePublishNow(post, resend); reason != "" {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": reason, "publication_unconfirmed": post.Unconfirmed()})
 		return
+	}
+	anew := resend && post.MayGiveUp()
+	if s.processor != nil {
+		if wait := s.processor.AskAgain(ctx, post, anew); wait != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "the platform takes no further post until " + wait.Until.Format(time.RFC3339),
+				"reason": wait.Reason, "waiting_until": wait.Until, "publication_unconfirmed": post.Unconfirmed()})
+			return
+		}
 	}
 	// A post that is QUEUED already keeps its run: its job may still be waiting, and only one of the two can start it.
 	if post.Status != domain.PostStatusQueued {
@@ -53,19 +63,21 @@ func (s *Server) handlePublishPostNow(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not queue the post"})
 			return
 		}
-		if needsResend(post) {
+		if needsResend(post) || anew {
 			s.auditPost(ctx, "POST_RESEND", post)
 		}
 		post = queued
 	}
-	if r.URL.Query().Get("sync") == "true" && s.processor != nil {
+	if r.URL.Query().Get("sync") == "true" && s.processor != nil && !anew {
 		err := s.processor.PublishDirect(ctx, post)
 		if !errors.Is(err, worker.ErrNotStarted) {
 			s.writePublishResult(ctx, w, post, err)
 			return
 		}
 	}
-	if err := s.redis.EnqueuePublishJob(ctx, post.Job(time.Now().UTC())); err != nil {
+	job := post.Job(time.Now().UTC())
+	job.Anew = anew
+	if err := s.redis.EnqueuePublishJob(ctx, job); err != nil {
 		s.logger.Error("Could not push the job; recovery will push it", "post_id", post.ID, "error", err)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "queue unavailable; the post stays queued and will be published when the queue is back"})
 		return
@@ -86,6 +98,8 @@ func refusePublishNow(post *domain.Post, resend bool) string {
 		return "post is already being published"
 	case post.Status == domain.PostStatusAwaitingPlatform:
 		return "the platform is still processing the post"
+	case post.Status == domain.PostStatusQueued && post.MayGiveUp() && resend:
+		return "the platform is about to be asked about the post; send it again if it does not confirm" // the job that is on its way would win
 	case needsResend(post) && !resend:
 		return "post may already be public; check the channel, then use resend=true to send it again"
 	}
@@ -93,7 +107,7 @@ func refusePublishNow(post *domain.Post, resend bool) string {
 }
 
 // needsResend reports whether publishing the post now could put it on the platform twice. With a handle the run only goes on
-// with that publication.
+// with that publication; if a person may give it up, resend does so unless the platform confirms it now.
 func needsResend(post *domain.Post) bool { return post.Unconfirmed() && !post.HasPublishHandle() }
 
 // auditPost records what a person did with a post, and the state it was in before: the post itself does not show any more

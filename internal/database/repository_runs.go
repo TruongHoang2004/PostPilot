@@ -137,6 +137,23 @@ func (s *PostgresStore) SavePublishHandle(ctx context.Context, postID, run, seal
 	return err
 }
 
+// DropPublishHandle gives up the open publication of a post before the run starts another one. The old one may still come
+// out, so the post stays unconfirmed until it is PUBLISHED.
+func (s *PostgresStore) DropPublishHandle(ctx context.Context, postID, run string) error {
+	if err := requireOrganization(ctx); err != nil {
+		return err
+	}
+	if run == "" || !isUUID(postID) {
+		return domain.ErrRunConflict
+	}
+	n, err := s.updatePost(ctx, `UPDATE posts SET encrypted_publish_handle = '', outcome_unknown = TRUE, last_error_code = 0, last_error_message = '', updated_at = NOW()
+		WHERE id = $1::uuid AND organization_id = $2 AND status = 'PROCESSING' AND publish_run = $3`, postID, TenantFromContext(ctx).OrganizationID, run)
+	if err == nil && n == 0 {
+		return domain.ErrRunConflict
+	}
+	return err
+}
+
 // MarkPostAwaiting ends a run whose platform is still working. The post keeps its run id, which now belongs to the polls;
 // the first one is due after firstPoll. A post without a handle is refused: nobody could ask about it.
 func (s *PostgresStore) MarkPostAwaiting(ctx context.Context, postID, run string, firstPoll time.Duration) error {
@@ -443,6 +460,20 @@ func (m *InMemoryStore) SavePublishHandle(ctx context.Context, postID, run, seal
 		return domain.ErrRunConflict
 	}
 	p.EncryptedPublishHandle, p.UpdatedAt = sealed, time.Now().UTC()
+	return nil
+}
+
+func (m *InMemoryStore) DropPublishHandle(ctx context.Context, postID, run string) error {
+	if err := requireOrganization(ctx); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, err := m.ownRunLocked(ctx, postID, run, domain.PostStatusProcessing)
+	if err != nil {
+		return domain.ErrRunConflict
+	}
+	p.EncryptedPublishHandle, p.OutcomeUnknown, p.LastErrorCode, p.LastErrorMessage, p.UpdatedAt = "", true, 0, "", time.Now().UTC()
 	return nil
 }
 

@@ -17,6 +17,9 @@ import (
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 )
 
+// maxAnswer bounds what is read of an answer.
+const maxAnswer = 8 << 20
+
 // Client encapsulates HTTP communication with Meta Graph API.
 type Client struct {
 	baseURL    string
@@ -167,7 +170,7 @@ func (c *Client) doRequest(req *http.Request, start time.Time) (map[string]any, 
 	}
 	defer resp.Body.Close()
 
-	respBytes, _ := io.ReadAll(resp.Body)
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxAnswer)) // the rest of a longer one is missing, so it does not parse
 	rawStr := string(respBytes)
 	usage := ParseRateLimitHeaders(resp.Header)
 

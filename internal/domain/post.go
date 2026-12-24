@@ -297,6 +297,9 @@ type PublishJobPayload struct {
 	Attempt        int       `json:"attempt"`
 	EnqueuedAt     time.Time `json:"enqueued_at"`
 	RunID          string    `json:"run_id,omitempty"` // empty in jobs from before runs existed
+	// Anew: a person wants the post sent again if the platform still does not confirm the open publication. A job that
+	// recovery pushes again has lost this wish and only asks.
+	Anew bool `json:"anew,omitempty"`
 }
 
 // SystemStats aggregates high-level dashboard metrics.

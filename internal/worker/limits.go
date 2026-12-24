@@ -26,6 +26,12 @@ type Limits struct {
 	PollCall   time.Duration // the platform call of one question
 	PollFor    time.Duration // a post that has waited this long is asked about once more; then a person decides
 
+	PollPause time.Duration // a limited platform is asked again after this long at the latest
+
+	HoldMin, HoldMax time.Duration // bounds of the wait a platform asks for when it takes no further publication
+	WaitStep         time.Duration // a post that is refused again and again is tried at least this often
+	TellWait         time.Duration // the operators hear about a post that waits for its platform longer than this after it was due
+
 	DirectRuns int           // runs at once for requests that wait for the result (?sync=true), per process
 	DirectWait time.Duration // such a request waits this long; the run goes on
 
@@ -42,6 +48,7 @@ var DefaultLimits = Limits{
 	Ages:    domain.RecoveryAges{Running: 5 * time.Minute, Queued: 10 * time.Minute, TooLate: 24 * time.Hour},
 	Outcome: 10 * time.Second, Stop: 25 * time.Second,
 	PollPlaces: 8, PollPosts: 10, PollTurn: time.Minute, PollLease: 2 * time.Minute, PollCall: 30 * time.Second, PollFor: 24 * time.Hour,
+	PollPause: time.Hour, HoldMin: time.Minute, HoldMax: 24 * time.Hour, WaitStep: time.Hour, TellWait: time.Hour,
 	DirectRuns: 4, DirectWait: 50 * time.Second,
 	CommentDelays: []time.Duration{2 * time.Second, 8 * time.Second, 20 * time.Second},
 }

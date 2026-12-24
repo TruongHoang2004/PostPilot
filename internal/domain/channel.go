@@ -105,6 +105,15 @@ func (c *Channel) HasRefreshToken() bool {
 	return c.EncryptedRefreshToken != ""
 }
 
+// RateLimitKey names the channel in the usage cache. Pages keep the key they had before there were other platforms, whose
+// account ids could be the same.
+func (c *Channel) RateLimitKey() string {
+	if NormalizePlatform(c.Platform) == PlatformFacebook {
+		return c.ExternalID
+	}
+	return string(c.Platform) + ":" + c.ExternalID
+}
+
 // ChannelConnection is the platform account (e.g. a Facebook user) a workspace used to connect Pages.
 type ChannelConnection struct {
 	ID                string       `json:"id"`

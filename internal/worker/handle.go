@@ -63,6 +63,7 @@ func (p *Processor) saveHandle(ctx context.Context, r *run) func(domain.PublishH
 			p.logger.Error("Could not store the publish handle", "post_id", r.post.ID, "error", err)
 			return errHandleNotSaved
 		}
+		r.moved = r.moved || !maps.Equal(r.handle, handle)
 		r.handle, r.unsaved = maps.Clone(handle), false
 		return nil
 	}

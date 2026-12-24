@@ -48,7 +48,7 @@ func (p *Processor) PublishDirect(ctx context.Context, post *domain.Post) error 
 		}()
 		running, release := p.detach(ctx)
 		defer release()
-		ended <- p.publish(running, post)
+		ended <- p.publish(running, post, false)
 	}()
 	wait := time.NewTimer(p.limits.DirectWait)
 	defer wait.Stop()

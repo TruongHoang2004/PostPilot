@@ -166,7 +166,10 @@ func isDisconnected(reason error) bool {
 
 // failureReason is one short line: plain words for the errors that need a known action, else the platform's message.
 func failureReason(desc domain.PlatformDescriptor, err error) string {
+	var limit limitReason
 	switch {
+	case errors.As(err, &limit):
+		return string(limit)
 	case isDisconnected(err):
 		return disconnectedReason(desc)
 	case errors.Is(err, credentials.ErrCredentialUnavailable):
@@ -198,12 +201,15 @@ func failureReason(desc domain.PlatformDescriptor, err error) string {
 	if !errors.As(err, &platErr) {
 		return snippet(err.Error())
 	}
+	var own domain.OperatorError
 	code := platErr.ErrorCode()
 	switch {
 	case platErr.IsTokenInvalid():
 		return disconnectedReason(desc)
 	case platErr.IsRateLimited():
 		return throttledReason(desc)
+	case errors.As(err, &own):
+		return own.OperatorText()
 	case code == 368:
 		return desc.DisplayName + " đang tạm chặn " + desc.AccountNoun
 	case code == 10 || (code >= 200 && code < 300):
@@ -217,8 +223,16 @@ func failureReason(desc domain.PlatformDescriptor, err error) string {
 	return fmt.Sprintf("%s (mã %d)", snippet(msg), code)
 }
 
-// explained is what is kept of a failure for the authors of the post, who do not read these messages: words for people, and
-// what happened exactly.
+// storedReason is what is kept of a failure for the authors of the post, who do not read these messages: the adapter's
+// words for people, if it has any, and what happened exactly.
+func storedReason(err error) string {
+	var own domain.OperatorError
+	if errors.As(err, &own) && own.OperatorText() != "" {
+		return explained(own.OperatorText(), err)
+	}
+	return err.Error()
+}
+
 func explained(reason string, err error) string { return reason + " (" + err.Error() + ")" }
 
 // wording is the platform's operator vocabulary for a channel. A platform without an adapter in this

@@ -162,12 +162,12 @@ func TestResultsOfARunWithAHandle(t *testing.T) {
 		"wrong key":              {held: true, change: wrongKey, answer: isOut, want: ends{status: failed, retries: 1, retryIn: time.Minute, message: credentials.ErrHandleUnreadable.Error(), handle: true}},
 		"wrong key, refresh due": {held: true, page: refreshDue, change: wrongKey, answer: isOut, want: ends{status: failed, retries: 1, retryIn: time.Minute, message: credentials.ErrHandleUnreadable.Error(), handle: true}},
 		"over the limit": {held: true, change: func(w *world) {
-			if err := w.queue.SaveChannelRateLimit(w.ctx, w.page.ExternalID, domain.RateLimitUsage{CallCount: 95}); err != nil {
+			if err := w.queue.SaveChannelRateLimit(w.ctx, w.page.RateLimitKey(), domain.RateLimitUsage{CallCount: 95}); err != nil {
 				w.t.Fatal(err)
 			}
 		}, answer: isOut, want: ends{status: failed, retryIn: 5 * time.Minute, code: 32, message: "Throttled: Channel rate-limit usage is 95% (threshold 80%), delayed 5m", handle: true}},
 		"over the limit, last attempt": {retries: 3, held: true, change: func(w *world) {
-			if err := w.queue.SaveChannelRateLimit(w.ctx, w.page.ExternalID, domain.RateLimitUsage{CallCount: 95}); err != nil {
+			if err := w.queue.SaveChannelRateLimit(w.ctx, w.page.RateLimitKey(), domain.RateLimitUsage{CallCount: 95}); err != nil {
 				w.t.Fatal(err)
 			}
 		}, answer: isOut, want: ends{status: failed, retries: 3, code: 32, message: "Throttled: Channel rate-limit usage is 95% (threshold 80%), delayed 5m", handle: true, notice: noticeUnknown}},
@@ -243,7 +243,7 @@ func TestAPollStoresTheUsage(t *testing.T) {
 		w.waiting(nil)
 		w.site.publish = reply(domain.PublishResult{Pending: true, FinalRateLimit: domain.RateLimitUsage{CallCount: 91}}, nil)
 		w.poll(w.healthy())
-		if usage, err := w.queue.GetChannelRateLimit(w.ctx, w.page.ExternalID); err != nil || usage.CallCount != 91 {
+		if usage, err := w.queue.GetChannelRateLimit(w.ctx, w.page.RateLimitKey()); err != nil || usage.CallCount != 91 {
 			t.Fatalf("usage %+v %v", usage, err)
 		}
 	})

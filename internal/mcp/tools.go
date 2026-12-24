@@ -202,7 +202,7 @@ func allTools() []Tool {
 			method: http.MethodGet, path: "/api/v1/channel-groups"},
 		{Name: "get_stats", Description: "Workspace publishing statistics (counts by status).",
 			method: http.MethodGet, path: "/api/v1/stats"},
-		{Name: "list_posts", Description: "List posts. Filter by status (DRAFT, SCHEDULED, PENDING_APPROVAL, REJECTED, QUEUED, PROCESSING, AWAITING_PLATFORM, FAILED, PUBLISHED, CANCELLED or ALL), channel, batch and a [from, to) window on scheduled_at (RFC3339). Limit default 50, max 500. AWAITING_PLATFORM means the platform has the post and is still processing it; PostPilot keeps asking for up to 24 hours. publication_unconfirmed=true means the post may already be public although it is not PUBLISHED: check the channel before anything else.",
+		{Name: "list_posts", Description: "List posts. Filter by status (DRAFT, SCHEDULED, PENDING_APPROVAL, REJECTED, QUEUED, PROCESSING, AWAITING_PLATFORM, FAILED, PUBLISHED, CANCELLED or ALL), channel, batch and a [from, to) window on scheduled_at (RFC3339). Limit default 50, max 500. AWAITING_PLATFORM means the platform has the post and is still processing it; PostPilot keeps asking for up to 24 hours. publication_unconfirmed=true means the post may already be public although it is not PUBLISHED: check the channel before anything else. publication_state=NOT_CONFIRMED means the platform never confirmed it: a person decides whether to ask it again or to send the post again (publish_now). waiting_until on a FAILED post means its platform takes no further post for now: it has not failed, and PostPilot tries again by itself at that time.",
 			method: http.MethodGet, path: "/api/v1/posts",
 			query: []string{"status", "channel_id", "batch_id", "from", "to", "limit", "offset"},
 			props: map[string]any{
@@ -228,11 +228,11 @@ func allTools() []Tool {
 
 		// ---- write ----
 		{Name: "create_post", Write: true,
-			Description: "Create a post on one or more channels. With scheduled_at it is scheduled; without it a draft is saved. It cannot publish immediately (use publish_now on the created post). " + mediaTypes + " Editors on approval-required groups land in PENDING_APPROVAL automatically.",
+			Description: "Create a post on one or more channels. With scheduled_at it is scheduled; without it a draft is saved. It cannot publish immediately (use publish_now on the created post). " + mediaTypes + " Editors on approval-required groups land in PENDING_APPROVAL automatically. A post with waiting_until is waiting for its platform: do not create it again.",
 			method:      http.MethodPost, path: "/api/v1/posts", body: []string{"channel_id", "channel_ids", "channel_group_id", "content", "link_url", "media_type", "media_urls", "comments", "scheduled_at", "max_retries", "submit_for_approval"},
 			props: postFields()},
 		{Name: "update_post", Write: true,
-			Description: "Edit a DRAFT, SCHEDULED, PENDING_APPROVAL or FAILED post (content, link, media, comments, schedule). A FAILED post returns to SCHEDULED only when a new scheduled_at is given. A post in PROCESSING or AWAITING_PLATFORM and a post with publication_unconfirmed=true are refused.",
+			Description: "Edit a DRAFT, SCHEDULED, PENDING_APPROVAL or FAILED post (content, link, media, comments, schedule). A FAILED post returns to SCHEDULED only when a new scheduled_at is given; one with waiting_until goes out at that time without any change. A post in PROCESSING or AWAITING_PLATFORM and a post with publication_unconfirmed=true are refused.",
 			method:      http.MethodPatch, path: "/api/v1/posts/{id}", pathArgs: []string{"id"},
 			body: []string{"scheduled_at", "content", "link_url", "media_type", "media_urls", "comments"},
 			props: map[string]any{
@@ -284,7 +284,7 @@ func allTools() []Tool {
 				"submit_for_approval":  boolean("Send into the approval queue."), "max_retries": integer("Retry budget."),
 			}, required: []string{"id", "scheduled_at"}},
 		{Name: "publish_now", Write: true, confirm: true,
-			Description: "PUBLISH A POST TO FACEBOOK RIGHT NOW. This is public and cannot be undone by this server. Only use when the user explicitly asked to publish immediately. With sync=true waits up to 50 seconds for the result; without a result yet, read the post again later instead of publishing again. A post in PROCESSING or AWAITING_PLATFORM is refused: it is already on its way. A post with publication_unconfirmed=true may already be public: it is sent again only with resend=true, after the user has checked the channel and asked for it.",
+			Description: "PUBLISH A POST TO FACEBOOK RIGHT NOW. This is public and cannot be undone by this server. Only use when the user explicitly asked to publish immediately. With sync=true waits up to 50 seconds for the result; without a result yet, read the post again later instead of publishing again. A post in PROCESSING or AWAITING_PLATFORM is refused: it is already on its way. A post with publication_unconfirmed=true may already be public: it is sent again only with resend=true, after the user has checked the channel and asked for it. With publication_state=NOT_CONFIRMED, publishing without resend only asks the platform again and sends nothing. An answer with waiting_until means the platform takes no post before that time: tell the user, do not try again before.",
 			method:      http.MethodPost, path: "/api/v1/posts/{id}/publish-now", pathArgs: []string{"id"},
 			query: []string{"sync", "resend"},
 			props: map[string]any{"id": str("Post id."), "sync": boolean("Wait for the publish result."), "resend": boolean("Send again a post that may already be public.")}, required: []string{"id"}},

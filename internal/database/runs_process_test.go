@@ -185,6 +185,9 @@ func (s *faultyStore) RenewRun(ctx context.Context, id, run string) error {
 func (s *faultyStore) SavePublishHandle(ctx context.Context, id, run, sealed string) error {
 	return throughErr(s.f, "SavePublishHandle", func() error { return s.real.SavePublishHandle(ctx, id, run, sealed) })
 }
+func (s *faultyStore) DropPublishHandle(ctx context.Context, id, run string) error {
+	return throughErr(s.f, "DropPublishHandle", func() error { return s.real.DropPublishHandle(ctx, id, run) })
+}
 func (s *faultyStore) MarkPostAwaiting(ctx context.Context, id, run string, first time.Duration) error {
 	return throughErr(s.f, "MarkPostAwaiting", func() error { return s.real.MarkPostAwaiting(ctx, id, run, first) })
 }
@@ -226,6 +229,7 @@ type site struct {
 	starts   int            // publications that were requested
 	public   []string       // ids of the posts that are public
 	open     map[string]int // publish_id -> questions asked; -1: the session has not been finished
+	stuck    string         // publish_id of a publication that is never confirmed
 	comments map[string]int // how often each comment was posted
 	notices  []string       // first line of each operator message
 	texts    []string       // whole messages
@@ -341,11 +345,11 @@ func (a *adapter) Publish(ctx context.Context, req domain.PublishRequest) (*doma
 	if err := request("Ask", func() { a.site.open[id]++; asked = a.site.open[id] }); err != nil {
 		return result, err
 	}
-	if asked < 2 {
+	if asked < 2 || id == a.site.stuck {
 		result.Pending = true
 		return result, nil
 	}
-	result.ExternalPostID = "ext-1"
+	result.ExternalPostID = a.site.public[len(a.site.public)-1]
 	return result, nil
 }
 

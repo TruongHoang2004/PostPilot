@@ -162,6 +162,9 @@ var runOperations = []runOperation{
 	{"SavePublishHandle", []string{domain.PostStatusProcessing, domain.PostStatusAwaitingPlatform}, func(ctx context.Context, s database.Store, id, run string) error {
 		return s.SavePublishHandle(ctx, id, run, "sealed again")
 	}},
+	{"DropPublishHandle", []string{domain.PostStatusProcessing}, func(ctx context.Context, s database.Store, id, run string) error {
+		return s.DropPublishHandle(ctx, id, run)
+	}},
 	{"MarkPostAwaiting", []string{domain.PostStatusProcessing, domain.PostStatusAwaitingPlatform}, func(ctx context.Context, s database.Store, id, run string) error {
 		return s.MarkPostAwaiting(ctx, id, run, time.Minute)
 	}},
@@ -242,6 +245,73 @@ func TestRunWritesCanBeRepeated(t *testing.T) {
 		}
 		if _, err := e.store.StartPost(e.ctx, post.ID, queued.PublishRun, "run-2"); !errors.Is(err, domain.ErrRunConflict) {
 			t.Fatalf("a run id was started twice: %v", err)
+		}
+	})
+}
+
+// A run that starts another publication gives the open one up. Because that may still come out, the post stays in doubt
+// until it is published.
+func TestDropPublishHandle(t *testing.T) {
+	onBothStores(t, func(t *testing.T, e *credEnv) {
+		post := e.duePost(e.page(), nil)
+		at := time.Now().UTC().Truncate(time.Second)
+		e.force(post.ID, domain.PostStatusProcessing, "asks", false)
+		e.hold(post.ID, "sealed")
+		if err := e.store.MarkPostFailedOrRetry(e.ctx, post.ID, "asks", domain.RunFailure{NewRun: "ended", RetryCount: 1, Code: 7, Message: domain.NotConfirmedMessage}); err != nil {
+			t.Fatal(err)
+		}
+		queued, err := e.store.QueuePost(e.ctx, post.ID, "ended", at)
+		if err != nil || queued.PublicationState() != domain.PublicationNotConfirmed {
+			t.Fatalf("queued %+v, %v", queued, err)
+		}
+		if started, err := e.store.StartPost(e.ctx, post.ID, queued.PublishRun, "run"); err != nil || !started.MayGiveUp() {
+			t.Fatalf("started %+v, %v", started, err)
+		}
+		for range 2 { // a repeated statement changes nothing more
+			if err := e.store.DropPublishHandle(e.ctx, post.ID, "run"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := e.read(post.ID); got.HasPublishHandle() || !got.OutcomeUnknown || got.Status != domain.PostStatusProcessing || got.PublishRun != "run" || got.LastErrorCode != 0 || got.LastErrorMessage != "" || got.RetryCount != 1 {
+			t.Fatalf("given up: %s", e.state(post.ID))
+		}
+		if err := e.store.MarkPostFailedOrRetry(e.ctx, post.ID, "run", domain.RunFailure{NewRun: "refused", RetryCount: 1, Message: "refused"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.read(post.ID); !got.Unconfirmed() || got.HasPublishHandle() || got.MayGiveUp() {
+			t.Fatalf("after a refusal: %s", e.state(post.ID))
+		}
+		if _, err := e.store.MarkPostPublished(e.ctx, post.ID, domain.Publication{Run: "refused", NewRun: "out", ExternalPostID: "v2", PublishedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.read(post.ID); got.Status != domain.PostStatusPublished || got.Unconfirmed() {
+			t.Fatalf("after it was published: %s", e.state(post.ID))
+		}
+	})
+}
+
+// Posts that wait for their platform are planned, not failed.
+func TestStatsOfWaitingPosts(t *testing.T) {
+	onBothStores(t, func(t *testing.T, e *credEnv) {
+		page, next := e.page(), time.Now().UTC().Add(time.Hour)
+		for _, end := range []domain.RunFailure{
+			{NextRetryAt: &next, Code: domain.ErrorCodeLimited}, // waits
+			{NextRetryAt: &next, Code: 2},                       // tried again after an error
+			{Code: domain.ErrorCodeLimited},                     // waited for too long
+		} {
+			post := e.duePost(page, nil)
+			e.force(post.ID, domain.PostStatusProcessing, "run", false)
+			if err := e.store.MarkPostFailedOrRetry(e.ctx, post.ID, "run", end); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := e.read(post.ID).WaitingUntil() != nil, end.NextRetryAt != nil && end.Code == domain.ErrorCodeLimited; got != want {
+				t.Fatalf("%+v: waits %t, want %t", end, got, want)
+			}
+		}
+		e.duePost(page, nil)
+		stats, err := e.store.GetSystemStats(e.ctx)
+		if err != nil || stats.ScheduledPosts != 2 || stats.FailedPosts != 2 || stats.QueuedPosts != 0 {
+			t.Fatalf("%+v, %v", stats, err)
 		}
 	})
 }

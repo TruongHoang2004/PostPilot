@@ -213,7 +213,7 @@ func (p *Processor) ProcessJob(ctx context.Context, job domain.PublishJobPayload
 	case p.passesOn(post, job):
 		return p.passOn(ctx, job)
 	default:
-		err = p.publish(ctx, post)
+		err = p.publish(ctx, post, job.Anew)
 	}
 	if errors.Is(err, domain.ErrRunConflict) {
 		p.logger.Info("Dropped a job that does not fit its post any more", "post_id", job.PostID, "status", post.Status)

@@ -19,6 +19,12 @@ type PublisherError interface {
 	IsRateLimited() bool
 }
 
+// OperatorError is an optional part of a PublisherError: what operators read about it, in the words of the adapter.
+// The text is shown as it is, so it is a fixed one and never quotes the platform.
+type OperatorError interface {
+	OperatorText() string
+}
+
 // ErrOutcomeUnknown: the adapter cannot tell whether the post is or will be public (a lost start, a handle the platform
 // forgot). The post is not sent again without a person's decision.
 var ErrOutcomeUnknown = errors.New("publication outcome unknown")
@@ -140,6 +146,8 @@ type PlatformDescriptor struct {
 	// SendsFiles: publishing moves the files of a post through this process, which can take many minutes. Such posts have
 	// a queue and workers of their own.
 	SendsFiles bool `json:"-"`
+	// HasLimits: errors of the adapter can carry a Limit. Only then the worker looks whether a post has to wait for one.
+	HasLimits bool `json:"-"`
 }
 
 // SupportsMediaType reports whether the platform can publish the given (normalized) media type.
@@ -229,6 +237,9 @@ func validateDescriptor(platform PlatformType, d PlatformDescriptor, a Publisher
 	}
 	if _, ok := a.(CommenterPort); ok != d.Comments {
 		return fmt.Errorf("descriptor declares comments=%t but the adapter implements CommenterPort=%t", d.Comments, ok)
+	}
+	if _, ok := a.(SharedQuota); ok && !d.HasLimits {
+		return errors.New("descriptor declares no limits but the adapter implements SharedQuota")
 	}
 	return nil
 }

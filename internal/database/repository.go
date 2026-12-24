@@ -80,6 +80,7 @@ type Store interface {
 	StartPost(ctx context.Context, postID, queued, run string) (*domain.Post, error)
 	RenewRun(ctx context.Context, postID, run string) error
 	SavePublishHandle(ctx context.Context, postID, run, sealed string) error
+	DropPublishHandle(ctx context.Context, postID, run string) error
 	MarkPostAwaiting(ctx context.Context, postID, run string, firstPoll time.Duration) error
 	ClaimPoll(ctx context.Context, lease time.Duration) (*domain.AwaitingPost, error)
 	PlanPoll(ctx context.Context, postID, run string, after time.Duration) error
@@ -1589,6 +1590,9 @@ func (s *PostgresStore) CreateMediaAsset(ctx context.Context, asset *domain.Medi
 	return asset, nil
 }
 
+// waitingPost is Post.WaitingUntil in SQL: such a post is planned, it has not failed.
+const waitingPost = "status = 'FAILED' AND last_error_code = 429 AND next_retry_at IS NOT NULL"
+
 func (s *PostgresStore) GetSystemStats(ctx context.Context) (*domain.SystemStats, error) {
 	if err := requireOrganization(ctx); err != nil {
 		return nil, err
@@ -1602,10 +1606,10 @@ func (s *PostgresStore) GetSystemStats(ctx context.Context) (*domain.SystemStats
 	SELECT
 		(SELECT COUNT(*)::text FROM channels WHERE organization_id = $1),
 		(SELECT COUNT(*)::text FROM channels WHERE organization_id = $1 AND token_status = 'ACTIVE' AND is_active = TRUE),
-		(SELECT COUNT(*)::text FROM posts WHERE organization_id = $1 AND status = 'SCHEDULED'),
+		(SELECT COUNT(*)::text FROM posts WHERE organization_id = $1 AND (status = 'SCHEDULED' OR (` + waitingPost + `))),
 		(SELECT COUNT(*)::text FROM posts WHERE organization_id = $1 AND status IN ('QUEUED', 'PROCESSING', 'AWAITING_PLATFORM')),
 		(SELECT COUNT(*)::text FROM posts WHERE organization_id = $1 AND status = 'PUBLISHED'),
-		(SELECT COUNT(*)::text FROM posts WHERE organization_id = $1 AND status = 'FAILED'),
+		(SELECT COUNT(*)::text FROM posts WHERE organization_id = $1 AND status = 'FAILED' AND NOT (` + waitingPost + `)),
 		(SELECT COUNT(*)::text FROM posts WHERE organization_id = $1 AND status = 'PENDING_APPROVAL'),
 		(SELECT COUNT(*)::text FROM posts WHERE organization_id = $1 AND status = 'REJECTED');`
 
@@ -2920,7 +2924,11 @@ func (m *InMemoryStore) GetSystemStats(ctx context.Context) (*domain.SystemStats
 		case domain.PostStatusPublished:
 			stats.PublishedPosts++
 		case domain.PostStatusFailed:
-			stats.FailedPosts++
+			if post.WaitingUntil() != nil {
+				stats.ScheduledPosts++
+			} else {
+				stats.FailedPosts++
+			}
 		case domain.PostStatusPendingApproval:
 			stats.PendingApprovalPosts++
 		case domain.PostStatusRejected:

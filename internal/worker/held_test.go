@@ -1,0 +1,623 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/TruongHoang2004/PostPilot/internal/domain"
+	"github.com/TruongHoang2004/PostPilot/internal/infra/redis"
+)
+
+// limitError is a refusal with a limit, or without one when wait is 0. text is what the adapter tells operators.
+type limitError struct {
+	stubPlatformError
+	limit domain.Limit
+	text  string
+}
+
+func (limitError) Error() string                          { return "no more today" }
+func (limitError) IsRetryable() bool                      { return true }
+func (e limitError) OperatorText() string                 { return e.text }
+func (e limitError) PublisherLimit() (domain.Limit, bool) { return e.limit, e.limit.Wait != 0 }
+
+func limitedFor(s domain.LimitScope, wait time.Duration) error {
+	return limitError{limit: domain.Limit{Scope: s, Wait: wait}}
+}
+
+// busyPlatform is a platform with limits. It counts the publications that were started and those that were continued.
+type busyPlatform struct {
+	name             domain.PlatformType
+	answer           func(domain.PublishRequest) (*domain.PublishResult, error)
+	started, resumed []string // channel external ids
+}
+
+func (p *busyPlatform) Platform() domain.PlatformType { return p.name }
+func (p *busyPlatform) Describe() domain.PlatformDescriptor {
+	return domain.PlatformDescriptor{Platform: p.name, DisplayName: "Busy" + string(p.name), AccountNoun: "Kênh", MediaTypes: []string{domain.MediaTypeNone}, HasLimits: true}
+}
+func (p *busyPlatform) Publish(_ context.Context, req domain.PublishRequest) (*domain.PublishResult, error) {
+	calls := &p.started
+	if len(req.Handle) > 0 {
+		calls = &p.resumed
+	}
+	*calls = append(*calls, req.Channel.ExternalID)
+	return p.answer(req)
+}
+func (*busyPlatform) VerifyToken(context.Context, string) (*domain.TokenHealthResult, error) {
+	return &domain.TokenHealthResult{IsValid: true}, nil
+}
+
+func (p *busyPlatform) refuse(err error) {
+	p.answer = func(domain.PublishRequest) (*domain.PublishResult, error) { return nil, err }
+}
+
+func (p *busyPlatform) accept() {
+	p.answer = func(domain.PublishRequest) (*domain.PublishResult, error) {
+		return &domain.PublishResult{ExternalPostID: "v1"}, nil
+	}
+}
+
+// sharingPlatform is a busyPlatform with a quota for all workspaces.
+type sharingPlatform struct {
+	*busyPlatform
+	share  int
+	period string
+	ends   time.Time
+}
+
+func (p *sharingPlatform) WorkspaceShare(time.Time) (int, string, time.Time) {
+	return p.share, p.period, p.ends
+}
+
+// limitFixture has two channels of A and one of B, and one Redis for all its processors.
+type limitFixture struct {
+	*messageFixture
+	a, b       *busyPlatform
+	a1, a2, b1 *domain.Channel
+	redis      *redis.Client
+}
+
+func newLimitFixture(t *testing.T) *limitFixture {
+	f := &limitFixture{messageFixture: newMessageFixture(t, noGraph(t)), a: &busyPlatform{name: "A"}, b: &busyPlatform{name: "B"}, redis: redis.NewInMemoryClient()}
+	f.a.accept()
+	f.b.accept()
+	f.use(t, f.a, f.b)
+	enc, _ := f.cipher.Encrypt("token")
+	connect := func(platform domain.PlatformType, id string) *domain.Channel {
+		ch, err := f.store.UpsertChannel(f.ctx, &domain.Channel{Platform: platform, ExternalID: id, Name: id, EncryptedAccessToken: enc, TokenStatus: domain.TokenStatusActive, IsActive: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ch
+	}
+	f.a1, f.a2, f.b1 = connect("A", "a1"), connect("A", "a2"), connect("B", "b1")
+	return f
+}
+
+func (f *limitFixture) use(t *testing.T, adapters ...domain.PublisherPort) {
+	t.Helper()
+	registry, err := domain.NewPublisherRegistry(adapters...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.registry = registry
+}
+
+func (f *limitFixture) limitedProcessor() *Processor {
+	return NewProcessor(f.cfg, f.store, f.redis, testCreds(f.store, f.cipher, f.registry), f.registry, f.notif, f.logger)
+}
+
+func (f *limitFixture) hold(t *testing.T, name string, until time.Time, reason string) {
+	t.Helper()
+	if err := f.redis.Hold(f.ctx, name, redis.Hold{Until: until, Reason: reason}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *limitFixture) wantHeld(t *testing.T, wait time.Duration, names ...string) {
+	t.Helper()
+	hold, err := f.redis.Held(f.ctx, names...)
+	if left := time.Until(hold.Until); err != nil || (wait == 0) != hold.Until.IsZero() || wait > 0 && (left > wait || left < wait-10*time.Second) {
+		t.Fatalf("%v held until %s, %v, want %s", names, hold.Until, err, wait)
+	}
+}
+
+// publish runs a new post of the channel once.
+func (f *limitFixture) publish(t *testing.T, channel *domain.Channel, change func(*domain.Post)) *domain.Post {
+	t.Helper()
+	f.channel = channel
+	return f.run(t, f.postIn(t, domain.PostStatusScheduled, 0, change))
+}
+
+// run runs a post once and returns it as it is then. f.texts holds what the operators read meanwhile.
+func (f *limitFixture) run(t *testing.T, post *domain.Post) *domain.Post {
+	t.Helper()
+	f.texts = nil
+	_ = f.limitedProcessor().ProcessPostByID(f.ctx, post.ID)
+	post, err := f.store.GetPostByID(f.ctx, post.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return post
+}
+
+// ended is a new post of the channel whose last run ended like this.
+func (f *limitFixture) ended(t *testing.T, channel *domain.Channel, end domain.RunFailure, handle domain.PublishHandle, change func(*domain.Post)) *domain.Post {
+	t.Helper()
+	f.channel = channel
+	post := f.postIn(t, domain.PostStatusQueued, 0, change)
+	if _, err := f.store.StartPost(f.ctx, post.ID, post.PublishRun, "earlier"); err != nil {
+		t.Fatal(err)
+	}
+	if handle != nil {
+		sealed, err := testCreds(f.store, f.cipher, f.registry).SealHandle(f.ctx, post, handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.store.SavePublishHandle(f.ctx, post.ID, "earlier", sealed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.store.MarkPostFailedOrRetry(f.ctx, post.ID, "earlier", end); err != nil {
+		t.Fatal(err)
+	}
+	return post
+}
+
+// wantWaiting checks that the post waits, and what operators read about it; reason "": nothing.
+func (f *limitFixture) wantWaiting(t *testing.T, post *domain.Post, wait time.Duration, reason string) {
+	t.Helper()
+	if at := post.WaitingUntil(); at == nil || post.RetryCount != 0 || post.OutcomeUnknown {
+		t.Fatalf("the post does not wait: %s, retries %d, code %d, next %v, %q", post.Status, post.RetryCount, post.LastErrorCode, post.NextRetryAt, post.LastErrorMessage)
+	}
+	if left := time.Until(*post.NextRetryAt); left > wait+time.Second || left < wait-10*time.Second {
+		t.Fatalf("tried again in %s, want %s", left, wait)
+	}
+	var want []string
+	if reason != "" {
+		want = []string{waitingText(post.ChannelName, reason, *post.NextRetryAt)}
+	}
+	if !slices.Equal(f.texts, want) {
+		t.Fatalf("operators read %q, want %q", f.texts, want)
+	}
+}
+
+func waitingText(channel, reason string, until time.Time) string {
+	return fmt.Sprintf("⏳ Tạm hoãn · %s\nLý do: %s\nThử lại lúc %s", channel, reason, until.UTC().Add(7*time.Hour).Format("15:04, 02/01"))
+}
+
+const limitOfA = "đã chạm giới hạn của BusyA"
+
+func dueAgo(ago time.Duration) func(*domain.Post) {
+	return func(p *domain.Post) { p.ScheduledAt = time.Now().UTC().Add(-ago) }
+}
+
+func TestRefusedByALimit(t *testing.T) {
+	const h = time.Hour
+	for _, tc := range []struct {
+		name        string
+		scope       domain.LimitScope
+		asked, wait time.Duration
+		told        bool
+	}{
+		{"account, short", domain.LimitChannel, 10 * time.Minute, 10 * time.Minute, false},
+		{"account, long", domain.LimitChannel, 4 * h, 4 * h, true},
+		{"application", domain.LimitPlatform, 5*h + 20*time.Minute, 5*h + 20*time.Minute, true},
+		{"no wait at all", domain.LimitChannel, time.Nanosecond, time.Minute, false},
+		{"a negative wait", domain.LimitPlatform, -h, time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLimitFixture(t)
+			reason := ""
+			if tc.told {
+				reason = "hết lượt hôm nay"
+			}
+			f.a.refuse(limitError{limit: domain.Limit{Scope: tc.scope, Wait: tc.asked}, text: "hết lượt hôm nay"})
+			post := f.publish(t, f.a1, nil)
+			f.wantWaiting(t, post, tc.wait, reason)
+			if post.LastErrorMessage != "hết lượt hôm nay (no more today)" {
+				t.Errorf("stored %q", post.LastErrorMessage)
+			}
+
+			f.a.accept()
+			f.wantWaiting(t, f.publish(t, f.a1, nil), tc.wait, reason)
+			other, started := f.publish(t, f.a2, nil), []string{"a1", "a2"}
+			if tc.scope == domain.LimitPlatform {
+				f.wantWaiting(t, other, tc.wait, reason)
+				started = started[:1]
+			} else if other.Status != domain.PostStatusPublished {
+				t.Fatalf("another account waits: %s %s", other.Status, other.LastErrorMessage)
+			}
+			if got := f.publish(t, f.b1, nil); got.Status != domain.PostStatusPublished {
+				t.Fatalf("another platform waits: %s %s", got.Status, got.LastErrorMessage)
+			}
+			if !slices.Equal(f.a.started, started) {
+				t.Fatalf("asked %v, want %v", f.a.started, started)
+			}
+		})
+	}
+}
+
+// A platform that does not tell how long its limit lasts is asked less and less often. The others wait for a minute only.
+func TestRefusedAgainAndAgain(t *testing.T) {
+	for _, tc := range []struct{ late, wait time.Duration }{
+		{20 * time.Second, time.Minute}, {2 * time.Minute, 2 * time.Minute}, {25 * time.Minute, 25 * time.Minute}, {2 * time.Hour, time.Hour}, {22 * time.Hour, time.Hour},
+	} {
+		t.Run(tc.late.String(), func(t *testing.T) {
+			f := newLimitFixture(t)
+			f.a.refuse(limitedFor(domain.LimitChannel, time.Second))
+			post, told := f.publish(t, f.a1, dueAgo(tc.late)), ""
+			if tc.late+tc.wait > time.Hour {
+				told = limitOfA
+			}
+			f.wantWaiting(t, post, tc.wait, told)
+			f.wantHeld(t, time.Minute, channelHold(*f.a1))
+		})
+	}
+}
+
+// The operators hear once about a post that waits, as soon as that is for more than an hour after it was due.
+func TestToldOnce(t *testing.T) {
+	const m = time.Minute
+	for _, tc := range []struct {
+		name      string
+		due       time.Duration // ago
+		last      time.Duration // the time of the last try after the post was due; 0: this is the first one
+		code      int
+		wait      time.Duration
+		wantsText bool
+	}{
+		{name: "59 minutes", due: 2 * m, wait: 57 * m},
+		{name: "61 minutes", due: 2 * m, wait: 59 * m, wantsText: true},
+		{name: "one short wait after another", due: 25 * m, last: 25 * m, code: 429, wait: m},
+		{name: "the short waits add up", due: 35 * m, last: 35 * m, code: 429, wait: m, wantsText: true},
+		{name: "told before", due: 90 * m, last: 80 * m, code: 429, wait: 3 * time.Hour},
+		{name: "told before, tried in vain meanwhile", due: 90 * m, last: 80 * m, code: 503, wait: 3 * time.Hour, wantsText: true},
+		{name: "a person has pressed the button", due: 0, last: 5 * time.Hour, code: 429, wait: 5 * time.Hour, wantsText: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLimitFixture(t)
+			f.a.refuse(limitedFor(domain.LimitChannel, tc.wait))
+			f.channel = f.a1
+			post := f.postIn(t, domain.PostStatusScheduled, 0, dueAgo(tc.due))
+			if tc.last > 0 {
+				next := time.Now().UTC().Add(tc.last - tc.due)
+				post = f.ended(t, f.a1, domain.RunFailure{NextRetryAt: &next, Code: tc.code}, nil, dueAgo(tc.due))
+			}
+			reason := ""
+			if tc.wantsText {
+				reason = limitOfA
+			}
+			f.wantWaiting(t, f.run(t, post), max(tc.wait, min(tc.due, time.Hour)), reason)
+		})
+	}
+}
+
+// A wait longer than a day would never fit into the 24 hours, so it ends the post.
+func TestLimitBeyondTheDay(t *testing.T) {
+	f := newLimitFixture(t)
+	f.a.refuse(limitedFor(domain.LimitChannel, 72*time.Hour))
+	post := f.publish(t, f.a1, nil)
+	f.wantAttempt(t, post.ID, attempt{status: "FAILED", code: 429, message: "no more today",
+		texts: []string{"❌ Đăng lỗi · a1\nKhâu: Kiểm tra nội dung\nLý do: " + limitOfA}})
+	f.wantHeld(t, 24*time.Hour, channelHold(*f.a1))
+	if post.WaitingUntil() != nil {
+		t.Fatal("a post that has failed for good waits")
+	}
+}
+
+// A post waits for at most 24 hours after it was due. Then, and where the due scan would never take it again, it fails.
+func TestHowLongAPostWaits(t *testing.T) {
+	const final = "❌ Đăng lỗi · a1\nKhâu: Kiểm tra kết nối Kênh\nLý do: hết lượt hôm nay"
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name    string
+		change  func(*domain.Post)
+		retries int
+		earlier *domain.RunFailure
+		waits   bool
+		tail    string
+	}{
+		{name: "tried again just within the day", change: dueAgo(21*time.Hour + 59*time.Minute), waits: true},
+		{name: "tried again after more than a day", change: dueAgo(22*time.Hour + time.Minute)},
+		{name: "due long ago, approved an hour ago", waits: true, change: func(p *domain.Post) {
+			at := now.Add(-time.Hour)
+			p.ScheduledAt, p.ReviewedAt, p.ReviewedBy = now.Add(-48*time.Hour), &at, "someone"
+		}},
+		{name: "approved before it was due", change: func(p *domain.Post) {
+			at := now.Add(-48 * time.Hour)
+			p.ScheduledAt, p.ReviewedAt, p.ReviewedBy = now.Add(-23*time.Hour), &at, "someone"
+		}},
+		{name: "no attempt left", retries: 3, tail: "\nĐã thử 3 lần"},
+		{name: "unknown outcome before", earlier: &domain.RunFailure{RetryCount: 1, OutcomeUnknown: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLimitFixture(t)
+			f.hold(t, channelHold(*f.a1), now.Add(2*time.Hour), "hết lượt hôm nay")
+			f.channel = f.a1
+			post := f.postIn(t, domain.PostStatusScheduled, tc.retries, tc.change)
+			if tc.earlier != nil {
+				post = f.ended(t, f.a1, *tc.earlier, nil, tc.change)
+			}
+			got := f.run(t, post)
+			if len(f.a.started) != 0 {
+				t.Fatal("the platform was asked")
+			}
+			if tc.waits {
+				f.wantWaiting(t, got, 2*time.Hour, "hết lượt hôm nay")
+				return
+			}
+			if got.NextRetryAt != nil || got.Status != domain.PostStatusFailed || !slices.Equal(f.texts, []string{final + tc.tail}) {
+				t.Fatalf("the post did not end: %s, next %v, %q", got.Status, got.NextRetryAt, f.texts)
+			}
+		})
+	}
+}
+
+// While its channel is held a post costs nothing: its token is not even read. A post the platform has taken goes on, and
+// a disconnected channel is reported at once.
+func TestHeldChannel(t *testing.T) {
+	f := newLimitFixture(t)
+	f.hold(t, channelHold(*f.a1), time.Now().Add(30*time.Minute), "kênh đầy")
+	working, broken := *f.a1, *f.a1
+	broken.EncryptedAccessToken = "not a token"
+	if _, err := f.store.UpsertChannel(f.ctx, &broken); err != nil {
+		t.Fatal(err)
+	}
+	post := f.publish(t, f.a1, nil)
+	f.wantWaiting(t, post, 30*time.Minute, "")
+	if want := "kênh đầy (Throttled: BusyA takes no further post until " + post.NextRetryAt.UTC().Format(time.RFC3339) + ")"; post.LastErrorMessage != want {
+		t.Errorf("stored %q, want %q", post.LastErrorMessage, want)
+	}
+
+	if _, err := f.store.UpsertChannel(f.ctx, &working); err != nil {
+		t.Fatal(err)
+	}
+	open := f.ended(t, f.a1, domain.RunFailure{RetryCount: 1}, domain.PublishHandle{"session": "a session of the platform"}, nil)
+	if got := f.run(t, open); got.Status != domain.PostStatusPublished || !slices.Equal(f.a.resumed, []string{"a1"}) || len(f.a.started) != 0 {
+		t.Fatalf("%s; continued %v, started %v", got.Status, f.a.resumed, f.a.started)
+	}
+
+	if err := f.store.UpdateChannelTokenStatus(f.ctx, f.a1.ID, domain.TokenStatusExpired, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.publish(t, f.a1, nil); got.LastErrorCode != 190 || got.NextRetryAt != nil || len(f.texts) != 1 {
+		t.Fatalf("disconnected: code %d, next %v, %q", got.LastErrorCode, got.NextRetryAt, f.texts)
+	}
+}
+
+// Facebook declares no limits: its posts are not looked up in Redis, and nothing there can stop them.
+func TestPlatformWithoutLimitsIsNeverHeld(t *testing.T) {
+	f := newLimitFixture(t)
+	f.use(t, stubPlatform{errors.New("asked")})
+	enc, _ := f.cipher.Encrypt("token")
+	channel, err := f.store.UpsertChannel(f.ctx, &domain.Channel{Platform: "TESTPLAT", ExternalID: "s1", Name: "s1", EncryptedAccessToken: enc, TokenStatus: domain.TokenStatusActive, IsActive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.hold(t, channelHold(*channel), time.Now().Add(time.Hour), "")
+	f.hold(t, platformHold(*channel), time.Now().Add(time.Hour), "")
+	if post := f.publish(t, channel, nil); post.WaitingUntil() != nil {
+		t.Fatalf("the post waits: %s", post.LastErrorMessage)
+	}
+}
+
+// A limit after the platform has taken the post lets only this one wait. It uses up no attempt, and the next try goes on
+// with the same publication.
+func TestLimitOfAnOpenPublication(t *testing.T) {
+	f := newLimitFixture(t)
+	busy := limitedFor(domain.LimitPlatform, 5*time.Hour)
+	f.a.answer = func(req domain.PublishRequest) (*domain.PublishResult, error) {
+		if len(req.Handle) == 0 {
+			if err := req.SaveHandle(domain.PublishHandle{"session": "a session of the platform"}); err != nil {
+				return nil, err
+			}
+		}
+		return nil, busy
+	}
+	post := f.publish(t, f.a1, nil)
+	f.wantWaiting(t, post, 5*time.Hour, limitOfA)
+	f.wantHeld(t, 0, platformHold(*f.a1), channelHold(*f.a1))
+	if !post.HasPublishHandle() {
+		t.Fatal("the publication is forgotten")
+	}
+	f.a.accept()
+	if got := f.run(t, post); got.Status != domain.PostStatusPublished || !slices.Equal(f.a.resumed, []string{"a1"}) || !slices.Equal(f.a.started, []string{"a1"}) {
+		t.Fatalf("%s; started %v, continued %v", got.Status, f.a.started, f.a.resumed)
+	}
+
+	// Too late: nobody knows what the platform makes of what it has.
+	f.a.refuse(busy)
+	late := f.run(t, f.ended(t, f.a1, domain.RunFailure{RetryCount: 1}, domain.PublishHandle{"session": "s"}, dueAgo(20*time.Hour)))
+	if want := []string{"⚠️ Chưa rõ đã đăng hay chưa · a1\nLý do: " + limitOfA + "\nKiểm tra Kênh trước khi đăng lại"}; !slices.Equal(f.texts, want) || late.NextRetryAt != nil || !late.HasPublishHandle() || late.RetryCount != 1 {
+		t.Fatalf("operators read %q, next %v, retries %d", f.texts, late.NextRetryAt, late.RetryCount)
+	}
+}
+
+// A publication that the platform has given up because of a limit is started again when the limit is over.
+func TestLimitThatEndsAPublication(t *testing.T) {
+	f := newLimitFixture(t)
+	f.a.answer = func(req domain.PublishRequest) (*domain.PublishResult, error) {
+		return &domain.PublishResult{Dead: true}, limitedFor(domain.LimitChannel, 3*time.Hour)
+	}
+	post := f.run(t, f.ended(t, f.a1, domain.RunFailure{}, domain.PublishHandle{"session": "s"}, nil))
+	f.wantWaiting(t, post, 3*time.Hour, limitOfA)
+	f.wantHeld(t, 3*time.Hour, channelHold(*f.a1))
+	if post.HasPublishHandle() {
+		t.Fatal("the dead publication is kept")
+	}
+	if err := f.redis.Release(f.ctx, channelHold(*f.a1)); err != nil {
+		t.Fatal(err)
+	}
+	f.a.accept()
+	if got := f.run(t, post); got.Status != domain.PostStatusPublished || !slices.Equal(f.a.started, []string{"a1"}) {
+		t.Fatalf("%s; started %v", got.Status, f.a.started)
+	}
+}
+
+// A limited error without a limit is an ordinary one.
+func TestLimitedErrorWithoutALimit(t *testing.T) {
+	f := newLimitFixture(t)
+	f.a.refuse(limitedFor(domain.LimitChannel, 0))
+	post := f.publish(t, f.a1, nil)
+	f.wantAttempt(t, post.ID, attempt{status: "FAILED", retries: 1, next: time.Minute, code: 7, message: "no more today"})
+}
+
+const shareOfA = "workspace đã dùng hết lượt đăng BusyA hôm nay"
+
+func TestWorkspaceShare(t *testing.T) {
+	f := newLimitFixture(t)
+	quota := &sharingPlatform{busyPlatform: f.a, share: 3, period: "2026-12-25", ends: time.Now().Add(3 * time.Hour)}
+	f.use(t, quota, f.b)
+	f.a.refuse(errors.New("refused")) // the platform counts it, so it counts here
+	if post := f.publish(t, f.a1, nil); post.WaitingUntil() != nil {
+		t.Fatal("an ordinary refusal lets the post wait")
+	}
+	f.a.accept()
+	open := f.ended(t, f.a1, domain.RunFailure{RetryCount: 1}, domain.PublishHandle{"session": "s"}, nil)
+	if got := f.run(t, open); got.Status != domain.PostStatusPublished {
+		t.Fatalf("continuing: %s", got.Status) // counts nothing
+	}
+	for range 2 {
+		if post := f.publish(t, f.a1, nil); post.Status != domain.PostStatusPublished {
+			t.Fatalf("within the share: %s %s", post.Status, post.LastErrorMessage)
+		}
+	}
+	post := f.publish(t, f.a2, nil)
+	f.wantWaiting(t, post, 3*time.Hour, shareOfA)
+	if want := shareOfA + " (Throttled: the workspace has used up its share of BusyA until " + quota.ends.UTC().Format(time.RFC3339) + ")"; post.LastErrorMessage != want {
+		t.Errorf("stored %q, want %q", post.LastErrorMessage, want)
+	}
+	open = f.ended(t, f.a1, domain.RunFailure{RetryCount: 1}, domain.PublishHandle{"session": "s"}, nil)
+	if got := f.run(t, open); got.Status != domain.PostStatusPublished {
+		t.Fatalf("an open publication waits for the share: %s", got.Status)
+	}
+	if post := f.publish(t, f.b1, nil); post.Status != domain.PostStatusPublished {
+		t.Fatalf("a platform without a shared quota: %s", post.Status)
+	}
+	f.wantHeld(t, 0, platformHold(*f.a1), channelHold(*f.a2)) // other workspaces go on
+
+	stranger := domain.WithTenantContext(context.Background(), &domain.TenantContext{OrganizationID: "11111111-1111-4111-8111-111111111111"})
+	enc, _ := f.cipher.Encrypt("token")
+	theirs, err := f.store.UpsertChannel(stranger, &domain.Channel{OrganizationID: "11111111-1111-4111-8111-111111111111", Platform: "A", ExternalID: "x1", Name: "x1", EncryptedAccessToken: enc, TokenStatus: domain.TokenStatusActive, IsActive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := f.ctx
+	f.ctx = stranger
+	if post := f.publish(t, theirs, nil); post.Status != domain.PostStatusPublished {
+		t.Fatalf("another workspace: %s %s", post.Status, post.LastErrorMessage)
+	}
+	f.ctx = ctx
+
+	quota.period, quota.ends = "2026-12-26", time.Now().Add(27*time.Hour)
+	if post := f.publish(t, f.a1, nil); post.Status != domain.PostStatusPublished {
+		t.Fatalf("the next period: %s %s", post.Status, post.LastErrorMessage)
+	}
+}
+
+// Without Redis nothing is held and nothing is counted, and the platform decides for itself.
+func TestLimitsWithoutRedis(t *testing.T) {
+	f := newLimitFixture(t)
+	f.redis = redis.NewClient("127.0.0.1:1", "", 0)
+	f.use(t, &sharingPlatform{busyPlatform: f.a, share: 0, period: "p", ends: time.Now().Add(time.Hour)}, f.b)
+	post := f.publish(t, f.a1, nil)
+	if post.Status != domain.PostStatusPublished {
+		t.Fatalf("%s %s", post.Status, post.LastErrorMessage)
+	}
+	f.a.refuse(limitedFor(domain.LimitPlatform, 2*time.Hour))
+	f.wantWaiting(t, f.publish(t, f.a1, nil), 2*time.Hour, limitOfA)
+}
+
+// What a person who wants a post published now can and cannot change.
+func TestAskAgain(t *testing.T) {
+	ends := time.Unix(time.Now().Add(3*time.Hour).Unix(), 0).UTC()
+	for _, tc := range []struct {
+		name     string
+		channel  bool // held
+		platform bool
+		used     int // of a share of 2
+		handle   bool
+		anew     bool
+		want     *Wait
+		released bool
+	}{
+		{name: "nothing is held", released: true},
+		{name: "channel", channel: true, released: true},
+		{name: "platform", channel: true, platform: true, want: &Wait{ends, "hết lượt hôm nay"}},
+		{name: "one left", channel: true, used: 1, released: true},
+		{name: "share used", channel: true, used: 2, want: &Wait{ends, shareOfA}},
+		{name: "open publication", channel: true, platform: true, used: 2, handle: true},
+		{name: "open publication given up", channel: true, handle: true, anew: true, released: true},
+		{name: "open publication given up, platform", channel: true, platform: true, handle: true, anew: true, want: &Wait{ends, "hết lượt hôm nay"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLimitFixture(t)
+			f.use(t, &sharingPlatform{busyPlatform: f.a, share: 2, period: "p", ends: ends})
+			if tc.channel {
+				f.hold(t, channelHold(*f.a1), time.Now().Add(5*time.Hour), "kênh")
+			}
+			if tc.platform {
+				f.hold(t, platformHold(*f.a1), ends, "hết lượt hôm nay")
+			}
+			for range tc.used {
+				if _, err := f.redis.CountShare(f.ctx, "A:p:"+f.a1.OrganizationID, time.Hour); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var handle domain.PublishHandle
+			if tc.handle {
+				handle = domain.PublishHandle{"session": "s"}
+			}
+			post, err := f.store.GetPostByID(f.ctx, f.ended(t, f.a1, domain.RunFailure{}, handle, nil).ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := f.limitedProcessor().AskAgain(f.ctx, post, tc.anew)
+			if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+			if hold, _ := f.redis.Held(f.ctx, channelHold(*f.a1)); hold.Until.IsZero() != (tc.released || !tc.channel) {
+				t.Fatalf("the channel is held until %s", hold.Until)
+			}
+			if n, _ := f.redis.Share(f.ctx, "A:p:"+f.a1.OrganizationID); n != tc.used {
+				t.Fatalf("asking has used the share: %d", n)
+			}
+		})
+	}
+	t.Run("without Redis", func(t *testing.T) {
+		f := newLimitFixture(t)
+		f.redis = redis.NewClient("127.0.0.1:1", "", 0)
+		f.use(t, &sharingPlatform{busyPlatform: f.a, share: 2, period: "p", ends: ends})
+		f.channel = f.a1
+		if got := f.limitedProcessor().AskAgain(f.ctx, f.postIn(t, domain.PostStatusScheduled, 0, nil), false); got != nil {
+			t.Fatalf("got %+v", got)
+		}
+	})
+}
+
+func TestPollPause(t *testing.T) {
+	p := newLimitFixture(t).limitedProcessor()
+	for _, tc := range []struct {
+		waited time.Duration
+		err    error
+		want   time.Duration
+	}{
+		{0, nil, 30 * time.Second},
+		{0, errors.New("anything"), 30 * time.Second},
+		{0, limitedFor(domain.LimitChannel, time.Second), 30 * time.Second},
+		{0, limitedFor(domain.LimitChannel, 5*time.Minute), 5 * time.Minute},
+		{0, limitedFor(domain.LimitPlatform, 9*time.Hour), time.Hour},
+		{2 * time.Hour, limitedFor(domain.LimitChannel, 5*time.Minute), 10 * time.Minute},
+		{2 * time.Hour, limitedFor(domain.LimitChannel, 0), 10 * time.Minute},
+		{0, fmt.Errorf("status: %w", limitedFor(domain.LimitChannel, 5*time.Minute)), 5 * time.Minute},
+	} {
+		if got := p.pollPause(tc.waited, tc.err); got != tc.want {
+			t.Errorf("after %s, %v: %s, want %s", tc.waited, tc.err, got, tc.want)
+		}
+	}
+}

@@ -81,7 +81,7 @@ Worker tự phục hồi mỗi phút, không cần sửa tay trong database:
 | `QUEUED`, job bị mất | 10 phút | Đẩy lại job |
 | `QUEUED`, trễ hơn 24 giờ | 10 phút | `FAILED`, cảnh báo ở khâu "Hàng đợi"; chưa gửi gì, có thể đăng lại |
 
-Khi nhận "Chưa rõ đã đăng hay chưa": mở kênh và tìm bài. Bài **chưa** có thì bấm *Đăng lại* (hoặc `publish-now?resend=true`). Bài **đã** có thì huỷ bài trong PostPilot; huỷ không gỡ bài trên kênh. Ai đã gửi lại hoặc huỷ: xem audit log (`POST_RESEND`, `POST_CANCEL`).
+Khi nhận "Chưa rõ đã đăng hay chưa": mở kênh và tìm bài. Bài **chưa** có thì bấm *Đăng lại* (hoặc `publish-now?resend=true`). Bài **đã** có thì huỷ bài trong PostPilot; huỷ không gỡ bài trên kênh. Nếu có nút *Kiểm tra lại*: nút đó chỉ hỏi nền tảng, không gửi gì; *Đăng lại* cũng hỏi trước và chỉ gửi bài mới khi nền tảng vẫn không xác nhận. Ai đã gửi lại hoặc huỷ: xem audit log (`POST_RESEND`, `POST_CANCEL`).
 
 Xem các bài này:
 ```bash
@@ -98,6 +98,21 @@ docker exec -it fbposter-postgres psql -U fbposter -d fb_autoposter -c \
 Bài đứng yên ở `AWAITING_PLATFORM` thường do kênh mất kết nối: kết nối lại kênh trong 24 giờ thì PostPilot hỏi tiếp. Lỗi `publish handle could not be decrypted` nghĩa là `TOKEN_ENCRYPTION_KEY` không phải khoá đã mã hoá bài; đặt lại đúng khoá thì bài chạy tiếp.
 
 Log `The post is on the platform twice` hoặc `could not be stored` (mức ERROR) kèm id của nền tảng: cần đối chiếu bằng tay.
+
+## Bài tạm hoãn vì giới hạn của nền tảng
+
+Studio hiện *Tạm hoãn* kèm giờ thử lại. Không cần làm gì: bài tự đăng khi nền tảng nhận lại. Phải chờ hơn 1 giờ thì Telegram báo một lần cho mỗi đợt chờ; quá 24 giờ kể từ giờ hẹn thì bài hỏng hẳn và có cảnh báo.
+
+```bash
+docker exec -it fbposter-postgres psql -U fbposter -d fb_autoposter -c \
+  "SELECT id, channel_id, next_retry_at, last_error_message FROM posts WHERE status = 'FAILED' AND last_error_code = 429 AND next_retry_at IS NOT NULL ORDER BY next_retry_at;"
+docker exec -it fbposter-redis redis-cli --scan --pattern 'postpilot:hold:*'
+```
+
+Đã xử lý xong nguyên nhân (ví dụ được tăng hạn mức) mà không muốn chờ:
+
+* Một kênh: bấm *Đăng ngay* ở một bài của kênh đó.
+* Cả nền tảng: `DEL postpilot:hold:platform:<NỀN TẢNG>` trong Redis, rồi bấm *Đăng ngay*.
 
 ## Worker không đọc được tệp đã tải lên
 

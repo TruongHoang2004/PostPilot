@@ -197,12 +197,12 @@ func (p *Processor) ask(ctx context.Context, awaiting *domain.AwaitingPost) (ann
 			if end.err != nil {
 				p.logger.Warn("The platform was asked in vain", "post_id", r.post.ID, "error", end.err)
 			}
-			if err := p.store.PlanPoll(ctx, r.post.ID, r.id, pollDelay(awaiting.Waited)); err != nil {
+			if err := p.store.PlanPoll(ctx, r.post.ID, r.id, p.pollPause(awaiting.Waited, end.err)); err != nil {
 				p.logger.Warn("Next question not planned; it follows when the claim lapses", "post_id", r.post.ID, "error", err)
 			}
 			return nil
 		}
-		end = &ending{store: domain.RunFailure{RetryCount: r.attempt, Message: "outcome unknown: " + errNotConfirmed.Error()},
+		end = &ending{store: domain.RunFailure{RetryCount: r.attempt, Message: domain.NotConfirmedMessage},
 			err: errNotConfirmed, alert: alertUnknown, reason: errNotConfirmed}
 	}
 	p.recordSteps(ctx, r, outcome)

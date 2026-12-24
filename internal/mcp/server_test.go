@@ -253,3 +253,20 @@ func TestLoginFailureDoesNotLeakCredentials(t *testing.T) {
 		t.Errorf("expected tool error, got %s", out.String())
 	}
 }
+
+// An assistant that reads a waiting post as failed would create it again.
+func TestToolsExplainWaitingPosts(t *testing.T) {
+	explained := 0
+	for _, tool := range allTools() {
+		switch tool.Name {
+		case "list_posts", "create_post", "update_post", "publish_now":
+			explained++
+			if !strings.Contains(tool.Description, "waiting_until") {
+				t.Errorf("%s does not name waiting_until", tool.Name)
+			}
+		}
+	}
+	if explained != 4 {
+		t.Errorf("found %d of 4 tools", explained)
+	}
+}

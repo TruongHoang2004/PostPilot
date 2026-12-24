@@ -231,10 +231,15 @@ func isPlanned(status string) bool {
 	return status == PostStatusScheduled || status == PostStatusQueued || status == PostStatusProcessing || status == PostStatusAwaitingPlatform
 }
 
+func willGoOut(p Post) bool { return isPlanned(p.Status) || p.WaitingUntil() != nil }
+
 // postTime is when a post went (or will go) out.
 func postTime(p Post) time.Time {
 	if p.Status == PostStatusPublished && p.PublishedAt != nil {
 		return *p.PublishedAt
+	}
+	if at := p.WaitingUntil(); at != nil {
+		return *at
 	}
 	return p.ScheduledAt
 }
@@ -312,17 +317,17 @@ func EvaluatePageHealth(in PageHealthInput) PageHealthReport {
 			case age < 14*24*time.Hour:
 				r.PublishedPrev7d++
 			}
-		case p.Status == PostStatusFailed:
+		case p.Status == PostStatusFailed && p.WaitingUntil() == nil:
 			r.Days[i].Failed++
 			if p.LastErrorCode == ErrorCodeSpamBlock {
 				r.SpamBlocks++
 			}
-		case isPlanned(p.Status) && !t.Before(now.Add(-time.Hour)):
+		case willGoOut(p) && !t.Before(now.Add(-time.Hour)):
 			r.Days[i].Planned++
 		default:
 			continue
 		}
-		if (p.Status == PostStatusPublished || isPlanned(p.Status)) && t.After(now.Add(-7*24*time.Hour)) {
+		if (p.Status == PostStatusPublished || willGoOut(p)) && t.After(now.Add(-7*24*time.Hour)) {
 			times = append(times, t)
 		}
 	}
@@ -412,7 +417,7 @@ func EvaluatePageHealth(in PageHealthInput) PageHealthReport {
 	type key struct{ date, kind, value string }
 	others := map[key][]Post{}
 	for _, o := range in.OtherPosts {
-		if o.ChannelID == in.Channel.ID || !(o.Status == PostStatusPublished || isPlanned(o.Status)) {
+		if o.ChannelID == in.Channel.ID || !(o.Status == PostStatusPublished || willGoOut(o)) {
 			continue
 		}
 		d := day(postTime(o))
@@ -427,7 +432,7 @@ func EvaluatePageHealth(in PageHealthInput) PageHealthReport {
 	}
 	seen := map[string]bool{}
 	for _, p := range in.Posts {
-		if !(p.Status == PostStatusPublished || isPlanned(p.Status)) {
+		if !(p.Status == PostStatusPublished || willGoOut(p)) {
 			continue
 		}
 		d := day(postTime(p))

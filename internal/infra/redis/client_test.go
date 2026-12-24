@@ -2,6 +2,7 @@ package redis
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -147,6 +148,144 @@ func onBoth(t *testing.T, test func(t *testing.T, c *Client)) {
 		_, c := newServer(t)
 		test(t, c)
 	})
+}
+
+func TestHold(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *Client) {
+		ctx := t.Context()
+		in := func(after time.Duration, reason string) Hold {
+			return Hold{Until: time.Unix(time.Now().Add(after).Unix(), 0).UTC(), Reason: reason}
+		}
+		want := func(want Hold, names ...string) {
+			t.Helper()
+			if got, err := c.Held(ctx, names...); err != nil || got != want {
+				t.Fatalf("%v: %+v, %v, want %+v", names, got, err, want)
+			}
+		}
+		hold := func(name string, h Hold) {
+			t.Helper()
+			if err := c.Hold(ctx, name, h); err != nil {
+				t.Fatal(err)
+			}
+		}
+		long, short := in(time.Hour, "đã hết lượt hôm nay"), in(30*time.Minute, "")
+		want(Hold{}, "a")
+		hold("a", long)
+		want(long, "a")
+		want(Hold{}, "b")
+		hold("a", short) // the last word counts
+		want(short, "a")
+		hold("b", long)
+		want(long, "a", "nothing", "b")
+		want(long, "b", "a")
+
+		if err := c.Release(ctx, "b"); err != nil {
+			t.Fatal(err)
+		}
+		want(short, "b", "a")
+		if err := c.Release(ctx, "nothing"); err != nil {
+			t.Fatal(err)
+		}
+
+		hold("c", in(-time.Second, "over"))
+		want(Hold{}, "c")
+		hold("d", in(2*time.Second, "soon over"))
+		time.Sleep(2100 * time.Millisecond)
+		want(Hold{}, "d")
+	})
+}
+
+func TestCountShare(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *Client) {
+		var wait sync.WaitGroup
+		seen := make([]bool, 21)
+		var mu sync.Mutex
+		for range 20 {
+			wait.Add(1)
+			go func() {
+				defer wait.Done()
+				n, err := c.CountShare(t.Context(), "a", time.Hour)
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil || n < 1 || n > 20 || seen[n] {
+					t.Errorf("count %d, %v", n, err)
+					return
+				}
+				seen[n] = true
+			}()
+		}
+		wait.Wait()
+		if n, err := c.CountShare(t.Context(), "b", time.Hour); err != nil || n != 1 {
+			t.Fatalf("another counter starts at %d, %v", n, err)
+		}
+		for name, want := range map[string]int{"a": 20, "b": 1, "c": 0} {
+			if n, err := c.Share(t.Context(), name); err != nil || n != want {
+				t.Errorf("share %s was used %d times, %v, want %d", name, n, err, want)
+			}
+		}
+	})
+}
+
+// Whatever is written into the shared Redis gets an end.
+func TestHoldsAndSharesExpire(t *testing.T) {
+	s, c := newServer(t)
+	if err := c.Hold(t.Context(), "channel:1", Hold{Until: time.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := c.CountShare(t.Context(), "clips", 48*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, want := range map[string]time.Duration{"postpilot:hold:channel:1": time.Minute, "postpilot:share:clips": 48 * time.Hour} {
+		left := time.Until(s.ends[key])
+		if left > want+time.Second || left < want-10*time.Second {
+			t.Errorf("%s ends in %s, want %s", key, left, want)
+		}
+	}
+	if len(s.values) != 2 || s.values["postpilot:share:clips"] != "3" {
+		t.Fatalf("stored %v", s.values)
+	}
+}
+
+func TestHoldsAndSharesReportFailures(t *testing.T) {
+	s, c := newServer(t)
+	s.values["postpilot:hold:a"] = "soon"
+	if _, err := c.Held(t.Context(), "a"); err == nil {
+		t.Error("a value that is no time: no error")
+	}
+	s.values["postpilot:share:a"] = "many"
+	if _, err := c.CountShare(t.Context(), "a", time.Hour); err == nil {
+		t.Error("counting a value that is no number: no error")
+	}
+	if _, err := c.Share(t.Context(), "a"); err == nil {
+		t.Error("reading a value that is no number: no error")
+	}
+	s.mu.Lock()
+	s.refuse = "OOM command not allowed when used memory > 'maxmemory'."
+	s.mu.Unlock()
+	gone := NewClient("127.0.0.1:1", "", 0)
+	for name, client := range map[string]*Client{"refused": c, "down": gone} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		if err := client.Hold(ctx, "b", Hold{Until: time.Now().Add(time.Hour)}); err == nil {
+			t.Errorf("%s: Hold: no error", name)
+		}
+		if hold, err := client.Held(ctx, "b"); err == nil || !hold.Until.IsZero() {
+			t.Errorf("%s: Held: %+v, %v", name, hold, err)
+		}
+		if err := client.Release(ctx, "b"); err == nil {
+			t.Errorf("%s: Release: no error", name)
+		}
+		if n, err := client.Share(ctx, "b"); err == nil || n != 0 {
+			t.Errorf("%s: Share: %d, %v", name, n, err)
+		}
+		if n, err := client.CountShare(ctx, "b", time.Hour); err == nil || n != 0 {
+			t.Errorf("%s: CountShare: %d, %v", name, n, err)
+		}
+		cancel()
+	}
 }
 
 func TestQueues(t *testing.T) {

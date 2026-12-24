@@ -19,6 +19,8 @@ type run struct {
 	attempt int // the number of this attempt, from 1
 
 	handle  domain.PublishHandle // what is stored of the open publication; empty: none
+	moved   bool                 // this run has changed it: the publication goes on
+	anew    bool                 // the stored publication is to be given up right before another one starts
 	unsaved bool                 // the last SaveHandle failed
 	secrets secrets
 }
@@ -30,6 +32,7 @@ const (
 	alertNone alert = iota
 	alertFailed
 	alertUnknown
+	alertWaiting // the platform does not take the post for a longer time
 )
 
 // ending is how a run ends without a published post.
@@ -44,6 +47,7 @@ type ending struct {
 	// The publication stays open at the platform, which can be asked about it later: store ends a run, a poll asks again.
 	open    bool
 	pending bool  // open, and the platform has everything: the run ends in AWAITING_PLATFORM
+	refused bool  // open, but the platform refuses to go on with it or to say more, and would again
 	lost    error // open, but this call has found the channel disconnected
 }
 
@@ -86,9 +90,9 @@ func persist(ctx context.Context, write func(context.Context) error) error {
 var errNotRecorded = errors.New("the result of publishing could not be recorded")
 
 // publish runs the post once, from the run it is queued in to a stored outcome. ctx ends only when the process has to
-// stop. domain.ErrRunConflict means that the post was started or changed by someone else, ErrNotStarted that it is still
-// QUEUED.
-func (p *Processor) publish(ctx context.Context, queued *domain.Post) error {
+// stop. anew: if the platform still does not confirm a publication that a person may give up, another one is started.
+// domain.ErrRunConflict means that the post was started or changed by someone else, ErrNotStarted that it is still QUEUED.
+func (p *Processor) publish(ctx context.Context, queued *domain.Post, anew bool) error {
 	// Before the start, so that a post whose channel cannot be read stays QUEUED instead of being cut.
 	channel, err := p.store.GetChannelByID(ctx, queued.ChannelID)
 	if err != nil {
@@ -113,28 +117,87 @@ func (p *Processor) publish(ctx context.Context, queued *domain.Post) error {
 	stopRenewing := p.renew(running, r, alive, cut)
 	defer stopRenewing()
 
-	publisher, token, end := p.prepare(running, r)
+	end, err := p.attempt(ctx, running, r, stopRenewing)
+	if anew && end != nil && end.answered() && r.stuck() && running.Err() == nil {
+		r.handle, r.anew = nil, true
+		end, err = p.attempt(ctx, running, r, stopRenewing)
+	}
 	if end == nil {
-		outcome, err := p.call(running, r, publisher, token)
-		if isPublished(outcome) {
-			stopRenewing()
-			rec, err := p.storePublished(ctx, r, outcome.ExternalPostID) // first of all: a process that ends now would lose it
-			p.recordUsage(ctx, r, outcome)
-			p.recordSteps(ctx, r, outcome)
-			if rec.Changed {
-				p.announce(ctx, r, publisher, token, outcome.ExternalPostID, commentsHeld(rec, err))
-			}
-			return err
-		}
-		p.recordUsage(ctx, r, outcome)
-		p.recordSteps(ctx, r, outcome)
-		end = p.judge(running, r, outcome, err)
+		return err
 	}
 	stopRenewing()
-	if end.pending {
+	switch {
+	case r.stuck() && !end.store.DropHandle:
+		learntNothing(r, end)
+	case end.pending:
 		return p.await(ctx, r)
+	case end.refused && end.store.NextRetryAt == nil:
+		end.store.Message = domain.NotConfirmedBecause(end.store.Message)
 	}
 	return p.fail(ctx, r, end)
+}
+
+// attempt calls the platform once: about the open publication, or to start one. A post that came out is stored and
+// announced, and err says whether that worked. Otherwise the ending is how the run ends.
+func (p *Processor) attempt(ctx, running context.Context, r *run, stopRenewing func()) (end *ending, err error) {
+	publisher, token, end := p.prepare(running, r)
+	if end == nil && r.anew {
+		end = p.giveUp(running, r)
+	}
+	if end != nil {
+		return end, nil
+	}
+	outcome, err := p.call(running, r, publisher, token)
+	if isPublished(outcome) {
+		stopRenewing()
+		rec, err := p.storePublished(ctx, r, outcome.ExternalPostID) // first of all: a process that ends now would lose it
+		p.recordUsage(ctx, r, outcome)
+		p.recordSteps(ctx, r, outcome)
+		if rec.Changed {
+			p.announce(ctx, r, publisher, token, outcome.ExternalPostID, commentsHeld(rec, err))
+		}
+		return nil, err
+	}
+	p.recordUsage(ctx, r, outcome)
+	p.recordSteps(ctx, r, outcome)
+	return p.judge(running, r, outcome, err), nil
+}
+
+// stuck reports whether the run works on a publication that a person may give up, and that has not gone on since.
+func (r *run) stuck() bool { return r.post.MayGiveUp() && !r.moved }
+
+// answered reports whether the platform has been asked about the open publication and does not confirm it. A dead one that
+// ended because of a limit does not count: another one would meet the limit too, so the post waits.
+func (e *ending) answered() bool {
+	_, limited := limitOf(e.err)
+	return e.pending || e.refused || e.store.DropHandle && !limited
+}
+
+// giveUp forgets the open publication. It is the last step before another one starts: whatever stops the run earlier
+// leaves the post as it was.
+func (p *Processor) giveUp(ctx context.Context, r *run) *ending {
+	err := ctx.Err()
+	if err == nil {
+		storing, cancel := p.outliving(ctx)
+		defer cancel()
+		err = persist(storing, func(ctx context.Context) error { return p.store.DropPublishHandle(ctx, r.post.ID, r.id) })
+	}
+	if err != nil {
+		return &ending{store: domain.RunFailure{Message: err.Error()}, err: err, alert: alertUnknown, reason: errInterrupted}
+	}
+	r.post.EncryptedPublishHandle, r.post.OutcomeUnknown = "", true
+	return nil
+}
+
+// learntNothing ends a question about a publication that only a person can go on with: the post stays as it was.
+func learntNothing(r *run, end *ending) {
+	end.store = domain.RunFailure{RetryCount: r.post.RetryCount, Message: r.post.LastErrorMessage}
+	if end.pending {
+		end.err, end.reason = errNotConfirmed, errNotConfirmed
+	}
+	if end.alert != alertFailed {
+		end.alert = alertUnknown
+	}
 }
 
 func isPublished(outcome *domain.PublishResult) bool {
@@ -202,7 +265,7 @@ func (p *Processor) prepare(ctx context.Context, r *run) (domain.PublisherPort, 
 	if !r.channel.IsUsable() {
 		return nil, "", blocked(190, fmt.Sprintf("channel %s (%s) is inactive or token status is %s", r.channel.Name, r.channel.ExternalID, r.channel.TokenStatus), errChannelDisconnected)
 	}
-	usage, _ := p.redis.GetChannelRateLimit(ctx, r.channel.ExternalID)
+	usage, _ := p.redis.GetChannelRateLimit(ctx, r.channel.RateLimitKey())
 	if usage.MaxPercent() >= p.cfg.RateLimitThresholdPercent {
 		end := blocked(32, fmt.Sprintf("Throttled: Channel rate-limit usage is %d%% (threshold %d%%), delayed 5m", usage.MaxPercent(), p.cfg.RateLimitThresholdPercent), errThrottled)
 		if r.post.RetryCount < r.post.MaxRetries && !r.post.OutcomeUnknown {
@@ -219,18 +282,33 @@ func (p *Processor) prepare(ctx context.Context, r *run) (domain.PublisherPort, 
 		end.err = err
 		return nil, "", end
 	}
-	// Before the token, so that a wrong key does not cost the channel its connection.
-	if err := p.openHandle(ctx, r); err != nil {
-		return nil, "", p.stillOpen(ctx, r, nil, &ending{store: domain.RunFailure{RetryCount: r.attempt, Message: err.Error()}, err: err})
+	if !r.anew {
+		// Before the token, so that a wrong key does not cost the channel its connection.
+		if err := p.openHandle(ctx, r); err != nil {
+			return nil, "", p.stillOpen(ctx, r, nil, &ending{store: domain.RunFailure{RetryCount: r.attempt, Message: err.Error()}, err: err})
+		}
 	}
-	if len(r.handle) == 0 && publisher.Describe().OwnMediaOnly { // otherwise the platform has taken the post already, and may not need its files any more
-		if err := p.checkMedia(ctx, r.post); err != nil {
-			return nil, "", p.withoutMedia(r, err)
+	starts, desc := len(r.handle) == 0, publisher.Describe() // otherwise the platform has taken the post already, and may not need its files any more
+	if starts {
+		if desc.HasLimits {
+			if end := p.held(ctx, r); end != nil {
+				return nil, "", end
+			}
+		}
+		if desc.OwnMediaOnly {
+			if err := p.checkMedia(ctx, r.post); err != nil {
+				return nil, "", p.withoutMedia(r, err)
+			}
 		}
 	}
 	token, err := p.creds.AccessToken(ctx, &r.channel)
 	if err != nil {
 		return nil, "", p.withoutCredential(r, err)
+	}
+	if starts {
+		if end := p.overShare(ctx, r, publisher); end != nil {
+			return nil, "", end
+		}
 	}
 	return publisher, token, nil
 }
@@ -269,7 +347,7 @@ func (p *Processor) recordUsage(ctx context.Context, r *run, outcome *domain.Pub
 	}
 	ctx, cancel := p.outliving(ctx)
 	defer cancel()
-	_ = p.redis.SaveChannelRateLimit(ctx, r.channel.ExternalID, outcome.FinalRateLimit)
+	_ = p.redis.SaveChannelRateLimit(ctx, r.channel.RateLimitKey(), outcome.FinalRateLimit)
 	_ = p.store.UpdateChannelRateLimit(ctx, r.channel.ID, outcome.FinalRateLimit)
 }
 
@@ -318,7 +396,7 @@ func (p *Processor) judge(running context.Context, r *run, outcome *domain.Publi
 			err = errEmptyResult
 		}
 	}
-	end := &ending{store: domain.RunFailure{RetryCount: r.attempt, Message: err.Error()},
+	end := &ending{store: domain.RunFailure{RetryCount: r.attempt, Message: storedReason(err)},
 		err: err, alert: alertFailed, stage: failedStage(outcome), tried: r.attempt, reason: err}
 	var platErr domain.PublisherError
 	switch {
@@ -328,6 +406,9 @@ func (p *Processor) judge(running context.Context, r *run, outcome *domain.Publi
 		return &ending{open: true, pending: true}
 	case dead: // nothing came out and nothing will: another attempt starts a new publication
 		end.store.DropHandle = true
+		if limit, ok := limitOf(err); ok {
+			return p.limited(running, r, limit, end)
+		}
 		if errors.As(err, &platErr) {
 			end.store.Code = platErr.ErrorCode()
 			if platErr.IsRetryable() {
@@ -352,9 +433,13 @@ func (p *Processor) judge(running context.Context, r *run, outcome *domain.Publi
 
 // unknown ends an attempt after which the post may be public: it is not sent again without a person's decision.
 func unknown(running context.Context, r *run, err error) *ending {
-	end := &ending{store: domain.RunFailure{RetryCount: r.attempt, Message: "outcome unknown: " + err.Error(), OutcomeUnknown: true, DropHandle: true}, err: err, alert: alertUnknown}
-	if running.Err() != nil {
+	end := &ending{store: domain.RunFailure{RetryCount: r.attempt, Message: "outcome unknown: " + storedReason(err), OutcomeUnknown: true, DropHandle: true}, err: err, alert: alertUnknown}
+	var own domain.OperatorError
+	switch {
+	case running.Err() != nil:
 		end.reason = errInterrupted
+	case errors.As(err, &own):
+		end.reason = err // the platform's adapter knows more than that the answer was not clear
 	}
 	return end
 }
@@ -363,6 +448,11 @@ func unknown(running context.Context, r *run, err error) *ending {
 // post twice. platErr is the platform's refusal, if there was one.
 func (p *Processor) stillOpen(running context.Context, r *run, platErr domain.PublisherError, end *ending) *ending {
 	end.open = true
+	if limit, ok := limitOf(end.err); ok {
+		// Only this post waits: whether the platform takes other publications is another question.
+		end.alert = alertUnknown
+		return p.waitUntil(r, end, p.notAtOnce(r, p.limitEnd(limit)), p.limitText(r, end.err))
+	}
 	if platErr != nil {
 		end.store.Code = platErr.ErrorCode()
 		if platErr.IsTokenInvalid() {
@@ -375,6 +465,7 @@ func (p *Processor) stillOpen(running context.Context, r *run, platErr domain.Pu
 				return end
 			}
 		}
+		end.refused = !platErr.IsTokenInvalid() && !platErr.IsRetryable()
 	}
 	end.alert, end.reason = alertUnknown, nil
 	if running.Err() != nil {
@@ -401,6 +492,9 @@ func (p *Processor) tokenRefused(running context.Context, r *run) error {
 
 // refused ends an attempt the platform has answered with an error.
 func (p *Processor) refused(running context.Context, r *run, outcome *domain.PublishResult, platErr domain.PublisherError, end *ending) *ending {
+	if limit, ok := limitOf(end.err); ok {
+		return p.limited(running, r, limit, end)
+	}
 	end.store.Code = platErr.ErrorCode()
 	retryable := platErr.IsRetryable()
 	if platErr.IsTokenInvalid() {
@@ -456,6 +550,8 @@ func (p *Processor) fail(ctx context.Context, r *run, end *ending) error {
 		p.notifyFailed(telling, r.post, r.channel, end.stage, end.tried, end.reason)
 	case alertUnknown:
 		p.notifyUnknown(telling, r.post, r.channel, end.reason)
+	case alertWaiting:
+		p.notifyWaiting(telling, r.post, r.channel, end.reason, *end.store.NextRetryAt)
 	}
 	return end.err
 }

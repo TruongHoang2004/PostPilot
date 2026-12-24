@@ -137,7 +137,7 @@ func TestDuplicateJobs(t *testing.T) {
 			job := w.queued(a)
 			run := w.freeze(a, job, accepted)
 			before := w.state(post.ID)
-			if err := w.queue.SaveChannelRateLimit(w.ctx, w.page.ExternalID, domain.RateLimitUsage{CallCount: 95}); err != nil {
+			if err := w.queue.SaveChannelRateLimit(w.ctx, w.page.RateLimitKey(), domain.RateLimitUsage{CallCount: 95}); err != nil {
 				t.Fatal(err)
 			}
 			if err := b.ProcessJob(w.ctx, job); err != nil || w.state(post.ID) != before {
@@ -164,7 +164,7 @@ func TestDuplicateJobs(t *testing.T) {
 		t.Run("the post waits for approval again", func(t *testing.T) { // case E
 			w := newWorld(t)
 			post, p := w.duePost(w.page, nil), w.healthy()
-			if err := w.queue.SaveChannelRateLimit(w.ctx, w.page.ExternalID, domain.RateLimitUsage{CallCount: 95}); err != nil {
+			if err := w.queue.SaveChannelRateLimit(w.ctx, w.page.RateLimitKey(), domain.RateLimitUsage{CallCount: 95}); err != nil {
 				t.Fatal(err)
 			}
 			job := w.queued(p)
@@ -178,7 +178,7 @@ func TestDuplicateJobs(t *testing.T) {
 			if err := p.ProcessJob(w.ctx, job); err != nil || w.state(post.ID) != before {
 				t.Fatalf("%v, the post became %s", err, w.state(post.ID))
 			}
-			if err := w.queue.DeleteChannelRateLimit(w.ctx, w.page.ExternalID); err != nil {
+			if err := w.queue.DeleteChannelRateLimit(w.ctx, w.page.RateLimitKey()); err != nil {
 				t.Fatal(err)
 			}
 			for range 3 {
@@ -339,7 +339,7 @@ func TestResendOfAnUnconfirmedPost(t *testing.T) {
 					return stepWith(accept(), nil)
 				}
 				if tc.throttled {
-					if err := w.queue.SaveChannelRateLimit(w.ctx, w.page.ExternalID, domain.RateLimitUsage{CallCount: 95}); err != nil {
+					if err := w.queue.SaveChannelRateLimit(w.ctx, w.page.RateLimitKey(), domain.RateLimitUsage{CallCount: 95}); err != nil {
 						t.Fatal(err)
 					}
 				}

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -99,6 +100,33 @@ const (
 	RecoveredLateUnknownMessage = "outcome unknown: stuck in the queue for more than 24 hours after an earlier attempt"
 )
 
+// PublicationState is what PostPilot knows about a publication that is open at the platform, beyond the status of the post.
+type PublicationState string
+
+// PublicationNotConfirmed: the platform had 24 hours, or refuses to say more. Only a person can go on: they have it asked
+// again, or have the post sent again.
+const PublicationNotConfirmed PublicationState = "NOT_CONFIRMED"
+
+// The state is read from the last error, which a question that brings nothing new leaves as it is.
+const (
+	notConfirmed        = "outcome unknown: not confirmed"
+	NotConfirmedMessage = notConfirmed + " within 24 hours"
+)
+
+// NotConfirmedBecause is the last error of a post whose platform refuses to say what became of the publication.
+func NotConfirmedBecause(refusal string) string { return notConfirmed + ": " + refusal }
+
+// PublicationState returns "" when there is nothing to add to the status.
+func (p *Post) PublicationState() PublicationState {
+	if p.HasPublishHandle() && !p.IsTerminal() && strings.HasPrefix(p.LastErrorMessage, notConfirmed) {
+		return PublicationNotConfirmed
+	}
+	return ""
+}
+
+// MayGiveUp reports whether a person may have the post sent again although a publication is open: waiting does not help.
+func (p *Post) MayGiveUp() bool { return p.PublicationState() == PublicationNotConfirmed }
+
 // Job is the queue message for the run the post is queued in.
 func (p *Post) Job(now time.Time) PublishJobPayload {
 	return PublishJobPayload{OrganizationID: p.OrganizationID, PostID: p.ID, ChannelID: p.ChannelID, QueueTier: p.QueueTier,
@@ -135,11 +163,13 @@ func (p *Post) Unconfirmed() bool {
 	return p.MayBePublic() && (p.Status == PostStatusFailed || p.Status == PostStatusQueued)
 }
 
-// MarshalJSON adds publication_unconfirmed, so that no response can carry an outdated value of it.
+// MarshalJSON adds what follows from other fields, so that no response can carry an outdated value of it.
 func (p Post) MarshalJSON() ([]byte, error) {
 	type plain Post
 	return json.Marshal(struct {
 		plain
-		PublicationUnconfirmed bool `json:"publication_unconfirmed"`
-	}{plain(p), p.Unconfirmed()})
+		PublicationUnconfirmed bool             `json:"publication_unconfirmed"`
+		PublicationState       PublicationState `json:"publication_state,omitempty"`
+		WaitingUntil           *time.Time       `json:"waiting_until,omitempty"`
+	}{plain(p), p.Unconfirmed(), p.PublicationState(), p.WaitingUntil()})
 }

@@ -49,7 +49,7 @@ func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
 		if rawTok, err := s.cipher.Decrypt(channels[i].EncryptedAccessToken); err == nil {
 			channels[i].MaskedToken = crypto.MaskToken(rawTok)
 		}
-		if usage, err := s.redis.GetChannelRateLimit(ctx, channels[i].ExternalID); err == nil && usage.MaxPercent() > 0 {
+		if usage, err := s.redis.GetChannelRateLimit(ctx, channels[i].RateLimitKey()); err == nil && usage.MaxPercent() > 0 {
 			channels[i].RateLimitCallCount = usage.CallCount
 			channels[i].RateLimitTotalTime = usage.TotalTime
 			channels[i].RateLimitTotalCPU = usage.TotalCPUTime
@@ -256,7 +256,7 @@ func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if channel.ExternalID != "" {
-		_ = s.redis.DeleteChannelRateLimit(ctx, channel.ExternalID)
+		_ = s.redis.DeleteChannelRateLimit(ctx, channel.RateLimitKey())
 	}
 
 	s.logger.Info("Channel deleted successfully", "channel_id", channelID, "name", channel.Name, "platform", channel.Platform)

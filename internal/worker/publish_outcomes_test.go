@@ -180,16 +180,18 @@ func TestFacebookAnswersThatAreCut(t *testing.T) {
 	}
 	long := `{"id":"321_654","more":"` + strings.Repeat("x", 9<<20) + `"}`
 	published := attempt{status: "PUBLISHED", texts: []string{"✅ Đã đăng · Shop A\nhttps://facebook.com/321_654"}, logs: []string{"PUBLISH_FEED 200 0"}}
+	unclear := attempt{status: "FAILED", retries: 1, unknown: true, message: "outcome unknown: publisher returned empty result without error",
+		logs: []string{"PUBLISH_FEED 200 0"}, texts: []string{"⚠️ Chưa rõ đã đăng hay chưa · Shop A\nLý do: Facebook không trả lời rõ ràng\nKiểm tra Page trước khi đăng lại"}}
 	for name, tc := range map[string]struct {
 		graph graphFunc
 		want  attempt
 	}{
 		"complete, cut afterwards": {broken(200, `{"id":"321_654"}`), published},
+		// Until limits came, any length was read: an answer of Facebook has a few hundred bytes.
 		"9 MiB": {func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(long))}, nil
-		}, published},
-		"200, cut in the middle": {broken(200, `{"id":"321_6`), attempt{status: "FAILED", retries: 1, unknown: true, message: "outcome unknown: publisher returned empty result without error",
-			logs: []string{"PUBLISH_FEED 200 0"}, texts: []string{"⚠️ Chưa rõ đã đăng hay chưa · Shop A\nLý do: Facebook không trả lời rõ ràng\nKiểm tra Page trước khi đăng lại"}}},
+		}, unclear},
+		"200, cut in the middle": {broken(200, `{"id":"321_6`), unclear},
 		"400, cut in the middle": {broken(400, `{"error":{"message":"no perm`), attempt{status: "FAILED", retries: 1, message: "meta graph api error (http=400, code=0, subcode=0, type=, trace=): unexpected error from meta graph api",
 			logs: []string{"PUBLISH_FEED 400 0"}, texts: []string{"❌ Đăng lỗi · Shop A\nKhâu: Đăng bài viết\nLý do: unexpected error from meta graph api (mã 0)"}}},
 	} {

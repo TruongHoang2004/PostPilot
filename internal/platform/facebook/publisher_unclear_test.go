@@ -18,6 +18,15 @@ type transport func(*http.Request) (*http.Response, error)
 
 func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+type endless struct{}
+
+func (endless) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	return len(p), nil
+}
+
 func graphReply(status int, body string) (*http.Response, error) {
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 }
@@ -109,6 +118,11 @@ func TestOnlyThePublishingRequestCanBeUnclear(t *testing.T) {
 					return nil, &net.OpError{Op: "dial", Err: errors.New("connection refused")}
 				}, nothing},
 				"answered without id": {func(func()) (*http.Response, error) { return graphReply(200, `{"success":true}`) }, withoutID},
+				"answered without end": {func(func()) (*http.Response, error) {
+					resp, err := graphReply(200, "")
+					resp.Body = io.NopCloser(io.MultiReader(strings.NewReader(strings.TrimSuffix(good, "}")+`,"more":"`), endless{}))
+					return resp, err
+				}, withoutID},
 				"stopped after it": {func(cancel func()) (*http.Response, error) {
 					cancel()
 					return graphReply(200, good)
