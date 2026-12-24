@@ -42,6 +42,9 @@ func (s *PostgresStore) updatePost(ctx context.Context, query string, args ...an
 	if err != nil {
 		return 0, err
 	}
+	if err := ctx.Err(); err != nil {
+		return 0, err // the commit would not be sent
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("%w: %w", domain.ErrMaybeStored, err)
 	}

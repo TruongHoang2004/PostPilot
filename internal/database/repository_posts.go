@@ -228,6 +228,19 @@ func (s *PostgresStore) QueryPosts(ctx context.Context, q domain.PostQuery) ([]d
 	return list, rows.Err()
 }
 
+// commitCreated commits the creation of posts, of which first is one. When the answer to the commit is lost but the post
+// is there, it is created: told of an error, a person would create it again, and recovery publishes the first one.
+func (s *PostgresStore) commitCreated(ctx context.Context, tx *sql.Tx, first *domain.Post) error {
+	err := tx.Commit()
+	if err == nil {
+		return nil
+	}
+	if _, readErr := s.GetPostByID(ctx, first.ID); readErr == nil {
+		return nil
+	}
+	return err
+}
+
 // CreatePostsBatch inserts an optional batch record and all posts in one transaction (all-or-nothing).
 func (s *PostgresStore) CreatePostsBatch(ctx context.Context, batch *domain.PostBatch, posts []*domain.Post) ([]*domain.Post, error) {
 	if err := requireOrganization(ctx); err != nil {
@@ -306,7 +319,7 @@ func (s *PostgresStore) CreatePostsBatch(ctx context.Context, batch *domain.Post
 		}
 		enrichPostChannel(post, channels[post.ChannelID])
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitCreated(ctx, tx, posts[0]); err != nil {
 		return nil, err
 	}
 	return posts, nil

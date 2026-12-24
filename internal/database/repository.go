@@ -469,7 +469,7 @@ func (s *PostgresStore) CreatePost(ctx context.Context, post *domain.Post) (*dom
 	if err := insertPost(ctx, tx, post); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitCreated(ctx, tx, post); err != nil {
 		return nil, err
 	}
 	enrichPostChannel(post, channel)

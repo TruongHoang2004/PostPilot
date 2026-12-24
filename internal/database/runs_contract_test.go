@@ -663,12 +663,28 @@ func TestPostgresPostIsCreatedWholeOrNotAtAll(t *testing.T) {
 			t.Fatal("the comment was stored")
 		}
 		none("a comment failed")
-		db := sql.OpenDB(lossy{committed: false})
-		t.Cleanup(func() { db.Close() })
-		if _, err := database.NewPostgresStore(db).CreatePost(e.ctx, draft()); err == nil {
-			t.Fatal("the commit failed, the post counts as created")
+		for _, committed := range []bool{false, true} {
+			db := sql.OpenDB(lossy{committed})
+			t.Cleanup(func() { db.Close() })
+			store := database.NewPostgresStore(db)
+			one, err := store.CreatePost(e.ctx, draft())
+			if (err == nil) != committed {
+				t.Fatalf("committed %v: %v", committed, err)
+			}
+			several, err := store.CreatePostsBatch(e.ctx, nil, []*domain.Post{draft(), draft()})
+			if (err == nil) != committed {
+				t.Fatalf("committed %v: %v", committed, err)
+			}
+			if !committed {
+				none("the commit failed")
+				continue
+			}
+			for _, p := range append(several, one) {
+				if got := e.read(p.ID); got.Status != domain.PostStatusQueued || got.PublishRun != p.PublishRun {
+					t.Fatalf("stored %s", e.state(p.ID))
+				}
+			}
 		}
-		none("the commit failed")
 	})
 }
 
