@@ -18,15 +18,15 @@ func TestBothProcessesWaitForTheCredentialService(t *testing.T) {
 			t.Fatal(err)
 		}
 		rest := string(source)
+		if n := strings.Count(rest, "credentials.New("); n != 1 {
+			t.Errorf("cmd/%s builds %d credential services, want one", name, n)
+		}
 		for _, step := range steps {
 			_, after, ok := strings.Cut(rest, step)
 			if !ok {
 				t.Fatalf("cmd/%s: %q is missing or out of order", name, step)
 			}
 			rest = after
-		}
-		if strings.Contains(rest, "credentials.New(") {
-			t.Errorf("cmd/%s builds more than one credential service", name)
 		}
 	}
 }
