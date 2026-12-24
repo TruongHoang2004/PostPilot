@@ -17,8 +17,8 @@ import (
 )
 
 // These tests pin how a Facebook attempt ends: everything stored on the post, its publish logs and the operator
-// message. They were written against the code before runs existed. A "U4:" comment marks a cell that asynchronous
-// publishing changes on purpose, with the new value; every other cell must stay exactly as it is.
+// message. They were first written against the code before runs existed (see run.go) and kept what did not change on
+// purpose.
 
 // graphFunc is a transport that can also fail without an answer.
 type graphFunc func(*http.Request) (*http.Response, error)
@@ -43,6 +43,7 @@ type attempt struct {
 	next    time.Duration
 	code    int
 	message string
+	unknown bool
 	texts   []string
 	logs    []string // "action http code"
 }
@@ -53,7 +54,8 @@ func (f *messageFixture) wantAttempt(t *testing.T, id string, want attempt) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := attempt{status: post.Status, retries: post.RetryCount, code: post.LastErrorCode, message: post.LastErrorMessage, texts: f.texts}
+	got := attempt{status: post.Status, retries: post.RetryCount, code: post.LastErrorCode, unknown: post.OutcomeUnknown, texts: f.texts,
+		message: strings.TrimSuffix(post.LastErrorMessage, " (Client.Timeout exceeded while awaiting headers)")} // net/http adds it in most runs only
 	if post.NextRetryAt != nil {
 		got.next = time.Until(*post.NextRetryAt).Round(10 * time.Second)
 	}
@@ -102,6 +104,7 @@ func TestFacebookAttemptOutcomes(t *testing.T) {
 	album := func(p *domain.Post) {
 		p.MediaType, p.MediaURLs = domain.MediaTypeAlbum, []string{"https://cdn.example/1.jpg", "https://cdn.example/2.jpg", "https://cdn.example/3.jpg"}
 	}
+	unclear := []string{"⚠️ Chưa rõ đã đăng hay chưa · Shop A\nLý do: Facebook không trả lời rõ ràng\nKiểm tra Page trước khi đăng lại"}
 	photos := 0
 
 	for _, tc := range []struct {
@@ -138,22 +141,21 @@ func TestFacebookAttemptOutcomes(t *testing.T) {
 			want: attempt{status: "FAILED", retries: 1, code: 324, message: graphMessage(400, 324, "missing image"),
 				logs:  []string{"UPLOAD_ALBUM_PHOTO_1 200 0", "UPLOAD_ALBUM_PHOTO_2 400 324"},
 				texts: failed("Tải ảnh 2 của album", "missing image (mã 324)")}},
-		// U4: row 9 of the result table. FAILED without a plan stays, but as "outcome unknown: " + the same cause, and
-		// the operator is told to check the Page instead of being told that the post failed.
+		// The publishing request was sent and nobody knows its result: the post is not sent again without a person.
 		{name: "network error on the publishing request",
 			graph: func(*http.Request) (*http.Response, error) { return nil, errors.New("connection reset by peer") },
-			want: attempt{status: "FAILED", retries: 1, message: feed + "connection reset by peer", logs: []string{"PUBLISH_FEED 0 0"},
-				texts: failed("Đăng bài viết", feed+"connection reset by peer")}},
+			want: attempt{status: "FAILED", retries: 1, unknown: true, message: "outcome unknown: " + feed + "connection reset by peer", logs: []string{"PUBLISH_FEED 0 0"},
+				texts: unclear}},
 		{name: "time-out of the publishing request", timeout: 20 * time.Millisecond,
 			graph: func(r *http.Request) (*http.Response, error) { <-r.Context().Done(); return nil, r.Context().Err() },
-			want: attempt{status: "FAILED", retries: 1, message: feed + "context deadline exceeded (Client.Timeout exceeded while awaiting headers)", logs: []string{"PUBLISH_FEED 0 0"},
-				texts: failed("Đăng bài viết", feed+"context deadline exceeded (Client.Timeout exceeded while awaiting head…")}},
+			want: attempt{status: "FAILED", retries: 1, unknown: true, message: "outcome unknown: " + feed + "context deadline exceeded", logs: []string{"PUBLISH_FEED 0 0"},
+				texts: unclear}},
 		{name: "answer without an id",
 			graph: func(*http.Request) (*http.Response, error) {
 				return graphAnswer(func(w http.ResponseWriter) { _ = json.NewEncoder(w).Encode(map[string]any{"success": true}) })
 			},
-			want: attempt{status: "FAILED", retries: 1, message: "publisher returned empty result without error", logs: []string{"PUBLISH_FEED 200 0"},
-				texts: failed("Đăng bài viết", "publisher returned empty result without error")}},
+			want: attempt{status: "FAILED", retries: 1, unknown: true, message: "outcome unknown: publisher returned empty result without error", logs: []string{"PUBLISH_FEED 200 0"},
+				texts: unclear}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newMessageFixture(t, noGraph(t))
@@ -180,6 +182,10 @@ func TestChecksBeforePublishing(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, func(_ *messageFixture, retries int) attempt {
+			if retries == 3 { // no attempt left: the due scan would never take the post again
+				return attempt{status: "FAILED", retries: retries, code: 32, message: throttled,
+					texts: []string{"❌ Đăng lỗi · Shop A\nKhâu: Kiểm tra kết nối Page\nLý do: đã chạm giới hạn của Facebook\nĐã thử 3 lần"}}
+			}
 			return attempt{status: "FAILED", retries: retries, next: 5 * time.Minute, code: 32, message: throttled}
 		}},
 		{"disconnected", func(t *testing.T, f *messageFixture, _ *redis.Client) {
@@ -210,14 +216,13 @@ func TestChecksBeforePublishing(t *testing.T) {
 			{domain.PostStatusScheduled, 0, true},
 			{domain.PostStatusQueued, 1, true},
 			{domain.PostStatusFailed, 1, true},
-			// U4: an old job never touches these four (false).
-			{domain.PostStatusDraft, 0, true},
-			{domain.PostStatusPendingApproval, 0, true},
-			{domain.PostStatusRejected, 0, true},
-			{domain.PostStatusProcessing, 0, true},
+			// An old job never touches a post that is not queued.
+			{domain.PostStatusDraft, 0, false},
+			{domain.PostStatusPendingApproval, 0, false},
+			{domain.PostStatusRejected, 0, false},
+			{domain.PostStatusProcessing, 0, false},
 			{domain.PostStatusPublished, 0, false},
 			{domain.PostStatusCancelled, 0, false},
-			// U4: without attempts left "over the limit" is final and tells the operator; the other two stay.
 			{domain.PostStatusQueued, 3, true},
 		} {
 			t.Run(fmt.Sprintf("%s/%s/%d", check.name, tc.status, tc.retries), func(t *testing.T) {

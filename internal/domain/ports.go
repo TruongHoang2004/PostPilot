@@ -19,6 +19,29 @@ type PublisherError interface {
 	IsRateLimited() bool
 }
 
+// ErrOutcomeUnknown: the adapter cannot tell whether the post is or will be public (a lost start, a handle the platform
+// forgot). The post is not sent again without a person's decision.
+var ErrOutcomeUnknown = errors.New("publication outcome unknown")
+
+// NothingPublic marks an error after which the post cannot be public, because the publishing request was never made. It
+// keeps the text and the type of the error.
+func NothingPublic(err error) error {
+	if err == nil {
+		return nil
+	}
+	return nothingPublic{err}
+}
+
+type nothingPublic struct{ error }
+
+func (e nothingPublic) Unwrap() error { return e.error }
+
+// IsNothingPublic reports whether err was marked by NothingPublic.
+func IsNothingPublic(err error) bool {
+	var marked nothingPublic
+	return errors.As(err, &marked)
+}
+
 // PublishStepOutcome records execution metrics and results of an individual API call to the target platform.
 type PublishStepOutcome struct {
 	Action         string
@@ -111,7 +134,8 @@ type PublisherPort interface {
 	Describe() PlatformDescriptor
 
 	// Publish executes post publishing to the target channel. Every call to the platform must appear as a step of the
-	// result: a refused token is retried only when no step succeeded, so a missing step could post twice.
+	// result: a refused token is retried only when no step succeeded, so a missing step could post twice. After a step, an
+	// error that is neither a PublisherError nor marked NothingPublic means that the post may be public.
 	Publish(ctx context.Context, req PublishRequest) (*PublishResult, error)
 
 	// VerifyToken checks the validity and scopes of the access token on the target platform.

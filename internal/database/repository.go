@@ -75,10 +75,16 @@ type Store interface {
 	UpdatePost(ctx context.Context, postID string, patch domain.PostPatch) (*domain.Post, error)
 	GetPostBatch(ctx context.Context, id string) (*domain.PostBatch, error)
 	ClaimDuePosts(ctx context.Context, now time.Time, batchSize int) ([]domain.Post, error)
-	MarkPostProcessing(ctx context.Context, postID string) error
-	MarkPostPublished(ctx context.Context, postID string, externalPostID string, publishedAt time.Time) error
-	MarkPostFailedOrRetry(ctx context.Context, postID string, retryCount int, nextRetryAt *time.Time, finalStatus string, errCode int, errMsg string) error
+	// Runs: see domain/run.go and repository_runs.go.
+	QueuePost(ctx context.Context, postID, from string, at time.Time) (*domain.Post, error)
+	StartPost(ctx context.Context, postID, queued, run string) (*domain.Post, error)
+	RenewRun(ctx context.Context, postID, run string) error
+	MarkPostPublished(ctx context.Context, postID string, pub domain.Publication) (domain.PublishRecord, error)
+	MarkPostFailedOrRetry(ctx context.Context, postID, run string, end domain.RunFailure) error
+	RecoverRuns(ctx context.Context, ages domain.RecoveryAges) ([]domain.RecoveredPost, error)
 	CancelPost(ctx context.Context, postID string) error
+	// UnschedulePost cancels like CancelPost but refuses a post that may be public.
+	UnschedulePost(ctx context.Context, postID string) error
 	// ListPostComments returns a post's comments in posting order; SetPostCommentResult records one outcome.
 	ListPostComments(ctx context.Context, postID string) ([]domain.PostComment, error)
 	ListLibraryItemComments(ctx context.Context, itemID string) ([]domain.PostComment, error)
@@ -462,18 +468,18 @@ func (s *PostgresStore) GetPostByID(ctx context.Context, id string) (*domain.Pos
 		return nil, err
 	}
 	if !isUUID(id) {
-		return nil, errors.New("post not found")
+		return nil, domain.ErrPostNotFound
 	}
 	query := "SELECT " + postSelectColumns + postSelectFrom + " WHERE p.id = $1::uuid AND p.organization_id = $2;"
 	post, err := scanPost(s.db.QueryRowContext(ctx, query, id, TenantFromContext(ctx).OrganizationID))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, errors.New("post not found")
+			return nil, domain.ErrPostNotFound
 		}
 		return nil, err
 	}
 	if tc := TenantFromContext(ctx); tc.OrganizationID != "" && post.OrganizationID != tc.OrganizationID {
-		return nil, errors.New("post not found")
+		return nil, domain.ErrPostNotFound
 	}
 	return post, nil
 }
@@ -521,10 +527,10 @@ func (s *PostgresStore) ClaimDuePosts(ctx context.Context, now time.Time, batchS
 		FOR UPDATE OF p SKIP LOCKED
 	)
 	UPDATE posts p
-	SET status = 'QUEUED', updated_at = NOW()
+	SET status = 'QUEUED', publish_run = gen_random_uuid()::text, updated_at = NOW()
 	FROM selected
 	WHERE p.id = selected.id AND p.organization_id=$3
-	RETURNING p.id, p.organization_id::text, p.channel_id, p.queue_tier, p.retry_count::text;`
+	RETURNING p.id, p.organization_id::text, p.channel_id, p.queue_tier, p.retry_count::text, p.publish_run;`
 
 	rows, err := s.db.QueryContext(ctx, query, now, batchSize, TenantFromContext(ctx).OrganizationID)
 	if err != nil {
@@ -536,7 +542,7 @@ func (s *PostgresStore) ClaimDuePosts(ctx context.Context, now time.Time, batchS
 	for rows.Next() {
 		var p domain.Post
 		var orgIDStr, retryStr string
-		if err := rows.Scan(&p.ID, &orgIDStr, &p.ChannelID, &p.QueueTier, &retryStr); err != nil {
+		if err := rows.Scan(&p.ID, &orgIDStr, &p.ChannelID, &p.QueueTier, &retryStr, &p.PublishRun); err != nil {
 			return nil, err
 		}
 		p.OrganizationID = orgIDStr
@@ -550,26 +556,23 @@ func (s *PostgresStore) ClaimDuePosts(ctx context.Context, now time.Time, batchS
 	return claimed, nil
 }
 
-func (s *PostgresStore) MarkPostProcessing(ctx context.Context, postID string) error {
-	if err := requireOrganization(ctx); err != nil {
-		return err
-	}
-	res, err := s.db.ExecContext(ctx, "UPDATE posts SET status='PROCESSING',updated_at=NOW() WHERE id=$1 AND organization_id=$2 AND status IN ('QUEUED','SCHEDULED','FAILED')", postID, TenantFromContext(ctx).OrganizationID)
-	return affected(res, err)
-}
-func (s *PostgresStore) MarkPostFailedOrRetry(ctx context.Context, postID string, retryCount int, nextRetryAt *time.Time, finalStatus string, errCode int, errMsg string) error {
-	if err := requireOrganization(ctx); err != nil {
-		return err
-	}
-	res, err := s.db.ExecContext(ctx, "UPDATE posts SET status=$1,retry_count=$2,next_retry_at=$3,last_error_code=$4,last_error_message=$5,updated_at=NOW() WHERE id=$6 AND organization_id=$7", finalStatus, retryCount, nextRetryAt, errCode, errMsg, postID, TenantFromContext(ctx).OrganizationID)
-	return affected(res, err)
-}
 func (s *PostgresStore) CancelPost(ctx context.Context, postID string) error {
+	return s.cancelPost(ctx, postID, "")
+}
+
+func (s *PostgresStore) UnschedulePost(ctx context.Context, postID string) error {
+	return s.cancelPost(ctx, postID, " AND NOT outcome_unknown")
+}
+
+func (s *PostgresStore) cancelPost(ctx context.Context, postID, only string) error {
 	if err := requireOrganization(ctx); err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, "UPDATE posts SET status='CANCELLED',updated_at=NOW() WHERE id=$1 AND organization_id=$2 AND status IN ('DRAFT','SCHEDULED','QUEUED','FAILED','PENDING_APPROVAL','REJECTED')", postID, TenantFromContext(ctx).OrganizationID)
-	return affected(res, err)
+	n, err := s.updatePost(ctx, "UPDATE posts SET status='CANCELLED',updated_at=NOW() WHERE id=$1 AND organization_id=$2 AND status IN ('DRAFT','SCHEDULED','QUEUED','FAILED','PENDING_APPROVAL','REJECTED')"+only, postID, TenantFromContext(ctx).OrganizationID)
+	if err == nil && n != 1 {
+		return errors.New("entity unavailable or state conflict")
+	}
+	return err
 }
 
 func (s *PostgresStore) CreateUser(ctx context.Context, u *domain.User) (*domain.User, error) {
@@ -1334,7 +1337,10 @@ func (s *PostgresStore) ReviewPost(ctx context.Context, postID string, reviewerI
 	} else {
 		return nil, fmt.Errorf("invalid approval action: %s", action)
 	}
-	newStatus := post.Status
+	newStatus, run := post.Status, ""
+	if newStatus == domain.PostStatusQueued {
+		run = domain.NewRunID()
+	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1342,7 +1348,7 @@ func (s *PostgresStore) ReviewPost(ctx context.Context, postID string, reviewerI
 	}
 	defer tx.Rollback()
 
-	result, err := tx.ExecContext(ctx, "UPDATE posts SET status=$1,reviewed_by=$2,reviewed_at=NOW(),rejection_note=$3,updated_at=NOW() WHERE id=$4 AND organization_id=$5 AND status='PENDING_APPROVAL'", newStatus, reviewerID, feedbackNote, postID, TenantFromContext(ctx).OrganizationID)
+	result, err := tx.ExecContext(ctx, "UPDATE posts SET status=$1,reviewed_by=$2,reviewed_at=NOW(),rejection_note=$3,publish_run=COALESCE(NULLIF($6,''),publish_run),updated_at=NOW() WHERE id=$4 AND organization_id=$5 AND status='PENDING_APPROVAL'", newStatus, reviewerID, feedbackNote, postID, TenantFromContext(ctx).OrganizationID, run)
 	if err = affected(result, err); err != nil {
 		return nil, err
 	}
@@ -2027,7 +2033,7 @@ func (m *InMemoryStore) GetPostByID(ctx context.Context, id string) (*domain.Pos
 
 	p, ok := m.posts[id]
 	if !ok || p.OrganizationID != TenantFromContext(ctx).OrganizationID {
-		return nil, errors.New("post not found")
+		return nil, domain.ErrPostNotFound
 	}
 	cp := m.enrichPost(p)
 	return &cp, nil
@@ -2084,7 +2090,8 @@ func (m *InMemoryStore) ClaimDuePosts(ctx context.Context, now time.Time, batchS
 			if idx < len(list) && len(claimed) < batchSize {
 				p := list[idx]
 				p.Status = domain.PostStatusQueued
-				p.UpdatedAt = now
+				p.PublishRun = domain.NewRunID()
+				p.UpdatedAt = time.Now().UTC()
 				claimed = append(claimed, *p)
 			}
 		}
@@ -2093,71 +2100,29 @@ func (m *InMemoryStore) ClaimDuePosts(ctx context.Context, now time.Time, batchS
 	return claimed, nil
 }
 
-func (m *InMemoryStore) MarkPostProcessing(ctx context.Context, postID string) error {
-	if err := requireOrganization(ctx); err != nil {
-		return err
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	p, ok := m.posts[postID]
-	if !ok || p.OrganizationID != TenantFromContext(ctx).OrganizationID {
-		return errors.New("post not found")
-	}
-	if p.Status != domain.PostStatusQueued && p.Status != domain.PostStatusScheduled && p.Status != domain.PostStatusFailed {
-		return errors.New("post is not eligible for processing")
-	}
-
-	p.Status = domain.PostStatusProcessing
-	p.UpdatedAt = time.Now().UTC()
-	return nil
-}
-
-func (m *InMemoryStore) MarkPostFailedOrRetry(ctx context.Context, postID string, retryCount int, nextRetryAt *time.Time, finalStatus string, errCode int, errMsg string) error {
-	if err := requireOrganization(ctx); err != nil {
-		return err
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	p, ok := m.posts[postID]
-	if !ok || p.OrganizationID != TenantFromContext(ctx).OrganizationID {
-		return errors.New("post not found")
-	}
-	p.Status = finalStatus
-	p.RetryCount = retryCount
-	p.NextRetryAt = nextRetryAt
-	p.LastErrorCode = errCode
-	p.LastErrorMessage = errMsg
-	p.UpdatedAt = time.Now().UTC()
-	return nil
-}
-
 func (m *InMemoryStore) CancelPost(ctx context.Context, postID string) error {
+	return m.cancelPost(ctx, postID, (*domain.Post).CanCancel)
+}
+
+func (m *InMemoryStore) UnschedulePost(ctx context.Context, postID string) error {
+	return m.cancelPost(ctx, postID, (*domain.Post).CanUnschedule)
+}
+
+func (m *InMemoryStore) cancelPost(ctx context.Context, postID string, allowed func(*domain.Post) bool) error {
 	if err := requireOrganization(ctx); err != nil {
 		return err
 	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	p, ok := m.posts[postID]
-	if !ok || p.OrganizationID != TenantFromContext(ctx).OrganizationID {
-		return errors.New("post not found")
+	p, err := m.ownPostLocked(ctx, postID)
+	if err != nil {
+		return err
 	}
-	tc := TenantFromContext(ctx)
-	if tc != nil && tc.OrganizationID != "" && p.OrganizationID != tc.OrganizationID {
-		return errors.New("post not found")
+	if !allowed(p) {
+		return fmt.Errorf("post %s cannot be cancelled (status: %s)", postID, p.Status)
 	}
-
-	if p.CanCancel() {
-		p.Status = domain.PostStatusCancelled
-		p.UpdatedAt = time.Now().UTC()
-		return nil
-	}
-	return fmt.Errorf("post %s cannot be cancelled (status: %s)", postID, p.Status)
+	p.Status, p.UpdatedAt = domain.PostStatusCancelled, time.Now().UTC()
+	return nil
 }
 
 // ----------------------------------------------------------------------------
@@ -2744,6 +2709,9 @@ func (m *InMemoryStore) ReviewPost(ctx context.Context, postID string, reviewerI
 	now := time.Now().UTC()
 	if action == domain.ApprovalActionApproved {
 		p.Approve(reviewerID, now)
+		if p.Status == domain.PostStatusQueued {
+			p.PublishRun = domain.NewRunID()
+		}
 	} else if action == domain.ApprovalActionRejected {
 		p.Reject(reviewerID, feedbackNote, now)
 	} else {

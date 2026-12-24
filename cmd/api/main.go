@@ -76,7 +76,7 @@ func main() {
 	aiGen := ai.NewGeminiGenerator(cfg.GeminiAPIKey, cfg.GeminiModel)
 	notif := notifier.NewTelegramNotifier(cfg.TelegramBotToken, cfg.TelegramChatID, logger)
 	creds := credentials.New(store, cipher, registry, platform.OAuthApps(cfg), logger)
-	proc := worker.NewProcessor(cfg, store, redisClient, creds, registry, notif, logger)
+	proc := worker.NewProcessor(cfg, store, redisClient, creds, registry, notif, logger).WithLimits(worker.APILimits())
 
 	apiServer := api.NewServer(cfg, store, redisClient, cipher, creds, registry, fbClient, s3Service, aiGen, notif, proc, logger)
 
@@ -109,9 +109,15 @@ func main() {
 		defer cancel()
 		credsClosed <- creds.Close(closeCtx)
 	}()
+	runsEnded := make(chan struct{})
+	go func() {
+		defer close(runsEnded)
+		proc.Stop()
+	}()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
+	<-runsEnded
 	if err := <-credsClosed; err != nil {
 		logger.Error("Stopped before a refreshed credential was stored", "error", err)
 	}

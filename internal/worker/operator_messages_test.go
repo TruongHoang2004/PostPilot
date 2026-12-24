@@ -40,9 +40,9 @@ type messageFixture struct {
 
 func newMessageFixture(t *testing.T, graph http.HandlerFunc) *messageFixture {
 	t.Helper()
-	old := commentDelays
-	commentDelays = []time.Duration{time.Millisecond}
-	t.Cleanup(func() { commentDelays = old })
+	old := DefaultLimits.CommentDelays
+	DefaultLimits.CommentDelays = []time.Duration{time.Millisecond}
+	t.Cleanup(func() { DefaultLimits.CommentDelays = old })
 
 	f := &messageFixture{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	tg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

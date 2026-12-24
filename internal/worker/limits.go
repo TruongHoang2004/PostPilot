@@ -1,0 +1,46 @@
+package worker
+
+import (
+	"time"
+
+	"github.com/TruongHoang2004/PostPilot/internal/domain"
+)
+
+// Limits are the times of publishing. A run gives itself up (GiveUp) well before recovery takes its post (Ages.Running),
+// so two processes never work on one post.
+type Limits struct {
+	Renew  time.Duration // a run renews its sign of life this often
+	GiveUp time.Duration // a run without a successful renewal for this long ends itself
+
+	RecoverEvery time.Duration
+	RecoverFirst time.Duration // first recovery after the start and after a database error: living runs renew first
+	Ages         domain.RecoveryAges
+
+	Outcome time.Duration // storing how a run ended, repeated until then
+	Stop    time.Duration // running runs may go on this long after Stop; then they are cut, and Outcome starts
+
+	DirectRuns int           // runs at once for requests that wait for the result (?sync=true), per process
+	DirectWait time.Duration // such a request waits this long; the run goes on
+
+	// CommentDelays are the waits before each attempt at one comment: Meta may need a moment before a freshly published
+	// post (especially video/reel) accepts comments.
+	CommentDelays []time.Duration
+}
+
+// DefaultLimits are the production limits of the worker. Its process has 60 s to stop: 25 s for runs, 10 s for their
+// outcomes, 20 s for refreshed credentials.
+var DefaultLimits = Limits{
+	Renew: 30 * time.Second, GiveUp: 4 * time.Minute,
+	RecoverEvery: time.Minute, RecoverFirst: 5 * time.Minute,
+	Ages:    domain.RecoveryAges{Running: 5 * time.Minute, Queued: 10 * time.Minute, TooLate: 24 * time.Hour},
+	Outcome: 10 * time.Second, Stop: 25 * time.Second,
+	DirectRuns: 4, DirectWait: 50 * time.Second,
+	CommentDelays: []time.Duration{2 * time.Second, 8 * time.Second, 20 * time.Second},
+}
+
+// APILimits are the production limits of the API process, which has 30 s to stop.
+func APILimits() Limits {
+	l := DefaultLimits
+	l.Stop, l.Outcome = 10*time.Second, 5*time.Second
+	return l
+}

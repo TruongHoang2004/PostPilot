@@ -617,7 +617,13 @@ const dashboardHTML = `<!DOCTYPE html>
     }
 
     async function publishNow(id) {
-      await fetch('/api/v1/posts/' + id + '/publish-now?sync=true', { method: 'POST' });
+      const send = resend => fetch('/api/v1/posts/' + id + '/publish-now?sync=true' + (resend ? '&resend=true' : ''), { method: 'POST' });
+      const res = await send(false);
+      if (!res.ok) {
+        const answer = await res.json().catch(() => ({}));
+        if (!answer.publication_unconfirmed) alert(answer.error || 'Chưa đăng được');
+        else if (confirm('Bài có thể đã lên Facebook. Đăng lại?')) await send(true);
+      }
       refreshAll();
     }
 

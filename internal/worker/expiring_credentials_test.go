@@ -362,11 +362,29 @@ func TestPublishWithARefusedToken(t *testing.T) {
 // contextStore refuses to write for a caller that has gone, as database/sql does; the in-memory store does not care.
 type contextStore struct{ database.Store }
 
-func (s contextStore) MarkPostFailedOrRetry(ctx context.Context, id string, retries int, next *time.Time, status string, code int, message string) error {
+func (s contextStore) StartPost(ctx context.Context, id, queued, run string) (*domain.Post, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.Store.StartPost(ctx, id, queued, run)
+}
+func (s contextStore) RenewRun(ctx context.Context, id, run string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.Store.MarkPostFailedOrRetry(ctx, id, retries, next, status, code, message)
+	return s.Store.RenewRun(ctx, id, run)
+}
+func (s contextStore) MarkPostPublished(ctx context.Context, id string, pub domain.Publication) (domain.PublishRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.PublishRecord{}, err
+	}
+	return s.Store.MarkPostPublished(ctx, id, pub)
+}
+func (s contextStore) MarkPostFailedOrRetry(ctx context.Context, id, run string, end domain.RunFailure) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Store.MarkPostFailedOrRetry(ctx, id, run, end)
 }
 
 // A worker that stops during a refresh must leave the post waiting for its next attempt, not PROCESSING for ever.
@@ -383,10 +401,9 @@ func TestPublishInterruptedDuringARefresh(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newClipsFixture(t, tc.access, tc.due)
 			post := f.post(t)
-			ctx, stop := context.WithCancel(f.ctx)
-			f.plat.onRefresh = stop
 			proc := NewProcessor(f.cfg, contextStore{f.store}, redis.NewInMemoryClient(), f.creds, f.registry, f.notif, f.logger)
-			if err := proc.ProcessPostByID(ctx, post.ID); err == nil {
+			f.plat.onRefresh = proc.cutAll
+			if err := proc.ProcessPostByID(f.ctx, post.ID); err == nil {
 				t.Fatal("want an error")
 			}
 			f.wantRetry(t, post.ID, 1, tc.code, tc.message)
@@ -402,12 +419,12 @@ func TestPublishInterruptedDuringARefresh(t *testing.T) {
 	t.Run("on the last attempt", func(t *testing.T) {
 		f := newClipsFixture(t, "old", true)
 		post := f.post(t)
-		if err := f.store.MarkPostFailedOrRetry(f.ctx, post.ID, 2, nil, domain.PostStatusFailed, 0, "before"); err != nil {
+		if err := failedPost(f.ctx, f.store, post.ID, 2, 0, "before"); err != nil {
 			t.Fatal(err)
 		}
-		ctx, stop := context.WithCancel(f.ctx)
-		f.plat.onRefresh = stop
-		_ = NewProcessor(f.cfg, contextStore{f.store}, redis.NewInMemoryClient(), f.creds, f.registry, f.notif, f.logger).ProcessPostByID(ctx, post.ID)
+		proc := NewProcessor(f.cfg, contextStore{f.store}, redis.NewInMemoryClient(), f.creds, f.registry, f.notif, f.logger)
+		f.plat.onRefresh = proc.cutAll
+		_ = proc.ProcessPostByID(f.ctx, post.ID)
 		f.wantFailedPost(t, post.ID, 0, textUnavailable)
 		f.wantTexts(t, "❌ Đăng lỗi · Kênh A\nKhâu: Kiểm tra kết nối Studio\nLý do: chưa làm mới được kết nối Clips\nĐã thử 3 lần")
 	})
@@ -486,7 +503,7 @@ func TestCommentRetryOnAnExpiringChannel(t *testing.T) {
 	setup := func(t *testing.T) (*clipsFixture, string) {
 		f := newClipsFixture(t, "old", true)
 		post := f.post(t, "first")
-		if err := f.store.MarkPostPublished(f.ctx, post.ID, "clip-1", time.Now().UTC()); err != nil {
+		if err := publishedAs(f.ctx, f.store, post.ID, "clip-1"); err != nil {
 			t.Fatal(err)
 		}
 		comments, _ := f.store.ListPostComments(f.ctx, post.ID)
@@ -589,7 +606,7 @@ func TestFacebookUndecryptableTokenAlertHasNoAttemptCount(t *testing.T) {
 	f := newMessageFixture(t, func(http.ResponseWriter, *http.Request) {})
 	f.breakToken(t)
 	post := f.post(t)
-	if err := f.store.MarkPostFailedOrRetry(f.ctx, post.ID, 1, nil, domain.PostStatusFailed, 1, "before"); err != nil {
+	if err := failedPost(f.ctx, f.store, post.ID, 1, 1, "before"); err != nil {
 		t.Fatal(err)
 	}
 	_ = f.processor().ProcessPostByID(f.ctx, post.ID)

@@ -157,9 +157,12 @@ type Post struct {
 	NextRetryAt       *time.Time    `json:"next_retry_at,omitempty"`
 	LastErrorCode     int           `json:"last_error_code,omitempty"`
 	LastErrorMessage  string        `json:"last_error_message,omitempty"`
-	CreatedBy         string        `json:"created_by"`
-	CreatedAt         time.Time     `json:"created_at"`
-	UpdatedAt         time.Time     `json:"updated_at"`
+	// PublishRun and OutcomeUnknown: see run.go. Clients see publication_unconfirmed instead.
+	PublishRun     string    `json:"-"`
+	OutcomeUnknown bool      `json:"-"`
+	CreatedBy      string    `json:"created_by"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // DetermineQueueTier automatically routes the post to FAST or HEAVY queue based on media type.
@@ -184,6 +187,10 @@ func (p *Post) CanCancel() bool {
 		p.Status == PostStatusPendingApproval ||
 		p.Status == PostStatusRejected
 }
+
+// CanUnschedule reports whether the post may go back to being a draft. A post that may be public may not: the draft
+// would look as if it was never sent.
+func (p *Post) CanUnschedule() bool { return p.CanCancel() && !p.MayBePublic() }
 
 // CanReview checks if a post is in a reviewable state (PENDING_APPROVAL).
 func (p *Post) CanReview() bool {
@@ -283,6 +290,7 @@ type PublishJobPayload struct {
 	QueueTier      string    `json:"queue_tier"`
 	Attempt        int       `json:"attempt"`
 	EnqueuedAt     time.Time `json:"enqueued_at"`
+	RunID          string    `json:"run_id,omitempty"` // empty in jobs from before runs existed
 }
 
 // SystemStats aggregates high-level dashboard metrics.
@@ -304,8 +312,12 @@ func (p *Post) CanResubmit() bool {
 	return p.Status == PostStatusDraft || p.Status == PostStatusRejected
 }
 
-// CanEdit reports whether content and schedule may still be changed by an author.
+// CanEdit reports whether content and schedule may still be changed by an author. A post that may be public may not: a
+// new time or text would send it a second time.
 func (p *Post) CanEdit() bool {
+	if p.MayBePublic() {
+		return false
+	}
 	for _, s := range EditablePostStatuses() {
 		if p.Status == s {
 			return true

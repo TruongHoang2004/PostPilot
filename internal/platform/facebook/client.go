@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -151,9 +153,16 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values) (map[st
 }
 
 func (c *Client) doRequest(req *http.Request, start time.Time) (map[string]any, CallMetrics, error) {
+	if err := req.Context().Err(); err != nil {
+		return nil, CallMetrics{}, domain.NothingPublic(err)
+	}
 	resp, err := c.httpClient.Do(req)
 	durationMs := time.Since(start).Milliseconds()
 	if err != nil {
+		var netErr *net.OpError
+		if errors.As(err, &netErr) && netErr.Op == "dial" { // unknown host, refused: no connection, so no request
+			err = domain.NothingPublic(err)
+		}
 		return nil, CallMetrics{DurationMs: durationMs}, err
 	}
 	defer resp.Body.Close()

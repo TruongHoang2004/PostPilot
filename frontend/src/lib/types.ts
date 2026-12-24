@@ -125,6 +125,7 @@ export interface Post {
   media_type: MediaType;
   media_urls?: string[] | null;
   status: PostStatus;
+  publication_unconfirmed?: boolean; // the post may be public although PostPilot could not confirm it
   scheduled_at: string;
   published_at?: string;
   submitted_by?: string;

@@ -345,18 +345,18 @@ func (s *Service) Create(ctx context.Context, targets Targets, draft Draft, opts
 	}
 	s.audit(ctx, "POST_CREATE", "POST", result.Posts[0].ID, map[string]any{"count": len(result.Posts), "batch_id": result.BatchID, "publish_now": opts.PublishNow, "status": result.Posts[0].Status, "library_item_id": draft.LibraryItemID})
 
-	// Dispatch publish_now jobs. A broker failure must not strand later posts in QUEUED (the scheduler
-	// never reclaims QUEUED), so every remaining post is parked as a retryable FAILED before returning.
+	// Dispatch publish_now jobs. A broker failure must not leave later posts QUEUED until recovery finds them, so every
+	// remaining post is parked as a retryable FAILED before returning.
 	for i, post := range result.Posts {
 		if !(opts.PublishNow && post.Status == domain.PostStatusQueued) {
 			continue
 		}
-		if ferr := s.enqueue(ctx, post, 1); ferr != nil {
+		if ferr := s.enqueue(ctx, post); ferr != nil {
 			for _, rest := range result.Posts[i+1:] {
 				if rest.Status == domain.PostStatusQueued {
 					retryAt := s.now()
-					if perr := s.store.MarkPostFailedOrRetry(ctx, rest.ID, 0, &retryAt, domain.PostStatusFailed, 0, "queue unavailable at creation; scheduler will retry"); perr != nil {
-						s.logger.Error("post stranded in QUEUED after broker failure; operator reconciliation required", "post_id", rest.ID, "batch_id", result.BatchID, "error", perr)
+					if perr := s.store.MarkPostFailedOrRetry(ctx, rest.ID, rest.PublishRun, domain.RunFailure{NextRetryAt: &retryAt, Message: "queue unavailable at creation; scheduler will retry"}); perr != nil {
+						s.logger.Error("post stays QUEUED after a broker failure; recovery will push its job", "post_id", rest.ID, "batch_id", result.BatchID, "error", perr)
 					}
 				}
 			}
@@ -375,20 +375,12 @@ func (s *Service) audit(ctx context.Context, action, entityType, entityID string
 	}
 }
 
-func (s *Service) enqueue(ctx context.Context, post *domain.Post, attempt int) *Error {
-	payload := domain.PublishJobPayload{
-		OrganizationID: post.OrganizationID,
-		PostID:         post.ID,
-		ChannelID:      post.ChannelID,
-		QueueTier:      post.QueueTier,
-		Attempt:        attempt,
-		EnqueuedAt:     s.now(),
-	}
-	if err := s.queue.EnqueuePublishJob(ctx, payload); err != nil {
+func (s *Service) enqueue(ctx context.Context, post *domain.Post) *Error {
+	if err := s.queue.EnqueuePublishJob(ctx, post.Job(s.now())); err != nil {
 		s.logger.Error("Failed to enqueue publish_now job to redis", "post_id", post.ID, "error", err)
 		nowErr := s.now()
-		if perr := s.store.MarkPostFailedOrRetry(ctx, post.ID, 0, &nowErr, domain.PostStatusFailed, 0, fmt.Sprintf("failed to enqueue to redis: %v", err)); perr != nil {
-			s.logger.Error("post stranded in QUEUED after broker failure; operator reconciliation required", "post_id", post.ID, "error", perr)
+		if perr := s.store.MarkPostFailedOrRetry(ctx, post.ID, post.PublishRun, domain.RunFailure{NextRetryAt: &nowErr, Message: fmt.Sprintf("failed to enqueue to redis: %v", err)}); perr != nil {
+			s.logger.Error("post stays QUEUED after a broker failure; recovery will push its job", "post_id", post.ID, "error", perr)
 		}
 		return fail(http.StatusBadGateway, "failed to enqueue job to message broker")
 	}
@@ -589,6 +581,9 @@ func (s *Service) Update(ctx context.Context, postID string, patch domain.PostPa
 	}
 	if patch.IsEmpty() {
 		return nil, fail(http.StatusBadRequest, "nothing to update")
+	}
+	if post.Unconfirmed() {
+		return nil, fail(http.StatusConflict, "post may already be public and cannot be edited; check the channel first")
 	}
 	if !post.CanEdit() {
 		return nil, fail(http.StatusConflict, "post cannot be edited in status %s", post.Status)

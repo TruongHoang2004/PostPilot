@@ -41,7 +41,7 @@ Khi bạn quản lý từ **100 đến 1.000+ Kênh (`Channel`)** hoặc đăng 
   ```bash
   docker compose up -d --scale worker=4
   ```
-  Nhờ cơ chế `SELECT ... FOR UPDATE SKIP LOCKED` trên PostgreSQL và `BRPOP` nguyên tử trên Redis (`postpilot:queue:fast` & `postpilot:queue:heavy`), các container `worker` sẽ tự động chia tải với nhau mà không bao giờ đăng trùng bài.
+  Nhờ cơ chế `SELECT ... FOR UPDATE SKIP LOCKED` trên PostgreSQL và `BRPOP` nguyên tử trên Redis (`postpilot:queue:fast` & `postpilot:queue:heavy`), các container `worker` sẽ tự động chia tải với nhau mà không đăng trùng bài: job lặp bị bỏ vì id lượt đăng (`publish_run`) chỉ dùng được một lần.
 * **Tăng độ song song trong mỗi Worker:**
   Điều chỉnh biến môi trường:
   ```env
@@ -65,6 +65,35 @@ Khi bạn quản lý từ **100 đến 1.000+ Kênh (`Channel`)** hoặc đăng 
   ```bash
   docker exec -it fbposter-postgres psql -U fbposter -d fb_autoposter -c \
     "SELECT id, channel_id, status, retry_count, last_error_code, last_error_message FROM posts WHERE status = 'FAILED';"
+  ```
+
+## Bài kẹt và bài chưa rõ kết quả
+
+Worker tự phục hồi mỗi phút, không cần sửa tay trong database:
+
+| Tình huống | Sau | Worker làm gì |
+| --- | --- | --- |
+| `PROCESSING`, tiến trình đăng đã chết | 5 phút | `FAILED`, chưa rõ kết quả, cảnh báo "Chưa rõ đã đăng hay chưa" |
+| `QUEUED`, job bị mất | 10 phút | Đẩy lại job |
+| `QUEUED`, trễ hơn 24 giờ | 10 phút | `FAILED`, cảnh báo ở khâu "Hàng đợi"; chưa gửi gì, có thể đăng lại |
+
+Khi nhận "Chưa rõ đã đăng hay chưa": mở kênh và tìm bài. Bài **chưa** có thì bấm *Đăng lại* (hoặc `publish-now?resend=true`). Bài **đã** có thì huỷ bài trong PostPilot; huỷ không gỡ bài trên kênh.
+
+Xem các bài này:
+```bash
+docker exec -it fbposter-postgres psql -U fbposter -d fb_autoposter -c \
+  "SELECT id, channel_id, status, updated_at, last_error_message FROM posts WHERE outcome_unknown AND status IN ('FAILED','QUEUED');"
+```
+
+Log `The post is on the platform twice` hoặc `could not be stored` (mức ERROR) kèm id của nền tảng: cần đối chiếu bằng tay.
+
+## Triển khai & rollback migration 000016
+
+- **Triển khai**: chạy `migrate`, dừng worker cũ, rồi khởi động `api` và worker mới. Không chạy hai phiên bản worker cùng lúc: bản cũ không kiểm tra `publish_run`. Migration chờ khoá tối đa 5 giây; nếu bảng `posts` đang bận nó dừng mà không đổi gì, chạy lại là được.
+- **Chỉ lùi image**: bản cũ chạy được trên schema mới và đọc được job mới. Dừng worker mới trước khi khởi động bản cũ. Bản cũ không biết `outcome_unknown`: nó không tự thử lại các bài đó, nhưng cho sửa và đăng lại mà không hỏi, nên xử lý hết các bài chưa rõ kết quả trước.
+- **Lùi schema** (`migrate down`): mất thông tin bài nào có thể đã công khai. Dừng cả `api` và worker, xoá hai hàng đợi Redis (`DEL postpilot:queue:fast postpilot:queue:heavy`), chạy `migrate down`, rồi:
+  ```sql
+  UPDATE posts SET status = 'SCHEDULED' WHERE status = 'QUEUED';
   ```
 
 ## Migration 000007 và bài soạn sẵn

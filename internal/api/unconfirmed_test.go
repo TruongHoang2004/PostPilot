@@ -1,0 +1,335 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TruongHoang2004/PostPilot/internal/database"
+	"github.com/TruongHoang2004/PostPilot/internal/domain"
+	"github.com/TruongHoang2004/PostPilot/internal/mcp"
+	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
+	"github.com/TruongHoang2004/PostPilot/internal/worker"
+)
+
+// graphScript answers the publishing request of a Facebook post.
+type graphScript func(*http.Request) (*http.Response, error)
+
+func (g graphScript) RoundTrip(r *http.Request) (*http.Response, error) { return g(r) }
+
+func graphOK(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"id":"321_654"}`))}, nil
+}
+
+type publishFixture struct {
+	*Server
+	h       http.Handler
+	store   database.Store
+	ctx     context.Context
+	channel *domain.Channel
+	sent    int
+}
+
+func newPublishFixture(t *testing.T, graph graphScript, change func(*worker.Limits)) *publishFixture {
+	t.Helper()
+	s, h, store := setupTestServer(t)
+	f := &publishFixture{Server: s, h: h, store: store, ctx: domain.WithTenantContext(t.Context(), domain.DefaultTenantContext())}
+	count := graphScript(func(r *http.Request) (*http.Response, error) { f.sent++; return graph(r) })
+	s.registry = testRegistry(t, facebook.NewClient("https://graph.facebook.com", "v20.0").WithHTTPClient(&http.Client{Transport: count}))
+	limits := worker.APILimits()
+	limits.CommentDelays = []time.Duration{0}
+	if change != nil {
+		change(&limits)
+	}
+	s.processor = worker.NewProcessor(s.cfg, store, s.redis, testCreds(store, s.cipher, s.registry), s.registry, s.notifier, s.logger).WithLimits(limits)
+	f.channel = facebookChannel(t, s, "")
+	return f
+}
+
+func (f *publishFixture) post(t *testing.T, status string) *domain.Post {
+	t.Helper()
+	post, err := f.store.CreatePost(f.ctx, &domain.Post{ChannelID: f.channel.ID, Content: "x", MediaType: domain.MediaTypeNone, Status: status, ScheduledAt: time.Now().UTC().Add(time.Hour), MaxRetries: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return post
+}
+
+// unconfirmed is a post whose publishing request got no clear answer.
+func (f *publishFixture) unconfirmed(t *testing.T) *domain.Post {
+	t.Helper()
+	post := f.post(t, domain.PostStatusQueued)
+	if err := f.store.MarkPostFailedOrRetry(f.ctx, post.ID, post.PublishRun, domain.RunFailure{RetryCount: 1, OutcomeUnknown: true, Message: "outcome unknown: test"}); err != nil {
+		t.Fatal(err)
+	}
+	return f.read(t, post.ID)
+}
+
+func (f *publishFixture) read(t *testing.T, id string) *domain.Post {
+	t.Helper()
+	post, err := f.store.GetPostByID(f.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return post
+}
+
+type publishAnswer struct {
+	Error, Message string
+	Unconfirmed    *bool `json:"publication_unconfirmed"`
+	Post           *struct {
+		Status      string
+		Unconfirmed bool `json:"publication_unconfirmed"`
+	}
+}
+
+// T15: the answers of a request that waits for the result.
+func TestSyncPublishAnswers(t *testing.T) {
+	refuse := graphScript(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 400, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":{"code":100,"message":"no"}}`))}, nil
+	})
+	lost := graphScript(func(*http.Request) (*http.Response, error) { return nil, errors.New("connection reset") })
+	for name, tc := range map[string]struct {
+		graph   graphScript
+		arrange func(t *testing.T, f *publishFixture) *domain.Post
+		query   string
+		code    int
+		text    string
+		status  string
+		unknown bool
+		sent    int
+	}{
+		"published": {graph: graphOK, code: 200, text: "Post published directly successfully", status: domain.PostStatusPublished, sent: 1},
+		"refused by the platform": {graph: refuse, code: 502, status: domain.PostStatusFailed, sent: 1,
+			text: "meta graph api error (http=400, code=100, subcode=0, type=, trace=): no"},
+		"no clear answer": {graph: lost, code: 502, text: `Post "https://graph.facebook.com/v20.0/321/feed": connection reset`, status: domain.PostStatusFailed, unknown: true, sent: 1},
+		"unconfirmed": {graph: graphOK, arrange: func(t *testing.T, f *publishFixture) *domain.Post { return f.unconfirmed(t) },
+			code: 409, text: "post may already be public; check the channel, then use resend=true to send it again", status: domain.PostStatusFailed, unknown: true},
+		"unconfirmed, sent again": {graph: graphOK, arrange: func(t *testing.T, f *publishFixture) *domain.Post { return f.unconfirmed(t) }, query: "&resend=true",
+			code: 200, text: "Post published directly successfully", status: domain.PostStatusPublished, sent: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPublishFixture(t, tc.graph, nil)
+			post := (*domain.Post)(nil)
+			if tc.arrange != nil {
+				post = tc.arrange(t, f)
+			} else {
+				post = f.post(t, domain.PostStatusScheduled)
+			}
+			rec := doJSON(t, f.Server, f.h, "POST", "/api/v1/posts/"+post.ID+"/publish-now?sync=true"+tc.query, "", "")
+			var got publishAnswer
+			decode(t, rec, &got)
+			if rec.Code != tc.code || got.Error+got.Message != tc.text || f.sent != tc.sent {
+				t.Fatalf("%d %s after %d requests", rec.Code, rec.Body.String(), f.sent)
+			}
+			stored := f.read(t, post.ID)
+			if stored.Status != tc.status || stored.Unconfirmed() != tc.unknown {
+				t.Fatalf("stored %+v", stored)
+			}
+			if got.Post != nil && (got.Post.Status != tc.status || got.Post.Unconfirmed != tc.unknown) {
+				t.Fatalf("answered %+v", got.Post)
+			}
+			if tc.code == 409 && (got.Unconfirmed == nil || !*got.Unconfirmed) {
+				t.Fatalf("the client cannot tell why: %s", rec.Body.String())
+			}
+		})
+	}
+
+	t.Run("still running, then it ends without the client", func(t *testing.T) {
+		answer := make(chan struct{})
+		f := newPublishFixture(t, func(r *http.Request) (*http.Response, error) {
+			select {
+			case <-answer:
+				return graphOK(r)
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}, func(l *worker.Limits) { l.DirectWait = 20 * time.Millisecond })
+		post := f.post(t, domain.PostStatusScheduled)
+		rec := doJSON(t, f.Server, f.h, "POST", "/api/v1/posts/"+post.ID+"/publish-now?sync=true", "", "")
+		var got publishAnswer
+		decode(t, rec, &got)
+		if rec.Code != 202 || got.Message != "Post is still being published" || got.Post.Status != domain.PostStatusProcessing {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		rec = doJSON(t, f.Server, f.h, "POST", "/api/v1/posts/"+post.ID+"/publish-now?sync=true", "", "")
+		if rec.Code != 409 {
+			t.Fatalf("a second click got %d %s", rec.Code, rec.Body.String())
+		}
+		close(answer)
+		f.processor.Stop()
+		if p := f.read(t, post.ID); p.Status != domain.PostStatusPublished {
+			t.Fatalf("stored %+v", p)
+		}
+	})
+	t.Run("the client leaves", func(t *testing.T) {
+		sending, answer := make(chan struct{}), make(chan struct{})
+		f := newPublishFixture(t, func(r *http.Request) (*http.Response, error) {
+			close(sending)
+			select {
+			case <-answer:
+				return graphOK(r)
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}, nil)
+		post := f.post(t, domain.PostStatusScheduled)
+		ctx, leave := context.WithCancel(t.Context())
+		req := httptest.NewRequestWithContext(ctx, "POST", "/api/v1/posts/"+post.ID+"/publish-now?sync=true", nil)
+		authenticateTestRole(t, f.Server, req, "OWNER", "")
+		done := make(chan struct{})
+		go func() { defer close(done); f.h.ServeHTTP(httptest.NewRecorder(), req) }()
+		<-sending
+		leave()
+		<-done
+		close(answer)
+		f.processor.Stop()
+		if p := f.read(t, post.ID); p.Status != domain.PostStatusPublished {
+			t.Fatalf("stored %+v", p)
+		}
+	})
+	t.Run("no free slot", func(t *testing.T) {
+		f := newPublishFixture(t, graphOK, func(l *worker.Limits) { l.DirectRuns = 0 })
+		post := f.post(t, domain.PostStatusScheduled)
+		rec := doJSON(t, f.Server, f.h, "POST", "/api/v1/posts/"+post.ID+"/publish-now?sync=true", "", "")
+		job, err := f.redis.DequeuePublishJob(f.ctx, domain.QueueTierFast, 0)
+		if rec.Code != 202 || err != nil || !job.Fits(f.read(t, post.ID)) || f.sent != 0 {
+			t.Fatalf("%d %s, job %+v %v", rec.Code, rec.Body.String(), job, err)
+		}
+	})
+	t.Run("someone else started it", func(t *testing.T) {
+		f := newPublishFixture(t, graphOK, nil)
+		post := f.post(t, domain.PostStatusScheduled)
+		f.Server.store = startedMeanwhile{f.store}
+		f.processor = worker.NewProcessor(f.cfg, f.Server.store, f.redis, testCreds(f.store, f.cipher, f.registry), f.registry, f.notifier, f.logger)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(f.ctx, "POST", "/api/v1/posts/"+post.ID+"/publish-now?sync=true", nil)
+		authenticateTestRole(t, f.Server, req, "OWNER", "")
+		f.h.ServeHTTP(rec, req)
+		if rec.Code != 409 || !strings.Contains(rec.Body.String(), "post was started or changed by someone else") || f.sent != 0 {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+// startedMeanwhile lets another process start every queued post first.
+type startedMeanwhile struct{ database.Store }
+
+func (s startedMeanwhile) StartPost(ctx context.Context, id, queued, run string) (*domain.Post, error) {
+	if _, err := s.Store.StartPost(ctx, id, queued, "another process"); err != nil {
+		return nil, err
+	}
+	return s.Store.StartPost(ctx, id, queued, run)
+}
+
+// "Publish now" makes a post due now, so recovery measures its lateness from the click. A broker failure keeps it QUEUED.
+func TestPublishNowQueuesThePost(t *testing.T) {
+	f := newPublishFixture(t, graphOK, nil)
+	post := f.post(t, domain.PostStatusScheduled)
+	if rec := doJSON(t, f.Server, f.h, "POST", "/api/v1/posts/"+post.ID+"/publish-now", "", ""); rec.Code != 202 {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	queued := f.read(t, post.ID)
+	if queued.Status != domain.PostStatusQueued || queued.PublishRun == "" || time.Since(queued.ScheduledAt).Abs() > time.Minute {
+		t.Fatalf("stored %+v", queued)
+	}
+	if rec := doJSON(t, f.Server, f.h, "POST", "/api/v1/posts/"+post.ID+"/publish-now", "", ""); rec.Code != 202 || f.read(t, post.ID).PublishRun != queued.PublishRun {
+		t.Fatalf("a second click made another run: %d", rec.Code)
+	}
+}
+
+// T13: an editor has no way to send an unconfirmed post again; an approver has one, and it asks.
+func TestUnconfirmedPostIsNotSentAgain(t *testing.T) {
+	f := newPublishFixture(t, graphOK, nil)
+	editor := memberWithRoles(t, f.Server, f.store, "editor@unconfirmed.test", map[string]domain.GroupRole{f.channel.ID: domain.GroupRoleEditor})
+	approver := memberWithRoles(t, f.Server, f.store, "approver@unconfirmed.test", map[string]domain.GroupRole{f.channel.ID: domain.GroupRoleApprover})
+	call := func(token, method, path, body string) (int, string) {
+		t.Helper()
+		req := httptest.NewRequest(method, "/api/v1/posts/"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Organization-ID", domain.DefaultOrganizationID)
+		rec := httptest.NewRecorder()
+		f.h.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	tool := func(token, name string, args map[string]any) string {
+		t.Helper()
+		client := mcp.NewTokenClient("http://postpilot.internal", token, domain.DefaultOrganizationID, handlerTransport{h: f.h})
+		server := mcp.NewServer(client, false, slog.New(slog.DiscardHandler))
+		line, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+		var out bytes.Buffer
+		if err := server.Serve(t.Context(), bytes.NewReader(append(line, '\n')), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	post := f.unconfirmed(t)
+	tomorrow := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
+	untouched := func(what string) {
+		t.Helper()
+		if got := f.read(t, post.ID); got.Status != domain.PostStatusFailed || !got.OutcomeUnknown || got.PublishRun != post.PublishRun || got.NextRetryAt != nil || f.sent != 0 {
+			t.Fatalf("%s changed the post: %+v", what, got)
+		}
+	}
+	for _, token := range []string{editor, approver} {
+		for _, tc := range []struct{ method, path, body string }{
+			{"PATCH", "", `{"content":"new"}`},
+			{"PATCH", "", `{"scheduled_at":"` + tomorrow + `"}`},
+			{"POST", "/unschedule", ""},
+			{"POST", "/publish-now", ""},
+			{"POST", "/publish-now?sync=true", ""},
+		} {
+			code, body := call(token, tc.method, post.ID+tc.path, tc.body)
+			if want := 409; code != want && !(token == editor && strings.HasPrefix(tc.path, "/publish-now") && code == 403) {
+				t.Errorf("%s %s: %d %s", tc.method, tc.path, code, body)
+			}
+			untouched(tc.method + tc.path)
+		}
+		if code, body := call(token, "POST", post.ID+"/submit-approval", `{"content":"new"}`); code != 400 {
+			t.Errorf("submit-approval: %d %s", code, body)
+		}
+		untouched("submit-approval")
+		for name, args := range map[string]map[string]any{
+			"update_post":     {"id": post.ID, "scheduled_at": tomorrow},
+			"unschedule_post": {"id": post.ID},
+			"publish_now":     {"id": post.ID, "confirm": true, "sync": true},
+		} {
+			if out := tool(token, name, args); !strings.Contains(out, `"isError":true`) || !(strings.Contains(out, "HTTP 409") || strings.Contains(out, "HTTP 403")) {
+				t.Errorf("MCP %s: %s", name, out)
+			}
+			untouched("MCP " + name)
+		}
+	}
+	if code, body := call(editor, "POST", post.ID+"/publish-now?sync=true&resend=true", ""); code != 403 {
+		t.Fatalf("an editor sent it again: %d %s", code, body)
+	}
+	untouched("resend by an editor")
+
+	if out := tool(approver, "get_post", map[string]any{"id": post.ID}); !strings.Contains(out, `publication_unconfirmed\":true`) || strings.Contains(out, post.PublishRun) {
+		t.Fatalf("what a client sees: %s", out)
+	}
+	if out := tool(approver, "publish_now", map[string]any{"id": post.ID, "confirm": true, "sync": true, "resend": true}); strings.Contains(out, `"isError":true`) || f.sent != 1 {
+		t.Fatalf("the approver's resend: %s", out)
+	}
+	if got := f.read(t, post.ID); got.Status != domain.PostStatusPublished || got.Unconfirmed() {
+		t.Fatalf("stored %+v", got)
+	}
+
+	cancelled := f.unconfirmed(t)
+	if code, body := call(editor, "POST", cancelled.ID+"/cancel", ""); code != 200 {
+		t.Fatalf("cancel: %d %s", code, body)
+	}
+	logs, err := f.store.ListAuditLogs(f.ctx, domain.DefaultOrganizationID, 1)
+	if err != nil || len(logs) != 1 || logs[0].Action != "POST_CANCEL" || logs[0].EntityID != cancelled.ID ||
+		string(logs[0].Details) != `{"previous_status":"FAILED","publication_unconfirmed":true}` {
+		t.Fatalf("audit %+v %v", logs, err)
+	}
+}

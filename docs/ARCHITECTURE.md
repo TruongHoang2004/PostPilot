@@ -267,11 +267,15 @@ sequenceDiagram
         alt Rate Limit >= 80% (Ngưỡng bảo vệ Kênh)
             Worker->>DB: Hoãn bài viết 5 phút (status='FAILED', next_retry_at = NOW() + 5m)
         else Rate Limit < 80% (An toàn)
-            Worker->>DB: Đánh dấu status='PROCESSING' & lấy Channel Token qua app/credentials (làm mới nếu sắp hết hạn)
+            Worker->>DB: StartPost: QUEUED -> PROCESSING với publish_run mới; job không khớp publish_run thì bỏ
+            Worker->>DB: Lấy Channel Token qua app/credentials (làm mới nếu sắp hết hạn)
             Worker->>Port: PublisherRegistry.Get(channel.Platform) -> Publish(ctx, PublishRequest)
             Port-->>Worker: Phản hồi PublishResult (ExternalPostID, Steps, RateLimitUsage)
             Worker->>Redis: SETEX cập nhật chỉ số Rate-Limit (TTL 900s)
             Worker->>DB: Lưu publish_logs, cập nhật rate_limit_* & đánh dấu status='PUBLISHED'
+        else Không rõ bài đã lên hay chưa (mất kết nối sau khi gửi)
+            Worker->>DB: status='FAILED', outcome_unknown = TRUE, không hẹn thử lại
+            Worker->>Tele: Báo "Chưa rõ đã đăng hay chưa"
         else Lỗi tạm thời (PublisherError.IsRetryable() == true)
             Worker->>DB: Tính Exponential Backoff (1p -> 5p -> 15p) & hẹn next_retry_at
         else Lỗi vĩnh viễn (IsTokenExpired() hoặc retry_count >= max_retries)
@@ -292,6 +296,8 @@ stateDiagram-v2
     [*] --> SCHEDULED : POST /api/v1/posts (publish_now = false)
     [*] --> QUEUED : POST /api/v1/posts (publish_now = true)
     SCHEDULED --> QUEUED : Scheduler quét định kỳ 15s (scheduled_at <= NOW)
+    SCHEDULED --> QUEUED : POST /api/v1/posts/{id}/publish-now
+    FAILED --> QUEUED : publish-now (bài chưa rõ kết quả cần resend=true)
     SCHEDULED --> CANCELLED : POST /api/v1/posts/{id}/cancel (Post.CanCancel)
     FAILED --> CANCELLED : POST /api/v1/posts/{id}/cancel (Post.CanCancel)
     QUEUED --> PROCESSING : Worker BRPOP từ Redis (Rate Limit < 80%)
@@ -300,9 +306,23 @@ stateDiagram-v2
     PROCESSING --> FAILED : Lỗi tạm thời (retry_count < max_retries, Backoff 1m/5m/15m)
     FAILED --> QUEUED : Scheduler quét lại khi next_retry_at <= NOW
     PROCESSING --> FAILED_PERM : Lỗi vĩnh viễn (Token Expired) hoặc hết lượt retry (Gửi cảnh báo Telegram)
+    PROCESSING --> FAILED_PERM : Chưa rõ kết quả hoặc tiến trình bị ngắt (outcome_unknown, không tự thử lại)
+    QUEUED --> FAILED_PERM : Kẹt trong hàng đợi và trễ hơn 24 giờ
     PUBLISHED --> [*]
     CANCELLED --> [*]
 ```
+
+### Lượt đăng (run), phục hồi và bài chưa rõ kết quả
+
+- **Lượt đăng.** `posts.publish_run` là một id ngẫu nhiên, đổi mỗi khi bài vào hàng đợi, bắt đầu đăng, được sửa, kết thúc một lượt hoặc bị phục hồi. Job trong Redis mang id này. `Store.StartPost` chỉ chuyển `QUEUED` → `PROCESSING` khi id còn khớp, nên một job lặp hoặc job cũ bị bỏ và mỗi id chỉ được đăng một lần. Chỉ lượt đang giữ id mới ghi được kết quả; riêng `MarkPostPublished` thắng ở mọi trạng thái vì bài đã công khai.
+- **Dấu hiệu sống.** Lượt đang chạy gia hạn `updated_at` mỗi 30 giây. Không gia hạn được trong 4 phút, hoặc bài không còn là của mình, thì lượt tự dừng.
+- **Phục hồi** ([`internal/worker/recovery.go`](../internal/worker/recovery.go), mỗi phút, lần đầu sau 5 phút):
+  - `PROCESSING` không có dấu hiệu sống trong 5 phút → `FAILED`, chưa rõ kết quả, có cảnh báo.
+  - `QUEUED` quá 10 phút → đẩy lại job với cùng id.
+  - `QUEUED` quá 10 phút và trễ hơn 24 giờ → `FAILED`, có cảnh báo. Chưa gửi gì nên vẫn sửa và đăng lại được.
+- **Chưa rõ kết quả** (`posts.outcome_unknown`, trả ra API là `publication_unconfirmed`). Yêu cầu đăng đã gửi đi nhưng không có câu trả lời rõ ràng, nên bài có thể đã công khai. Hệ thống không tự thử lại; không sửa, đổi lịch hay gỡ lịch được. Người có quyền duyệt kiểm tra trên kênh rồi đăng lại bằng `resend=true`, hoặc huỷ bài.
+- **Adapter** bọc lỗi bằng `domain.NothingPublic` khi chắc chắn chưa có gì công khai (không kết nối được, hoặc lỗi ở bước tải ảnh/video trước yêu cầu đăng). Mọi lỗi không rõ khác sau khi đã gửi được coi là chưa rõ kết quả.
+- **Tắt tiến trình.** Tín hiệu dừng chỉ ngắt các vòng lặp. Lượt đang chạy có thêm 25 giây ở worker (10 giây ở API), sau đó bị ngắt và vẫn ghi được kết quả.
 
 ### Bài soạn sẵn & xoá mềm sau khi đăng
 
@@ -316,7 +336,7 @@ stateDiagram-v2
 
 ## 6. Sơ Đồ Thực Thể Cơ Sở Dữ Liệu (PostgreSQL ER Diagram)
 
-Cơ sở dữ liệu PostgreSQL 16 được quản lý qua các bản migration `000001` → `000007`. Sơ đồ dưới đây mô tả lõi publishing; migration `000004` bổ sung `users`, `organizations`, `organization_members`, `organization_invitations`, `channel_groups`, `channel_group_items`, `channel_group_permissions`, `post_approvals`, `audit_logs` cùng cột `organization_id`/`batch_id`/review trên `posts`; `000005` thêm `oauth_states`; `000006` thêm `post_batches` (lô bài: `name`, `kind` BULK|FANOUT, `schedule_plan` JSONB, `item_count`) được `posts.batch_id` tham chiếu mềm, và chỉ mục `idx_posts_org_channel_sched (organization_id, channel_id, scheduled_at)` phục vụ lịch theo khoảng thời gian và phát hiện trùng giờ; `000007` thêm `library_items` (bài soạn sẵn: `title`, `channel_id` tuỳ chọn, nội dung/media, `publish_count`, `last_published_at`, `archived_at` = xoá mềm) và hai cột trên `posts`: `library_item_id` (FK `ON DELETE SET NULL`) cùng `delete_after_publish`:
+Cơ sở dữ liệu PostgreSQL 16 được quản lý qua các bản migration `000001` → `000007`. Sơ đồ dưới đây mô tả lõi publishing; migration `000004` bổ sung `users`, `organizations`, `organization_members`, `organization_invitations`, `channel_groups`, `channel_group_items`, `channel_group_permissions`, `post_approvals`, `audit_logs` cùng cột `organization_id`/`batch_id`/review trên `posts`; `000005` thêm `oauth_states`; `000006` thêm `post_batches` (lô bài: `name`, `kind` BULK|FANOUT, `schedule_plan` JSONB, `item_count`) được `posts.batch_id` tham chiếu mềm, và chỉ mục `idx_posts_org_channel_sched (organization_id, channel_id, scheduled_at)` phục vụ lịch theo khoảng thời gian và phát hiện trùng giờ; `000007` thêm `library_items` (bài soạn sẵn: `title`, `channel_id` tuỳ chọn, nội dung/media, `publish_count`, `last_published_at`, `archived_at` = xoá mềm) và hai cột trên `posts`: `library_item_id` (FK `ON DELETE SET NULL`) cùng `delete_after_publish`; `000016` thêm `publish_run`, `outcome_unknown` và chỉ mục `idx_posts_in_flight` cho lượt đăng và phục hồi:
 
 ```mermaid
 erDiagram
@@ -361,6 +381,8 @@ erDiagram
         timestamptz next_retry_at
         int last_error_code
         text last_error_message
+        text publish_run "id ngẫu nhiên của lượt đăng hiện tại"
+        boolean outcome_unknown "đã gửi nhưng chưa rõ bài có công khai không"
         varchar created_by
         timestamptz created_at
         timestamptz updated_at
@@ -437,7 +459,7 @@ erDiagram
    - `internal/app/credentials` là nơi duy nhất đổi token đã lưu thành token dùng được. Token sắp hết hạn (còn dưới 5 phút) được làm mới trước khi dùng, mỗi kênh chỉ một tiến trình làm một lúc (advisory lock của PostgreSQL). Kết quả chỉ được ghi khi refresh token trong DB vẫn là token vừa dùng, nên một lần kết nối lại luôn thắng.
    - Kênh có refresh token chỉ chuyển sang `EXPIRED` khi chính refresh token không còn dùng được; lỗi mạng hoặc access token bị từ chối sớm không ngắt kết nối kênh. Kênh không có refresh token (Fanpage) giữ quy tắc cũ.
 5. **Chống trùng lặp khi Scale nhiều Worker (`SELECT ... FOR UPDATE SKIP LOCKED`)**:
-   - Hàm `PostgresStore.ClaimDuePosts` sử dụng CTE nguyên tử kết hợp khóa dòng `FOR UPDATE SKIP LOCKED`, đảm bảo nhiều container `fb-worker` chạy song song không bao giờ bốc trùng một bài đăng.
+   - Hàm `PostgresStore.ClaimDuePosts` sử dụng CTE nguyên tử kết hợp khóa dòng `FOR UPDATE SKIP LOCKED`, đảm bảo nhiều container `fb-worker` chạy song song không bao giờ bốc trùng một bài đăng. Job lặp trong Redis bị chặn ở `StartPost` nhờ `publish_run`.
 6. **Hàng đợi 2 tầng (`FAST` vs `HEAVY`) & Bảo vệ Rate-Limit tự động**:
    - Tách biệt hàng đợi `postpilot:queue:fast` (4 goroutines cho Text, Link, Ảnh, Album) và `postpilot:queue:heavy` (2 goroutines cho Video Chunked 3 bước & Reels).
    - Tự động cập nhật `RateLimitUsage` từ adapter sau mỗi lần gọi API và chủ động hoãn bài đăng 5 phút nếu mức sử dụng chạm ngưỡng `80%`.

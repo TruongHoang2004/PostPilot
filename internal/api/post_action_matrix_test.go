@@ -15,8 +15,8 @@ import (
 )
 
 // This matrix pins what each action on a post does in each status: the answer, the status afterwards, how many posts
-// Facebook received and how many jobs were queued. It was written against the code before runs existed. A "U4:"
-// comment marks a cell that asynchronous publishing changes on purpose, with the new value.
+// Facebook received and how many jobs were queued. It was first written against the code before runs existed and kept
+// what did not change on purpose.
 
 type countingGraph struct{ published int }
 
@@ -68,7 +68,9 @@ func TestPostActionMatrix(t *testing.T) {
 	)
 	notPublishable := merge(same(403, approval, pending, rejected), same(400, terminal, published, cancelled))
 	sent := want{code: 200, text: done, after: published, published: 1}
-	accepted := want{code: 202, text: queued, jobs: 1}
+	accepted := want{code: 202, text: queued, after: inQueue, jobs: 1}
+	refusedDraft := want{code: 409, text: "a draft cannot be published directly; schedule it or submit it for approval"}
+	refusedRunning := want{code: 409, text: "post is already being published"}
 
 	for _, action := range []struct {
 		name, method, path, body string
@@ -76,15 +78,11 @@ func TestPostActionMatrix(t *testing.T) {
 	}{
 		{"publish-now sync", "POST", "/publish-now?sync=true", "", merge(notPublishable, map[string]want{
 			scheduled: sent, inQueue: sent, failed: sent,
-			draft:      {code: 502, text: "post is not eligible for processing"}, // U4: 409
-			processing: {code: 502, text: "post is not eligible for processing"}, // U4: 409
+			draft: refusedDraft, processing: refusedRunning,
 		})},
 		{"publish-now queued", "POST", "/publish-now", "", merge(notPublishable, map[string]want{
-			scheduled:  accepted, // U4: the post is QUEUED at once
-			failed:     accepted, // U4: the post is QUEUED at once
-			inQueue:    accepted,
-			draft:      accepted, // U4: 409, no job
-			processing: accepted, // U4: 409, no job
+			scheduled: accepted, failed: accepted, inQueue: accepted,
+			draft: refusedDraft, processing: refusedRunning,
 		})},
 		{"cancel", "POST", "/cancel", "", merge(
 			map[string]want{

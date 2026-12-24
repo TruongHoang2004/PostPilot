@@ -121,7 +121,7 @@ func TestUndecryptableFacebookTokenOverHTTP(t *testing.T) {
 	wantError("/api/v1/posts/"+post().ID+"/publish-now?sync=true", cause.Error())
 
 	published := post(domain.PostComment{Content: "first"})
-	_ = store.MarkPostPublished(ctx, published.ID, "321_654", time.Now().UTC())
+	_, _ = store.MarkPostPublished(ctx, published.ID, domain.Publication{ExternalPostID: "321_654", PublishedAt: time.Now().UTC()})
 	comments, _ := store.ListPostComments(ctx, published.ID)
 	_ = store.SetPostCommentResult(ctx, comments[0].ID, domain.CommentFailed, "", "before")
 	wantError("/api/v1/posts/"+published.ID+"/comments/retry", "token decryption error")

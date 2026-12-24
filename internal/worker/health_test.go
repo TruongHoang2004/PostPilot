@@ -77,7 +77,7 @@ func TestHealthCollectorStoresStatsAndAlertsOnceWhenAPostIsConfirmedMissing(t *t
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.MarkPostPublished(ctx, p.ID, ext, at); err != nil {
+		if err := publishedAsAt(ctx, store, p.ID, ext, at); err != nil {
 			t.Fatal(err)
 		}
 		return p

@@ -21,11 +21,14 @@ func (s *Service) Unschedule(ctx context.Context, postID string) (*domain.Librar
 	if !ok || !tc.CanCreatePost(role) {
 		return nil, fail(http.StatusForbidden, "forbidden: insufficient permission to unschedule posts on this channel")
 	}
-	if !post.CanCancel() {
+	if post.Unconfirmed() {
+		return nil, fail(http.StatusConflict, "post may already be public and cannot become a draft again; check the channel first")
+	}
+	if !post.CanUnschedule() {
 		return nil, fail(http.StatusConflict, "post cannot be unscheduled in status %s", post.Status)
 	}
 	// Cancel first: whatever happens next, the post must no longer be published.
-	if err := s.store.CancelPost(ctx, post.ID); err != nil {
+	if err := s.store.UnschedulePost(ctx, post.ID); err != nil {
 		return nil, fail(http.StatusConflict, "post changed state and can no longer be unscheduled")
 	}
 	s.audit(ctx, "POST_UNSCHEDULE", "POST", post.ID, map[string]any{"previous_status": post.Status, "scheduled_at": post.ScheduledAt})

@@ -221,7 +221,7 @@ func TestExpiringChannelFailuresOverHTTP(t *testing.T) {
 				path := "/api/v1/posts/" + post.ID + "/publish-now?sync=true"
 				switch endpoint {
 				case "comments":
-					_ = f.s.store.MarkPostPublished(f.tenant(t), post.ID, "clip", time.Now().UTC())
+					_, _ = f.s.store.MarkPostPublished(f.tenant(t), post.ID, domain.Publication{ExternalPostID: "clip", PublishedAt: time.Now().UTC()})
 					comments, _ := f.s.store.ListPostComments(f.tenant(t), post.ID)
 					_ = f.s.store.SetPostCommentResult(f.tenant(t), comments[0].ID, domain.CommentFailed, "", "before")
 					path = "/api/v1/posts/" + post.ID + "/comments/retry"

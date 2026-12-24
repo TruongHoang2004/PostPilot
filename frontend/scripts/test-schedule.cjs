@@ -110,6 +110,19 @@ assert.equal(willDeleteAfterPublish({ status: "PUBLISHED", library_item_id: "i",
 assert.equal(willDeleteAfterPublish({ status: "CANCELLED", library_item_id: "i", delete_after_publish: true }), false);
 assert.equal(willDeleteAfterPublish({ status: "SCHEDULED", library_item_id: "", delete_after_publish: true }), false, "item deleted: the flag is orphaned");
 assert.equal(willDeleteAfterPublish({ status: "SCHEDULED", library_item_id: "i", delete_after_publish: false }), false);
+const { isEditable, isCancellable, canUnschedule, postStateLabel, postTone } = moduleContext.exports;
+const states = ["DRAFT", "PENDING_APPROVAL", "SCHEDULED", "QUEUED", "PROCESSING", "PUBLISHED", "FAILED", "REJECTED", "CANCELLED"];
+const allowed = (rule, publication_unconfirmed) => states.filter(status => rule({ status, publication_unconfirmed })).join(",");
+assert.equal(allowed(isEditable), "DRAFT,PENDING_APPROVAL,SCHEDULED,FAILED");
+assert.equal(allowed(isCancellable), "DRAFT,PENDING_APPROVAL,SCHEDULED,QUEUED,FAILED,REJECTED");
+assert.equal(allowed(canUnschedule), allowed(isCancellable));
+assert.equal(allowed(isEditable, true), "", "a post that may be public is not edited or moved");
+assert.equal(allowed(canUnschedule, true), "", "nor made a draft again");
+assert.equal(allowed(isCancellable, true), allowed(isCancellable), "but it can be cancelled");
+assert.equal(postStateLabel({ status: "FAILED" }), "Đăng thất bại");
+assert.equal(postStateLabel({ status: "FAILED", publication_unconfirmed: true }), "Chưa rõ đã đăng hay chưa");
+assert.equal(postTone({ status: "FAILED" }), "danger");
+assert.equal(postTone({ status: "FAILED", publication_unconfirmed: true }), "warning");
 console.log("PASS: month board geometry, month navigation, past-day rule, default slot for a clicked day and status tones");
 
 // The same month geometry must hold in a DST timezone (US fall-back 2026-11-01 and spring-forward 2026-03-08 inside the boards).

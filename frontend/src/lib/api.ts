@@ -589,8 +589,9 @@ export const api = {
     return handleResponse<any>(res);
   },
 
-  async publishPostNow(id: string, sync = true): Promise<any> {
-    const res = await fetchWithIdentity(`${API_BASE}/api/v1/posts/${id}/publish-now?sync=${sync}`, {
+  /** resend sends a post again that may already be public. */
+  async publishPostNow(id: string, sync = true, resend = false): Promise<any> {
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/posts/${id}/publish-now?sync=${sync}${resend ? "&resend=true" : ""}`, {
       method: "POST",
       headers: getHeaders(),
     });

@@ -55,7 +55,17 @@ export const MAX_TIME_SLOTS = 12;            // mirrors domain.MaxPlanTimeSlots
 export const MAX_POST_QUERY_LIMIT = 500;     // mirrors domain.MaxPostQueryLimit
 export const GAP_OPTIONS = [15, 30, 60, 120, 180, 360];
 export const TIME_SLOT_PATTERN = /^\d{2}:\d{2}$/;
-export const EDITABLE_STATUSES: PostStatus[] = ["DRAFT", "SCHEDULED", "PENDING_APPROVAL", "FAILED"];
+const EDITABLE_STATUSES: PostStatus[] = ["DRAFT", "SCHEDULED", "PENDING_APPROVAL", "FAILED"];
+const CANCELLABLE_STATUSES: PostStatus[] = [...EDITABLE_STATUSES, "QUEUED", "REJECTED"];
+type PostState = Pick<Post, "status" | "publication_unconfirmed">;
+/** Content and time may change. Not for a post that may already be public: it would go out a second time. */
+export const isEditable = (post: PostState) => EDITABLE_STATUSES.includes(post.status) && !post.publication_unconfirmed;
+export const isCancellable = (post: PostState) => CANCELLABLE_STATUSES.includes(post.status);
+/** May become a draft again. */
+export const canUnschedule = (post: PostState) => isCancellable(post) && !post.publication_unconfirmed;
+export const postStateLabel = (post: PostState) => post.publication_unconfirmed ? "Chưa rõ đã đăng hay chưa" : postStatusLabels[post.status] || post.status;
+/** Visual tone of a post by its state. */
+export const postTone = (post: PostState) => post.publication_unconfirmed ? "warning" : statusTone(post.status);
 export const AUTHOR_ROLES = ["MANAGER", "APPROVER", "EDITOR"];
 
 const VI = "vi-VN";
@@ -248,7 +258,7 @@ export const STATUS_QUICK_FILTERS: { value: string; label: string }[] = [
   { value: "", label: "Tất cả" }, { value: "SCHEDULED", label: "Đã lên lịch" }, { value: "PUBLISHED", label: "Đã đăng" },
 ];
 
-/** Visual tone of a post chip by lifecycle status. */
+/** Visual tone by lifecycle status alone; see postTone. */
 export function statusTone(status: string): "danger" | "success" | "warning" | "info" | "neutral" {
   if (status === "FAILED" || status === "REJECTED") return "danger";
   if (status === "PUBLISHED") return "success";

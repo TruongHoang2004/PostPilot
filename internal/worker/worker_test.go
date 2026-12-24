@@ -276,9 +276,9 @@ func TestProcessorArchivesLibraryItemAfterPublish(t *testing.T) {
 // answers comment calls through commentReply (by message) and records every path it sees.
 func runCommentCase(t *testing.T, commentReply func(w http.ResponseWriter, form url.Values), mkDrafts ...func(ctx context.Context, store *database.InMemoryStore) []domain.PostComment) ([]domain.PostComment, *domain.Post, []string) {
 	t.Helper()
-	old := commentDelays
-	commentDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
-	t.Cleanup(func() { commentDelays = old })
+	old := DefaultLimits.CommentDelays
+	DefaultLimits.CommentDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { DefaultLimits.CommentDelays = old })
 
 	cfg := config.Load()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -379,9 +379,9 @@ func TestProcessorSendsImageAttachmentFromMediaAssetAndKeepsAllLinksInMessage(t 
 }
 
 func TestRetryFailedCommentsPostsOnlyTheFailedOnesOnce(t *testing.T) {
-	old := commentDelays
-	commentDelays = []time.Duration{time.Millisecond}
-	t.Cleanup(func() { commentDelays = old })
+	old := DefaultLimits.CommentDelays
+	DefaultLimits.CommentDelays = []time.Duration{time.Millisecond}
+	t.Cleanup(func() { DefaultLimits.CommentDelays = old })
 
 	cfg := config.Load()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -460,9 +460,9 @@ func TestPublishSendsOneShortNoticeWithTheCommentResult(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer tg.Close()
-	old := commentDelays
-	commentDelays = []time.Duration{time.Millisecond}
-	t.Cleanup(func() { commentDelays = old })
+	old := DefaultLimits.CommentDelays
+	DefaultLimits.CommentDelays = []time.Duration{time.Millisecond}
+	t.Cleanup(func() { DefaultLimits.CommentDelays = old })
 
 	cfg := config.Load()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))

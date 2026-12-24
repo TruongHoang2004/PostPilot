@@ -17,9 +17,8 @@ import (
 	"github.com/TruongHoang2004/PostPilot/internal/infra/redis"
 )
 
-// Processor manages worker pools consuming from `FAST` and `HEAVY` queues,
-// executing post publishing via Output Port `domain.PublisherRegistry`,
-// and enforcing rate limiting and exponential backoff retries across platforms.
+// Processor publishes queued posts. The worker process runs its loops over the `FAST` and `HEAVY` queues and its
+// recovery; the API process uses it for requests that wait for the result.
 type Processor struct {
 	cfg      *config.Config
 	store    database.Store
@@ -28,6 +27,15 @@ type Processor struct {
 	registry *domain.PublisherRegistry
 	notifier *notifier.TelegramNotifier
 	logger   *slog.Logger
+	limits   Limits
+
+	direct chan struct{} // one entry per run of PublishDirect
+
+	mu       sync.Mutex
+	stopping bool
+	active   sync.WaitGroup  // loops and direct runs
+	cut      context.Context // ends when running runs have to stop
+	cutAll   context.CancelFunc
 }
 
 func NewProcessor(
@@ -42,7 +50,7 @@ func NewProcessor(
 	if registry == nil {
 		panic("worker.NewProcessor: nil publisher registry")
 	}
-	return &Processor{
+	p := &Processor{
 		cfg:      cfg,
 		store:    store,
 		redis:    redisClient,
@@ -51,27 +59,90 @@ func NewProcessor(
 		notifier: notif,
 		logger:   logger,
 	}
+	p.cut, p.cutAll = context.WithCancel(context.Background())
+	return p.WithLimits(DefaultLimits)
 }
 
-// Start launches worker goroutines for both FAST and HEAVY queues.
-func (p *Processor) Start(ctx context.Context, wg *sync.WaitGroup) {
-	for i := 1; i <= p.cfg.FastWorkerConcurrency; i++ {
-		wg.Add(1)
-		workerName := fmt.Sprintf("fast-worker-%d", i)
-		go func(name string) {
-			defer wg.Done()
-			p.workerLoop(ctx, name, domain.QueueTierFast)
-		}(workerName)
-	}
+// WithLimits replaces the limits. Call it before the processor is used.
+func (p *Processor) WithLimits(l Limits) *Processor {
+	p.limits = l
+	p.direct = make(chan struct{}, l.DirectRuns)
+	return p
+}
 
-	for i := 1; i <= p.cfg.HeavyWorkerConcurrency; i++ {
-		wg.Add(1)
-		workerName := fmt.Sprintf("heavy-worker-%d", i)
-		go func(name string) {
-			defer wg.Done()
-			p.workerLoop(ctx, name, domain.QueueTierHeavy)
-		}(workerName)
+// Start launches the loops over both queues and the recovery of abandoned posts. They end with ctx; the runs they have
+// started do not, see Stop.
+func (p *Processor) Start(ctx context.Context) {
+	launch := func(loop func()) {
+		if !p.begin() {
+			return
+		}
+		go func() {
+			defer p.active.Done()
+			loop()
+		}()
 	}
+	for i := 1; i <= p.cfg.FastWorkerConcurrency; i++ {
+		launch(func() { p.workerLoop(ctx, fmt.Sprintf("fast-worker-%d", i), domain.QueueTierFast) })
+	}
+	for i := 1; i <= p.cfg.HeavyWorkerConcurrency; i++ {
+		launch(func() { p.workerLoop(ctx, fmt.Sprintf("heavy-worker-%d", i), domain.QueueTierHeavy) })
+	}
+	launch(func() { p.recoveryLoop(ctx) })
+}
+
+// begin registers work that Stop waits for. It reports false once Stop was called.
+func (p *Processor) begin() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stopping {
+		return false
+	}
+	p.active.Add(1)
+	return true
+}
+
+// Stop lets running runs finish for Limits.Stop, then cuts them and gives them Limits.Outcome to store how they ended.
+// The context of Start must have ended before.
+func (p *Processor) Stop() {
+	p.mu.Lock()
+	p.stopping = true
+	p.mu.Unlock()
+	idle := make(chan struct{})
+	go func() {
+		p.active.Wait()
+		close(idle)
+	}()
+	select {
+	case <-idle:
+		return
+	case <-time.After(p.limits.Stop):
+	}
+	p.logger.Warn("Cutting the runs that are still active")
+	p.cutAll()
+	select {
+	case <-idle:
+	case <-time.After(p.limits.Outcome):
+		p.logger.Error("Stopped before every outcome was stored; recovery will end those posts")
+	}
+}
+
+// runContext carries the workspace of the caller but ends only when Stop cuts the runs.
+type runContext struct {
+	context.Context // Processor.cut
+	caller          context.Context
+}
+
+func (c runContext) Value(key any) any {
+	if v := c.Context.Value(key); v != nil {
+		return v
+	}
+	return c.caller.Value(key)
+}
+
+// detach returns the context of a run started by ctx.
+func (p *Processor) detach(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithCancel(runContext{p.cut, ctx})
 }
 
 func (p *Processor) workerLoop(ctx context.Context, workerName string, tier string) {
@@ -84,13 +155,17 @@ func (p *Processor) workerLoop(ctx context.Context, workerName string, tier stri
 		default:
 		}
 
+		// A job that is answered after ctx has ended is still taken: it is gone from the queue.
 		job, err := p.redis.DequeuePublishJob(ctx, tier, 2)
 		if err != nil {
 			if errors.Is(err, redis.ErrQueueEmpty) || errors.Is(err, context.Canceled) {
 				continue
 			}
 			p.logger.Warn("Queue dequeue error", "worker", workerName, "error", err)
-			time.Sleep(2 * time.Second)
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+			}
 			continue
 		}
 
@@ -100,228 +175,31 @@ func (p *Processor) workerLoop(ctx context.Context, workerName string, tier stri
 			continue
 		}
 		jobCtx := domain.WithTenantContext(ctx, &domain.TenantContext{OrganizationID: job.OrganizationID})
-		if err := p.ProcessPostByID(jobCtx, job.PostID); err != nil {
+		if err := p.ProcessJob(jobCtx, *job); err != nil {
 			p.logger.Warn("Job execution ended with error", "worker", workerName, "post_id", job.PostID, "error", err)
 		}
 	}
 }
 
-// ProcessPostByID executes the end-to-end publishing flow for a post to its target channel:
-// 1. Load Post & Channel from database.
-// 2. Check channel rate limits on Redis. If > threshold (e.g. 80%), postpone for 5 minutes.
-// 3. Get a usable access token, refreshed first when the platform's tokens expire.
-// 4. Resolve the platform adapter from `PublisherRegistry` and invoke `Publish`.
-// 5. Persist `publish_logs`, update rate limits, and handle retries or Telegram alerts.
-func (p *Processor) ProcessPostByID(ctx context.Context, postID string) error {
-	post, err := p.store.GetPostByID(ctx, postID)
+// ProcessJob publishes the post a job stands for. A job that does not fit the post any more (a duplicate, or the post
+// was changed, cancelled or published meanwhile) is dropped without touching the post.
+func (p *Processor) ProcessJob(ctx context.Context, job domain.PublishJobPayload) error {
+	ctx, release := p.detach(ctx)
+	defer release()
+	post, err := p.store.GetPostByID(ctx, job.PostID)
 	if err != nil {
-		return fmt.Errorf("load post %s: %w", postID, err)
+		return fmt.Errorf("load post %s: %w", job.PostID, err)
 	}
-
-	if post.IsTerminal() {
+	if job.Fits(post) {
+		err = p.publish(ctx, post)
+	} else {
+		err = domain.ErrRunConflict
+	}
+	if errors.Is(err, domain.ErrRunConflict) {
+		p.logger.Info("Dropped a job that does not fit its post any more", "post_id", job.PostID, "status", post.Status)
 		return nil
 	}
-
-	channel, err := p.store.GetChannelByID(ctx, post.ChannelID)
-	if err != nil {
-		return fmt.Errorf("load channel %s: %w", post.ChannelID, err)
-	}
-
-	if !channel.IsUsable() {
-		errMsg := fmt.Sprintf("channel %s (%s) is inactive or token status is %s", channel.Name, channel.ExternalID, channel.TokenStatus)
-		_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, post.RetryCount, nil, domain.PostStatusFailed, 190, errMsg)
-		p.notifyFailed(ctx, post, *channel, stageConnection, 1, errChannelDisconnected)
-		return errors.New(errMsg)
-	}
-
-	// Check rate limit cache on Redis before calling the adapter
-	cachedUsage, _ := p.redis.GetChannelRateLimit(ctx, channel.ExternalID)
-	if cachedUsage.MaxPercent() >= p.cfg.RateLimitThresholdPercent {
-		delayUntil := time.Now().UTC().Add(5 * time.Minute)
-		msg := fmt.Sprintf("Throttled: Channel rate-limit usage is %d%% (threshold %d%%), delayed 5m", cachedUsage.MaxPercent(), p.cfg.RateLimitThresholdPercent)
-		_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, post.RetryCount, &delayUntil, domain.PostStatusFailed, 32, msg)
-		return errors.New(msg)
-	}
-
-	publisher, err := p.registry.Get(channel.Platform)
-	if err != nil {
-		_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, post.RetryCount, nil, domain.PostStatusFailed, 0, err.Error())
-		p.notifyFailed(ctx, post, *channel, stageConnection, 1, err)
-		return err
-	}
-
-	if err := p.store.MarkPostProcessing(ctx, post.ID); err != nil {
-		return err
-	}
-
-	accessToken, err := p.creds.AccessToken(ctx, channel)
-	if err != nil {
-		return p.handleCredentialFailure(ctx, post, *channel, err)
-	}
-
-	attemptNumber := post.RetryCount + 1
-	outcome, pubErr := publisher.Publish(ctx, domain.PublishRequest{
-		Channel:     *channel,
-		AccessToken: accessToken,
-		Post:        post,
-	})
-
-	// Record all API execution steps into publish_logs table
-	if outcome != nil {
-		for _, step := range outcome.Steps {
-			logEntry := &domain.PublishLog{
-				PostID:         post.ID,
-				ChannelID:      channel.ID,
-				AttemptNumber:  attemptNumber,
-				Action:         step.Action,
-				HTTPStatus:     step.HTTPStatus,
-				RequestSummary: step.RequestSummary,
-				ResponseBody:   step.RawResponse,
-				DurationMs:     step.DurationMs,
-			}
-			var platErr domain.PublisherError
-			if errors.As(step.Error, &platErr) {
-				logEntry.ErrorCode = platErr.ErrorCode()
-				logEntry.ErrorSubcode = platErr.Subcode()
-			}
-			_ = p.store.InsertPublishLog(ctx, logEntry)
-		}
-
-		// Update latest rate limit metrics from the adapter
-		if outcome.FinalRateLimit.MaxPercent() > 0 {
-			_ = p.redis.SaveChannelRateLimit(ctx, channel.ExternalID, outcome.FinalRateLimit)
-			_ = p.store.UpdateChannelRateLimit(ctx, channel.ID, outcome.FinalRateLimit)
-		}
-	}
-
-	if pubErr == nil && outcome != nil && outcome.ExternalPostID != "" {
-		now := time.Now().UTC()
-		if err := p.store.MarkPostPublished(ctx, post.ID, outcome.ExternalPostID, now); err != nil {
-			return err
-		}
-		p.logger.Info("Successfully published post to channel",
-			"platform", channel.Platform,
-			"post_id", post.ID,
-			"channel_id", channel.ExternalID,
-			"external_post_id", outcome.ExternalPostID,
-		)
-		posted, failures := p.postComments(ctx, post, *channel, publisher, accessToken, outcome.ExternalPostID, attemptNumber)
-		p.notifyPublished(ctx, post, *channel, publisher, outcome.ExternalPostID, posted, failures)
-		return nil
-	}
-
-	// Handle error classification and exponential backoff retry
-	return p.handlePublishFailure(ctx, post, *channel, attemptNumber, outcome, pubErr)
-}
-
-// handleCredentialFailure ends an attempt that has no access token to publish with. Nothing was sent to the platform.
-func (p *Processor) handleCredentialFailure(ctx context.Context, post *domain.Post, channel domain.Channel, err error) error {
-	attempt := post.RetryCount + 1
-	if channel.HasRefreshToken() {
-		var cancel context.CancelFunc
-		ctx, cancel = outliving(ctx)
-		defer cancel()
-	}
-	if errors.Is(err, credentials.ErrCredentialUnavailable) && p.scheduleRetry(ctx, post, attempt, 0, err) {
-		return err
-	}
-	retryCount, tried, code, message := post.RetryCount, 1, 0, err.Error()
-	var corrupt *credentials.CorruptError
-	switch {
-	case errors.As(err, &corrupt):
-		message = "token decryption error: " + message
-	case errors.Is(err, credentials.ErrChannelDisconnected):
-		code = 190
-	case errors.Is(err, credentials.ErrCredentialUnavailable):
-		retryCount, tried = attempt, attempt
-	}
-	_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, retryCount, nil, domain.PostStatusFailed, code, message)
-	p.notifyFailed(ctx, post, channel, stageConnection, tried, err)
 	return err
-}
-
-// outliving is a context for recording an outcome after the caller has gone. A refresh does not stop with its caller,
-// so without it a worker shutdown at that moment would leave the post PROCESSING, which nothing picks up again.
-func outliving(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-}
-
-// scheduleRetry plans the next attempt with exponential backoff. It reports false when no attempt is left.
-func (p *Processor) scheduleRetry(ctx context.Context, post *domain.Post, attempt, code int, cause error) bool {
-	if attempt >= post.MaxRetries {
-		return false
-	}
-	backoffDuration := ComputeBackoffDuration(attempt)
-	nextRetry := time.Now().UTC().Add(backoffDuration)
-	if err := p.store.MarkPostFailedOrRetry(ctx, post.ID, attempt, &nextRetry, domain.PostStatusFailed, code, cause.Error()); err != nil {
-		p.logger.Error("Could not record the retry; the post stays PROCESSING", "post_id", post.ID, "attempt", attempt, "error", err)
-		return true
-	}
-	p.logger.Warn("Scheduled post for retry with exponential backoff",
-		"post_id", post.ID,
-		"attempt", attempt,
-		"max_retries", post.MaxRetries,
-		"next_retry_in", backoffDuration.String(),
-	)
-	return true
-}
-
-// anyStepSucceeded reports whether the platform accepted part of an attempt, so running it again could post twice.
-func anyStepSucceeded(outcome *domain.PublishResult) bool {
-	if outcome == nil {
-		return false
-	}
-	for _, s := range outcome.Steps {
-		if s.Error == nil {
-			return true
-		}
-	}
-	return false
-}
-
-func (p *Processor) handlePublishFailure(ctx context.Context, post *domain.Post, channel domain.Channel, attempt int, outcome *domain.PublishResult, pubErr error) error {
-	if pubErr == nil {
-		pubErr = errors.New("publisher returned empty result without error")
-	}
-
-	var platErr domain.PublisherError
-	errCode := 0
-	isRetryable := false
-
-	if errors.As(pubErr, &platErr) {
-		errCode = platErr.ErrorCode()
-		isRetryable = platErr.IsRetryable()
-
-		if platErr.IsTokenInvalid() && !channel.HasRefreshToken() {
-			now := time.Now().UTC()
-			_ = p.store.UpdateChannelTokenStatus(ctx, channel.ID, domain.TokenStatusExpired, now)
-		}
-	}
-	reason := pubErr
-	if platErr != nil && platErr.IsTokenInvalid() && channel.HasRefreshToken() {
-		// The channel stays connected as long as its refresh token works. A new token now serves the next attempt.
-		_, err := p.creds.Renew(ctx, &channel)
-		var cancel context.CancelFunc
-		ctx, cancel = outliving(ctx)
-		defer cancel()
-		if errors.Is(err, credentials.ErrChannelDisconnected) {
-			_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, attempt, nil, domain.PostStatusFailed, 190, err.Error())
-			p.notifyFailed(ctx, post, channel, stageConnection, attempt, err)
-			return err
-		}
-		isRetryable = !anyStepSucceeded(outcome)
-		reason = errAccessRefused
-	}
-
-	// If retryable error and attempt count has not exceeded max_retries
-	if isRetryable && p.scheduleRetry(ctx, post, attempt, errCode, pubErr) {
-		return pubErr
-	}
-
-	// Permanent Failure -> Mark post FAILED and send Telegram alert
-	_ = p.store.MarkPostFailedOrRetry(ctx, post.ID, attempt, nil, domain.PostStatusFailed, errCode, pubErr.Error())
-	p.notifyFailed(ctx, post, channel, failedStage(outcome), attempt, reason)
-	return pubErr
 }
 
 // ComputeBackoffDuration calculates exponential backoff duration:
@@ -339,23 +217,14 @@ func ComputeBackoffDuration(attempt int) time.Duration {
 	}
 }
 
-// errChannelDisconnected marks a post stopped because its channel has no usable token. Operator text for
-// it comes from failureReason, in the platform's own words.
-var errChannelDisconnected = errors.New("channel is disconnected")
-
-// errAccessRefused marks a post whose access token the platform refused although the channel is still connected.
-var errAccessRefused = errors.New("access token refused")
-
-// commentDelays are the waits before each attempt at one comment: Meta may need a moment before a
-// freshly published post (especially video/reel) accepts comments.
-var commentDelays = []time.Duration{2 * time.Second, 8 * time.Second, 20 * time.Second}
-
 // postComments posts the post's pending comments in order. It is best effort: the post is already
 // PUBLISHED, so a failure is recorded on that comment and never fails or re-publishes the post.
 // A comment failing does not stop the following ones (each is judged on its own).
 // It returns how many comments were posted and which ones failed.
 func (p *Processor) postComments(ctx context.Context, post *domain.Post, channel domain.Channel, publisher domain.PublisherPort, token, externalPostID string, attempt int) (int, []commentFailure) {
-	comments, err := p.store.ListPostComments(ctx, post.ID)
+	listing, cancel := p.outliving(ctx) // also after a stop: each comment then gets its failure stored
+	defer cancel()
+	comments, err := p.store.ListPostComments(listing, post.ID)
 	if err != nil {
 		p.logger.Error("cannot load post comments", "post_id", post.ID, "error", err)
 		return 0, []commentFailure{{err: err}}
@@ -368,7 +237,7 @@ func (p *Processor) postComments(ctx context.Context, post *domain.Post, channel
 		}
 		err := fmt.Errorf("platform %s does not support comments", channel.Platform)
 		if supported {
-			err = p.postOneComment(ctx, post, channel, commenter, token, externalPostID, c, attempt, commentDelays)
+			err = p.postOneComment(ctx, post, channel, commenter, token, externalPostID, c, attempt, p.limits.CommentDelays)
 		} else {
 			p.recordComment(ctx, post.ID, c.ID, domain.CommentFailed, "", err.Error())
 		}
@@ -379,6 +248,28 @@ func (p *Processor) postComments(ctx context.Context, post *domain.Post, channel
 		failures = append(failures, commentFailure{position: c.Position, err: err})
 	}
 	return posted, failures
+}
+
+// errCommentsHeld marks comments that were not sent because the post was changed while it was being published.
+var errCommentsHeld = errors.New("not sent: the post was changed while it was being published")
+
+// refuseComments stores the pending comments of a post as failed without sending them. An approver can send them.
+func (p *Processor) refuseComments(ctx context.Context, post *domain.Post) []commentFailure {
+	ctx, cancel := p.outliving(ctx)
+	defer cancel()
+	comments, err := p.store.ListPostComments(ctx, post.ID)
+	if err != nil {
+		p.logger.Error("cannot load post comments", "post_id", post.ID, "error", err)
+		return []commentFailure{{err: err}}
+	}
+	var failures []commentFailure
+	for _, c := range comments {
+		if c.Status == domain.CommentPending {
+			p.recordComment(ctx, post.ID, c.ID, domain.CommentFailed, "", errCommentsHeld.Error())
+			failures = append(failures, commentFailure{position: c.Position, err: errCommentsHeld})
+		}
+	}
+	return failures
 }
 
 // ErrCommentsNotRetryable is returned by RetryFailedComments when the post is not published yet.
@@ -446,6 +337,8 @@ func (p *Processor) RetryFailedComments(ctx context.Context, postID string) (int
 }
 
 func (p *Processor) recordComment(ctx context.Context, postID, commentID, status, externalID, msg string) {
+	ctx, cancel := p.outliving(ctx) // a comment cut by a stop is stored as failed
+	defer cancel()
 	if err := p.store.SetPostCommentResult(ctx, commentID, status, externalID, msg); err != nil {
 		p.logger.Error("comment outcome not saved", "post_id", postID, "comment_id", commentID, "status", status, "error", err)
 	}
@@ -473,7 +366,9 @@ attempts:
 			if isPlatErr {
 				logEntry.ErrorCode, logEntry.ErrorSubcode = platErr.ErrorCode(), platErr.Subcode()
 			}
-			_ = p.store.InsertPublishLog(ctx, logEntry)
+			logCtx, cancel := p.outliving(ctx)
+			_ = p.store.InsertPublishLog(logCtx, logEntry)
+			cancel()
 		}
 		if err == nil && res != nil && res.CommentID != "" {
 			p.recordComment(ctx, post.ID, c.ID, domain.CommentPosted, res.CommentID, "")

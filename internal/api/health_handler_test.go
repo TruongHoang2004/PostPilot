@@ -50,7 +50,7 @@ func TestChannelHealthReportRefreshAndTenantScope(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = store.MarkPostPublished(ctx, p.ID, ch.ExternalID+"_"+string(rune('1'+i)), at)
+		_, _ = store.MarkPostPublished(ctx, p.ID, domain.Publication{ExternalPostID: ch.ExternalID + "_" + string(rune('1'+i)), PublishedAt: at})
 	}
 
 	otherCtx := domain.WithTenantContext(t.Context(), &domain.TenantContext{OrganizationID: "11111111-2222-3333-4444-555555555555"})

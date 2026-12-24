@@ -75,6 +75,17 @@ func (p *Processor) notifyFailed(ctx context.Context, post *domain.Post, channel
 	p.notifyPost(ctx, post, lines)
 }
 
+// notifyUnknown reports a post that may be public. reason is errInterrupted when PostPilot itself was cut, nil when the
+// platform did not answer clearly.
+func (p *Processor) notifyUnknown(ctx context.Context, post *domain.Post, channel domain.Channel, reason error) {
+	desc := p.wording(channel)
+	why := desc.DisplayName + " không trả lời rõ ràng"
+	if errors.Is(reason, errInterrupted) {
+		why = "PostPilot bị ngắt giữa lúc đăng"
+	}
+	p.notifyPost(ctx, post, []string{"⚠️ Chưa rõ đã đăng hay chưa · " + channel.Name, "Lý do: " + why, "Kiểm tra " + desc.AccountNoun + " trước khi đăng lại"})
+}
+
 func (p *Processor) notifyPost(ctx context.Context, post *domain.Post, lines []string) {
 	_ = p.notifier.Send(ctx, notifier.Message{
 		Text: strings.Join(lines, "\n"), ButtonText: openPostLabel,
@@ -85,7 +96,11 @@ func (p *Processor) notifyPost(ctx context.Context, post *domain.Post, lines []s
 const (
 	stageConnection = "Kiểm tra kết nối" // followed by the platform's account noun, e.g. "Page"
 	stageContent    = "Kiểm tra nội dung"
+	stageQueue      = "Hàng đợi"
 )
+
+// errQueuedTooLong marks a post whose job was lost for so long that it is not sent any more.
+var errQueuedTooLong = errors.New("queued for too long")
 
 // failedStage names the publishing step that failed. Without any step, nothing was sent to the platform yet.
 func failedStage(outcome *domain.PublishResult) string {
@@ -134,6 +149,12 @@ func failureReason(desc domain.PlatformDescriptor, err error) string {
 		return "PostPilot chưa cấu hình " + desc.DisplayName
 	case errors.Is(err, errAccessRefused):
 		return desc.DisplayName + " từ chối quyền truy cập của " + desc.AccountNoun
+	case errors.Is(err, errThrottled):
+		return throttledReason(desc)
+	case errors.Is(err, errQueuedTooLong):
+		return "kẹt hơn 24 giờ, chưa gửi lên " + desc.DisplayName
+	case errors.Is(err, errCommentsHeld):
+		return "chưa gửi vì bài bị thay đổi trong lúc đăng"
 	}
 	var platErr domain.PublisherError
 	if !errors.As(err, &platErr) {
@@ -144,7 +165,7 @@ func failureReason(desc domain.PlatformDescriptor, err error) string {
 	case platErr.IsTokenInvalid():
 		return disconnectedReason(desc)
 	case platErr.IsRateLimited():
-		return "đã chạm giới hạn của " + desc.DisplayName
+		return throttledReason(desc)
 	case code == 368:
 		return desc.DisplayName + " đang tạm chặn " + desc.AccountNoun
 	case code == 10 || (code >= 200 && code < 300):
@@ -165,6 +186,10 @@ func (p *Processor) wording(channel domain.Channel) domain.PlatformDescriptor {
 		return desc
 	}
 	return domain.PlatformDescriptor{Platform: channel.Platform, DisplayName: string(channel.Platform), AccountNoun: "Kênh"}
+}
+
+func throttledReason(desc domain.PlatformDescriptor) string {
+	return "đã chạm giới hạn của " + desc.DisplayName
 }
 
 // disconnectedReason tells the operator which account to reconnect, and where.

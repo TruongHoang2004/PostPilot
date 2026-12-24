@@ -359,29 +359,41 @@ func withSavepoint(ctx context.Context, tx *sql.Tx, name string, fn func() error
 
 // MarkPostPublished stores the publish result and, for posts scheduled from the library, updates the
 // source item in the same transaction: the publish counter always moves; the item is soft-deleted
-// when the post carries delete_after_publish. A repeated call for an already published post is a no-op
-// for the library so counters are never inflated.
+// when the post carries delete_after_publish.
+//
+// It wins from any status, because the post is on the platform whatever PostPilot thinks of it. A post that is already
+// PUBLISHED keeps its first id and nothing else changes, so counters are never inflated.
 //
 // The Facebook post already exists when this runs, so recording PUBLISHED must never be lost to library
 // bookkeeping: locks are taken in the order library item -> post (the order DeleteLibraryItem's
 // ON DELETE SET NULL uses, so the two can not deadlock) and every library statement runs inside a
 // savepoint whose failure is logged and rolled back without touching the PUBLISHED update.
-func (s *PostgresStore) MarkPostPublished(ctx context.Context, postID, externalPostID string, publishedAt time.Time) error {
+func (s *PostgresStore) MarkPostPublished(ctx context.Context, postID string, pub domain.Publication) (domain.PublishRecord, error) {
+	var rec domain.PublishRecord
 	if err := requireOrganization(ctx); err != nil {
-		return err
+		return rec, err
+	}
+	if !isUUID(postID) {
+		return rec, domain.ErrPostNotFound
+	}
+	if pub.NewRun == "" {
+		pub.NewRun = domain.NewRunID()
 	}
 	orgID := TenantFromContext(ctx).OrganizationID
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return rec, err
 	}
 	defer tx.Rollback()
+	if err := setLockTimeout(ctx, tx, postLockTimeout); err != nil {
+		return rec, err
+	}
 	var hint string
 	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(library_item_id::text, '') FROM posts WHERE id = $1 AND organization_id = $2", postID, orgID).Scan(&hint); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return errors.New("entity unavailable or state conflict")
+			return rec, domain.ErrPostNotFound
 		}
-		return err
+		return rec, err
 	}
 	libraryLocked := false
 	if hint != "" {
@@ -397,29 +409,39 @@ func (s *PostgresStore) MarkPostPublished(ctx context.Context, postID, externalP
 			slog.Warn("library item lock failed while marking post published; library bookkeeping skipped", "post_id", postID, "library_item_id", hint, "error", err)
 		}
 	}
-	var status, libraryID, deleteFlag string
-	if err := tx.QueryRowContext(ctx, "SELECT status, COALESCE(library_item_id::text, ''), delete_after_publish::text FROM posts WHERE id = $1 AND organization_id = $2 FOR UPDATE", postID, orgID).Scan(&status, &libraryID, &deleteFlag); err != nil {
+	var status, run, storedID, libraryID, deleteFlag string
+	if err := tx.QueryRowContext(ctx, "SELECT status, publish_run, external_post_id, COALESCE(library_item_id::text, ''), delete_after_publish::text FROM posts WHERE id = $1 AND organization_id = $2 FOR UPDATE", postID, orgID).
+		Scan(&status, &run, &storedID, &libraryID, &deleteFlag); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return errors.New("entity unavailable or state conflict")
+			return rec, domain.ErrPostNotFound
 		}
-		return err
+		return rec, err
 	}
-	res, err := tx.ExecContext(ctx, "UPDATE posts SET status='PUBLISHED',external_post_id=$1,published_at=$2,last_error_code=0,last_error_message='',updated_at=NOW() WHERE id=$3 AND organization_id=$4", externalPostID, publishedAt, postID, orgID)
+	if status == domain.PostStatusPublished {
+		return publishedBefore(run == pub.NewRun, storedID), nil
+	}
+	rec = domain.PublishRecord{Changed: true, Held: status == domain.PostStatusProcessing && run == pub.Run, ExternalPostID: pub.ExternalPostID}
+	res, err := tx.ExecContext(ctx, `UPDATE posts SET status='PUBLISHED', external_post_id=$1, published_at=$2, publish_run=$3, outcome_unknown=FALSE,
+		last_error_code=0, last_error_message='', updated_at=NOW() WHERE id=$4 AND organization_id=$5`, pub.ExternalPostID, pub.PublishedAt, pub.NewRun, postID, orgID)
 	if err := affected(res, err); err != nil {
-		return err
+		return domain.PublishRecord{}, err // in a transaction, so nothing is stored
 	}
-	if libraryLocked && libraryID == hint && status != domain.PostStatusPublished {
-		archive := deleteFlag == "true" || deleteFlag == "t"
+	if libraryLocked && libraryID == hint {
 		if err := withSavepoint(ctx, tx, "lib_update", func() error {
 			_, err := tx.ExecContext(ctx, `UPDATE library_items SET publish_count = publish_count + 1, last_published_at = $1,
 				archived_at = CASE WHEN $2::boolean THEN COALESCE(archived_at, NOW()) ELSE archived_at END, updated_at = NOW()
-				WHERE id = $3::uuid AND organization_id = $4`, publishedAt, archive, libraryID, orgID)
+				WHERE id = $3::uuid AND organization_id = $4`, pub.PublishedAt, pgBool(deleteFlag), libraryID, orgID)
 			return err
 		}); err != nil {
 			slog.Warn("library bookkeeping failed after publish; the post stays PUBLISHED", "post_id", postID, "library_item_id", libraryID, "error", err)
 		}
 	}
-	return tx.Commit()
+	return rec, tx.Commit()
+}
+
+// publishedBefore answers for a post that is PUBLISHED already, by the caller itself or by another run.
+func publishedBefore(byCaller bool, externalPostID string) domain.PublishRecord {
+	return domain.PublishRecord{Changed: byCaller, Held: byCaller, Repeated: byCaller, ExternalPostID: externalPostID}
 }
 
 // ---------------------------------------------------------------------------
@@ -641,36 +663,35 @@ func isPendingPostStatus(status string) bool {
 	return false
 }
 
-func (m *InMemoryStore) MarkPostPublished(ctx context.Context, postID string, externalPostID string, publishedAt time.Time) error {
+func (m *InMemoryStore) MarkPostPublished(ctx context.Context, postID string, pub domain.Publication) (domain.PublishRecord, error) {
 	if err := requireOrganization(ctx); err != nil {
-		return err
+		return domain.PublishRecord{}, err
+	}
+	if pub.NewRun == "" {
+		pub.NewRun = domain.NewRunID()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	p, ok := m.posts[postID]
-	if !ok || p.OrganizationID != TenantFromContext(ctx).OrganizationID {
-		return errors.New("post not found")
+	p, err := m.ownPostLocked(ctx, postID)
+	if err != nil {
+		return domain.PublishRecord{}, err
 	}
-	wasPublished := p.Status == domain.PostStatusPublished
-	p.Status = domain.PostStatusPublished
-	p.ExternalPostID = externalPostID
-	p.PublishedAt = &publishedAt
-	p.LastErrorCode = 0
-	p.LastErrorMessage = ""
-	now := time.Now().UTC()
-	p.UpdatedAt = now
-	if p.LibraryItemID != "" && !wasPublished {
-		if item, ok := m.library[p.LibraryItemID]; ok && item.OrganizationID == p.OrganizationID {
-			item.PublishCount++
-			at := publishedAt
-			item.LastPublishedAt = &at
-			if p.DeleteAfterPublish && item.ArchivedAt == nil {
-				item.ArchivedAt = &now
-			}
-			item.UpdatedAt = now
+	if p.Status == domain.PostStatusPublished {
+		return publishedBefore(p.PublishRun == pub.NewRun, p.ExternalPostID), nil
+	}
+	rec := domain.PublishRecord{Changed: true, Held: p.Status == domain.PostStatusProcessing && p.PublishRun == pub.Run, ExternalPostID: pub.ExternalPostID}
+	now, at := time.Now().UTC(), pub.PublishedAt
+	p.Status, p.ExternalPostID, p.PublishedAt, p.PublishRun, p.OutcomeUnknown = domain.PostStatusPublished, pub.ExternalPostID, &at, pub.NewRun, false
+	p.LastErrorCode, p.LastErrorMessage, p.UpdatedAt = 0, "", now
+	if item, ok := m.library[p.LibraryItemID]; ok && item.OrganizationID == p.OrganizationID {
+		item.PublishCount++
+		item.LastPublishedAt = &at
+		if p.DeleteAfterPublish && item.ArchivedAt == nil {
+			item.ArchivedAt = &now
 		}
+		item.UpdatedAt = now
 	}
-	return nil
+	return rec, nil
 }
 
 // pendingPostsLocked counts posts made from the library item that are still waiting to be published.

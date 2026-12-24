@@ -574,16 +574,18 @@ func TestEntityMutationsRequireTheirOrganization(t *testing.T) {
 		t.Fatal(err)
 	}
 	operations := []func() error{
-		func() error { return store.MarkPostProcessing(b, post.ID) },
-		func() error { return store.MarkPostPublished(b, post.ID, "external", time.Now()) },
-		func() error { return store.MarkPostFailedOrRetry(b, post.ID, 1, nil, domain.PostStatusFailed, 0, "x") },
+		func() error { _, err := store.StartPost(b, post.ID, "", "run"); return err },
+		func() error { return publishedAs(b, store, post.ID, "external", time.Now()) },
+		func() error {
+			return store.MarkPostFailedOrRetry(b, post.ID, "run", domain.RunFailure{RetryCount: 1, Message: "x"})
+		},
 		func() error {
 			_, err := store.ReviewPost(b, post.ID, "reviewer", domain.ApprovalActionApproved, "")
 			return err
 		},
 		func() error { return store.UpdateChannelTokenStatus(b, ch.ID, domain.TokenStatusExpired, time.Now()) },
 		func() error { return store.UpdateChannelRateLimit(b, ch.ID, domain.RateLimitUsage{}) },
-		func() error { return store.MarkPostProcessing(t.Context(), post.ID) },
+		func() error { _, err := store.StartPost(t.Context(), post.ID, "", "run"); return err },
 	}
 	for i, op := range operations {
 		if err := op(); err == nil {

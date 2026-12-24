@@ -170,7 +170,7 @@ curl -X POST http://localhost:8080/api/v1/posts/bulk \
 Phản hồi `201`: `{ "batch_id", "batch": {...}, "name", "count", "posts": [...], "schedule": [{"index", "scheduled_at", "explicit", "note"}] }`. `preview` trả `200`: `{ "schedule", "warnings", "channels", "schedule_plan", "post_count" }`.
 
 ### `PATCH /api/v1/posts/{id}` (Sửa nội dung / đổi lịch)
-Chỉ áp dụng cho bài `DRAFT`, `SCHEDULED`, `PENDING_APPROVAL`, `FAILED`. Bài `FAILED` chỉ quay về `SCHEDULED` (reset số lần thử) khi gửi `scheduled_at` mới; sửa mỗi nội dung thì vẫn `FAILED`. Các trường tuỳ chọn: `scheduled_at`, `content`, `link_url`, `media_type`, `media_urls`, `comments` (thay toàn bộ bình luận tự động của bài; `[]` là xoá hết; không gửi thì giữ nguyên). **Bảo toàn phê duyệt**: EDITOR (không phải OWNER/ADMIN) sửa nội dung/link/media/bình luận của bài trên Fanpage thuộc nhóm bắt buộc duyệt sẽ đưa bài về `PENDING_APPROVAL` và xoá quyết định duyệt cũ; chỉ đổi `scheduled_at` thì giữ nguyên. Bài `DRAFT` không bị chuyển về chờ duyệt khi sửa. `scheduled_at` mới không được kiểm tra trùng lịch hay đã qua (giao diện chỉ cảnh báo); giờ đã qua sẽ được đăng ở lượt quét kế tiếp. Trả `409` nếu bài đã ở trạng thái không sửa được (kể cả khi worker vừa nhận bài), `403` nếu không có quyền tạo bài trên Fanpage đó, `503` nếu không kiểm tra được quy tắc duyệt.
+Chỉ áp dụng cho bài `DRAFT`, `SCHEDULED`, `PENDING_APPROVAL`, `FAILED`. Bài `FAILED` chỉ quay về `SCHEDULED` (reset số lần thử) khi gửi `scheduled_at` mới; sửa mỗi nội dung thì vẫn `FAILED`. Các trường tuỳ chọn: `scheduled_at`, `content`, `link_url`, `media_type`, `media_urls`, `comments` (thay toàn bộ bình luận tự động của bài; `[]` là xoá hết; không gửi thì giữ nguyên). **Bảo toàn phê duyệt**: EDITOR (không phải OWNER/ADMIN) sửa nội dung/link/media/bình luận của bài trên Fanpage thuộc nhóm bắt buộc duyệt sẽ đưa bài về `PENDING_APPROVAL` và xoá quyết định duyệt cũ; chỉ đổi `scheduled_at` thì giữ nguyên. Bài `DRAFT` không bị chuyển về chờ duyệt khi sửa. `scheduled_at` mới không được kiểm tra trùng lịch hay đã qua (giao diện chỉ cảnh báo); giờ đã qua sẽ được đăng ở lượt quét kế tiếp. Trả `409` nếu bài đã ở trạng thái không sửa được (kể cả khi worker vừa nhận bài), `409` nếu bài chưa rõ đã đăng hay chưa (`publication_unconfirmed`), `403` nếu không có quyền tạo bài trên Fanpage đó, `503` nếu không kiểm tra được quy tắc duyệt.
 ```bash
 curl -X PATCH http://localhost:8080/api/v1/posts/<POST_UUID> -H "Content-Type: application/json" \
   -d '{"scheduled_at": "2026-12-05T02:30:00Z", "content": "Nội dung đã sửa"}'
@@ -181,18 +181,29 @@ Thông tin lô bài (`batch`: tên, loại `BULK`/`FANOUT`, `schedule_plan`, `it
 
 ### `GET /api/v1/posts/{id}`
 Xem chi tiết bài viết (`post`) và toàn bộ lịch sử `publish_logs` (`action`, `http_status`, `error_code`, `error_subcode`, `duration_ms`, `response_body`).
+
+`post.publication_unconfirmed = true` nghĩa là yêu cầu đăng đã gửi đi nhưng không rõ bài đã công khai hay chưa. Bài như vậy không được tự thử lại, không sửa/đổi lịch/gỡ lịch được; chỉ có thể đăng lại với `resend=true` hoặc huỷ.
 ```bash
 curl -s http://localhost:8080/api/v1/posts/<POST_UUID>
 ```
 
 ### `POST /api/v1/posts/{id}/publish-now?sync=true`
-Kích hoạt đăng bài ngay lập tức (thêm `?sync=true` nếu muốn thực thi đồng bộ ngay trong HTTP request thông qua `PublisherPort` để nhận kết quả trả về tức thì).
+Đăng bài `SCHEDULED` hoặc `FAILED` ngay. Mặc định bài vào hàng đợi (`202`). `?sync=true` chờ kết quả tối đa 50 giây; hết thời gian hoặc client ngắt kết nối thì lượt đăng vẫn chạy tiếp. `&resend=true` xác nhận đăng lại một bài chưa rõ kết quả (chỉ người có quyền duyệt).
+
+| Mã | Khi nào |
+| --- | --- |
+| `200` | `sync=true` và bài đã đăng |
+| `202` | Đã vào hàng đợi, đang đăng sau 50 giây chờ, hoặc API đang chạy đủ 4 lượt đồng bộ |
+| `409` | Bài `DRAFT`; bài đang đăng; người khác vừa đăng hoặc sửa bài; bài chưa rõ kết quả mà thiếu `resend=true` (kèm `"publication_unconfirmed": true`) |
+| `502` | `sync=true` và đăng lỗi; `post.publication_unconfirmed` cho biết bài có thể đã công khai |
+| `503` | Không đẩy được vào hàng đợi; bài vẫn `QUEUED` và worker sẽ tự đăng sau |
+
 ```bash
 curl -X POST "http://localhost:8080/api/v1/posts/<POST_UUID>/publish-now?sync=true"
 ```
 
 ### `POST /api/v1/posts/{id}/cancel`
-Hủy lịch đăng của một bài viết đang ở trạng thái `DRAFT`, `SCHEDULED` hoặc `FAILED` (kiểm tra bất biến domain `Post.CanCancel()`).
+Hủy lịch đăng của một bài viết đang ở trạng thái `DRAFT`, `SCHEDULED` hoặc `FAILED` (kiểm tra bất biến domain `Post.CanCancel()`). Huỷ không gỡ bài đã công khai trên nền tảng. Mỗi lần huỷ được ghi vào audit log (`POST_CANCEL`, kèm trạng thái cũ và `publication_unconfirmed`).
 ```bash
 curl -X POST http://localhost:8080/api/v1/posts/<POST_UUID>/cancel
 ```

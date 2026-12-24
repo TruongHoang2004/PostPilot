@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
@@ -95,7 +94,7 @@ func TestFacebookPublishRefusedTokenDisconnectsAtOnce(t *testing.T) {
 func TestFacebookCommentRetryWithUndecryptableToken(t *testing.T) {
 	f := newMessageFixture(t, noGraph(t))
 	post := f.post(t, "first")
-	if err := f.store.MarkPostPublished(f.ctx, post.ID, "321_654", time.Now().UTC()); err != nil {
+	if err := publishedAs(f.ctx, f.store, post.ID, "321_654"); err != nil {
 		t.Fatal(err)
 	}
 	comments, _ := f.store.ListPostComments(f.ctx, post.ID)

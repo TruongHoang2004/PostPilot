@@ -225,7 +225,13 @@ func TestUpdateRules(t *testing.T) {
 	if err != nil || !updated.ScheduledAt.Equal(later) {
 		t.Fatalf("reschedule failed: %+v %v", updated, err)
 	}
-	_ = store.MarkPostProcessing(ctx, post.ID)
+	queued, qerr := store.QueuePost(ctx, post.ID, updated.PublishRun, later)
+	if qerr != nil {
+		t.Fatal(qerr)
+	}
+	if _, serr := store.StartPost(ctx, post.ID, queued.PublishRun, "run"); serr != nil {
+		t.Fatal(serr)
+	}
 	if _, err := svc.Update(ctx, post.ID, domain.PostPatch{ScheduledAt: &later}); err == nil || err.Status != http.StatusConflict {
 		t.Fatalf("processing post must be 409, got %v", err)
 	}

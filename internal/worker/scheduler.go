@@ -128,20 +128,16 @@ func (s *Scheduler) scanOrganization(ctx context.Context) int {
 		return 0
 	}
 
+	ctx = context.WithoutCancel(ctx) // a claimed post needs its job also when the process is stopping
 	enqueued := 0
 	for _, p := range claimedPosts {
-		payload := domain.PublishJobPayload{
-			OrganizationID: p.OrganizationID,
-			PostID:         p.ID,
-			ChannelID:      p.ChannelID,
-			QueueTier:      p.QueueTier,
-			Attempt:        p.RetryCount + 1,
-			EnqueuedAt:     now,
-		}
+		payload := p.Job(now)
 		if err := s.redis.EnqueuePublishJob(ctx, payload); err != nil {
 			s.logger.Error("Failed to enqueue job to Redis, reverting post to retry", "post_id", p.ID, "error", err)
 			retryAt := now.Add(30 * time.Second)
-			_ = s.store.MarkPostFailedOrRetry(ctx, p.ID, p.RetryCount, &retryAt, domain.PostStatusFailed, 0, "redis enqueue error: "+err.Error())
+			if err := s.store.MarkPostFailedOrRetry(ctx, p.ID, p.PublishRun, domain.RunFailure{RetryCount: p.RetryCount, NextRetryAt: &retryAt, Message: "redis enqueue error: " + err.Error()}); err != nil {
+				s.logger.Error("Post stays QUEUED; recovery will push its job", "post_id", p.ID, "error", err)
+			}
 			continue
 		}
 		enqueued++

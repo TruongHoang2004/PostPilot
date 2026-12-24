@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
@@ -81,9 +80,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	var wg sync.WaitGroup
 	sched.Start(ctx)
-	proc.Start(ctx, &wg)
+	proc.Start(ctx)
 
 	logger.Info("FB Auto-Poster Worker Service running",
 		"fast_concurrency", cfg.FastWorkerConcurrency,
@@ -93,7 +91,7 @@ func main() {
 
 	<-ctx.Done()
 	logger.Info("Shutting down Worker Service gracefully, waiting for active jobs...")
-	wg.Wait()
+	proc.Stop()
 	// A platform may already have replaced a refresh token whose answer is not stored yet.
 	closeCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

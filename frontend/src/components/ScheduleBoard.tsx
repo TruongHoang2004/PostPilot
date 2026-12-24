@@ -4,7 +4,7 @@ import { CSSProperties, DragEvent, KeyboardEvent, MouseEvent, useCallback, useEf
 import { Clock, Copy, ExternalLink, FileText, Link2, Pencil, Trash2, Undo2 } from "lucide-react";
 import { Channel, LibraryItem, MediaType, Post } from "@/lib/types";
 import { api } from "@/lib/api";
-import { boardHours, boardTime, dateFromKey, EDITABLE_STATUSES, formatDateTimeShort, formatTime, fromLocalInputValue, groupPostsByDay, localDateKey, mediaLabels, monthGrid, postDate, postStatusLabels, sameMonth, statusTone, toLocalInputValue, weekDays, weekdayShort } from "@/lib/schedule";
+import { boardHours, boardTime, canUnschedule, dateFromKey, formatDateTimeShort, formatTime, fromLocalInputValue, groupPostsByDay, isCancellable, isEditable, localDateKey, mediaLabels, monthGrid, postDate, postStateLabel, postTone, sameMonth, toLocalInputValue, weekDays, weekdayShort } from "@/lib/schedule";
 import { loadSchedulePrefs } from "@/lib/preferences";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
@@ -12,7 +12,6 @@ import { fromStoredComments, toCommentPayload } from "./CommentsEditor";
 import { Modal } from "./Modal";
 
 const MONTH_CARDS = 3;
-const CANCELLABLE = ["DRAFT", "SCHEDULED", "QUEUED", "FAILED", "PENDING_APPROVAL", "REJECTED"];
 
 /** What a card carries when it is copied: enough to create an independent post or draft. */
 interface Content { title: string; content: string; media_type: MediaType; media_urls: string[]; link_url: string; channelId: string; at: Date | null }
@@ -180,7 +179,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
     }
     const post = visible.find(p => p.id === ref.id);
     if (!post) return;
-    if (!EDITABLE_STATUSES.includes(post.status)) { refuse(`Bài “${postStatusLabels[post.status]}” không di chuyển được. Hãy sao chép nếu muốn đăng lại.`); return; }
+    if (!isEditable(post)) { refuse(`Bài “${postStateLabel(post)}” không di chuyển được. Hãy sao chép nếu muốn đăng lại.`); return; }
     const at = timeFor(cell, postDate(post), post.channel_id);
     if (at) reschedule(post, at);
   };
@@ -200,7 +199,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   const unschedule = (ref: Ref) => {
     const post = ref.kind === "post" ? visible.find(p => p.id === ref.id) : undefined;
     if (!post) return;
-    if (!CANCELLABLE.includes(post.status)) { refuse("Bài này không thể gỡ khỏi lịch."); return; }
+    if (!canUnschedule(post)) { refuse(`Bài “${postStateLabel(post)}” không thể gỡ khỏi lịch.`); return; }
     void run("Đã đưa bài về bản nháp.", () => api.unschedulePost(post.id));
   };
   const contentOf = (ref: Ref) => {
@@ -214,8 +213,8 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   const remove = async (ref: Ref) => {
     const item = contentOf(ref);
     const post = ref.kind === "post" ? visible.find(p => p.id === ref.id) : undefined;
-    if (!item || (post && !CANCELLABLE.includes(post.status))) { refuse("Bài đã đăng không xoá được từ lịch."); return; }
-    if (!await confirm({ title: "Xoá bài", message: `Xoá “${label(item).slice(0, 60)}”? Các bản sao khác không bị ảnh hưởng.`, confirmText: "Xoá", variant: "danger" })) return;
+    if (!item || (post && !isCancellable(post))) { refuse("Bài đã đăng không xoá được từ lịch."); return; }
+    if (!await confirm({ title: "Xoá bài", message: `Xoá “${label(item).slice(0, 60)}”? ${post?.publication_unconfirmed ? "Bài có thể đã lên Facebook, xoá ở đây không gỡ bài đó." : "Các bản sao khác không bị ảnh hưởng."}`, confirmText: "Xoá", variant: "danger" })) return;
     void run("Đã xoá.", async () => {
       if (!post) return api.deleteLibraryItem(ref.id);
       await api.cancelPost(post.id);
@@ -267,15 +266,15 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   };
   const postCard = (post: Post, size: "small" | "tall" | "wide", cell: Cell) => {
     const at = postDate(post);
-    const state = postStatusLabels[post.status] || post.status;
+    const state = postStateLabel(post);
     const page = post.channel_name || channels.find(c => c.id === post.channel_id)?.name || "Fanpage";
-    return card({ kind: "post", id: post.id }, postContent(post), `${formatTime(at)} · ${state}${size === "wide" ? ` · ${page}` : ""}`, statusTone(post.status), EDITABLE_STATUSES.includes(post.status) || CANCELLABLE.includes(post.status), size, cell);
+    return card({ kind: "post", id: post.id }, postContent(post), `${formatTime(at)} · ${state}${size === "wide" ? ` · ${page}` : ""}`, postTone(post), isEditable(post) || canUnschedule(post), size, cell);
   };
 
   const now = new Date();
   const today = localDateKey(now);
   const selectedPost = selected?.kind === "post" ? visible.find(p => p.id === selected.id) : undefined;
-  const placing = canCreatePost && !busy && (clipboard !== null || (selected !== null && (selected.kind === "draft" || (!!selectedPost && EDITABLE_STATUSES.includes(selectedPost.status)))));
+  const placing = canCreatePost && !busy && (clipboard !== null || (selected !== null && (selected.kind === "draft" || (!!selectedPost && isEditable(selectedPost)))));
   const placeButton = (cell: Cell) => {
     if (!placing) return null;
     // Only offer cells the card can really go to: the same time rule as the drop itself.
@@ -335,11 +334,11 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
 
     {selected && menuAt && <div ref={menuRef} className="board-menu" role="menu" style={menuAt} aria-label="Thao tác với bài">
       {selectedPost && <button type="button" role="menuitem" onClick={() => { setSelected(null); onOpenPost(selectedPost.id); }}><ExternalLink size={14} aria-hidden="true" />Chi tiết</button>}
-      {selectedPost && EDITABLE_STATUSES.includes(selectedPost.status) && <button type="button" role="menuitem" onClick={() => { setSelected(null); setTiming({ post: selectedPost, value: toLocalInputValue(postDate(selectedPost)) }); }}><Clock size={14} aria-hidden="true" />Sửa giờ</button>}
+      {selectedPost && isEditable(selectedPost) && <button type="button" role="menuitem" onClick={() => { setSelected(null); setTiming({ post: selectedPost, value: toLocalInputValue(postDate(selectedPost)) }); }}><Clock size={14} aria-hidden="true" />Sửa giờ</button>}
       {selected.kind === "draft" && <button type="button" role="menuitem" onClick={() => { const draft = drafts.find(d => d.id === selected.id); setSelected(null); if (draft) onEditDraft(draft); }}><Pencil size={14} aria-hidden="true" />Sửa</button>}
       <button type="button" role="menuitem" onClick={() => copy(selected)}><Copy size={14} aria-hidden="true" />Sao chép</button>
-      {selectedPost && CANCELLABLE.includes(selectedPost.status) && <button type="button" role="menuitem" onClick={() => unschedule(selected)}><Undo2 size={14} aria-hidden="true" />Gỡ lịch</button>}
-      {(!selectedPost || CANCELLABLE.includes(selectedPost.status)) && <button type="button" role="menuitem" className="danger" onClick={() => void remove(selected)}><Trash2 size={14} aria-hidden="true" />Xoá</button>}
+      {selectedPost && canUnschedule(selectedPost) && <button type="button" role="menuitem" onClick={() => unschedule(selected)}><Undo2 size={14} aria-hidden="true" />Gỡ lịch</button>}
+      {(!selectedPost || isCancellable(selectedPost)) && <button type="button" role="menuitem" className="danger" onClick={() => void remove(selected)}><Trash2 size={14} aria-hidden="true" />Xoá</button>}
     </div>}
     {clipboard && !selected && <div className="board-clipboard" role="status">
       <span>Đang sao chép “{label(clipboard).slice(0, 40)}”</span>

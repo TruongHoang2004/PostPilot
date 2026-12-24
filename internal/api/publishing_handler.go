@@ -493,11 +493,10 @@ func (s *Server) handleReviewPost(w http.ResponseWriter, r *http.Request) {
 	queueFailed := false
 	for _, reviewed := range outcomes {
 		if action == domain.ApprovalActionApproved && reviewed.Status == domain.PostStatusQueued {
-			err := s.redis.EnqueuePublishJob(ctx, domain.PublishJobPayload{OrganizationID: reviewed.OrganizationID, PostID: reviewed.ID, ChannelID: reviewed.ChannelID, QueueTier: reviewed.QueueTier, Attempt: 1, EnqueuedAt: time.Now().UTC()})
-			if err != nil {
+			if err := s.redis.EnqueuePublishJob(ctx, reviewed.Job(time.Now().UTC())); err != nil {
 				queueFailed = true
 				retryAt := time.Now().UTC().Add(30 * time.Second)
-				if persistErr := s.store.MarkPostFailedOrRetry(ctx, reviewed.ID, 0, &retryAt, domain.PostStatusFailed, 0, "queue unavailable after approval"); persistErr != nil {
+				if persistErr := s.store.MarkPostFailedOrRetry(ctx, reviewed.ID, reviewed.PublishRun, domain.RunFailure{RetryCount: reviewed.RetryCount, NextRetryAt: &retryAt, Message: "queue unavailable after approval"}); persistErr != nil {
 					s.logger.Error("Unable to persist approval recovery", "post_id", reviewed.ID, "error", persistErr)
 				}
 			}
@@ -557,75 +556,6 @@ func (s *Server) handleGetPostDetail(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handlePublishPostNow triggers immediate publishing (synchronous via `?sync=true` or async via Queue).
-func (s *Server) handlePublishPostNow(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	postID := r.PathValue("id")
-
-	post, err := s.store.GetPostByID(ctx, postID)
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "post not found"})
-		return
-	}
-
-	if post.Status == domain.PostStatusPendingApproval || post.Status == domain.PostStatusRejected {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "post status is " + post.Status + "; cannot be published directly without approval",
-		})
-		return
-	}
-	if post.IsTerminal() {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": "post is already in terminal state (" + post.Status + ")",
-		})
-		return
-	}
-
-	// Publishing an existing post at once skips the schedule, so it needs the approver tier.
-	if !s.requireChannelRole(w, r, post.ChannelID, domain.CanApprovePost, "insufficient permissions to publish post directly") {
-		return
-	}
-
-	if r.URL.Query().Get("sync") == "true" && s.processor != nil {
-		err := s.processor.ProcessPostByID(ctx, post.ID)
-		updated, _ := s.store.GetPostByID(ctx, post.ID)
-		logs, _ := s.store.ListPublishLogsByPost(ctx, post.ID)
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{
-				"error":        err.Error(),
-				"post":         updated,
-				"publish_logs": logs,
-			})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"message":      "Post published directly successfully",
-			"post":         updated,
-			"publish_logs": logs,
-		})
-		return
-	}
-
-	payload := domain.PublishJobPayload{
-		OrganizationID: post.OrganizationID,
-		PostID:         post.ID,
-		ChannelID:      post.ChannelID,
-		QueueTier:      post.QueueTier,
-		Attempt:        post.RetryCount + 1,
-		EnqueuedAt:     time.Now().UTC(),
-	}
-	if err := s.redis.EnqueuePublishJob(ctx, payload); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"message":    "Post enqueued to priority queue (" + post.QueueTier + ")",
-		"post_id":    post.ID,
-		"queue_tier": post.QueueTier,
-	})
-}
-
 // handleRetryPostComments posts the FAILED comments of a published post again (one attempt each,
 // synchronously) and returns the post with its comments and publish logs.
 func (s *Server) handleRetryPostComments(w http.ResponseWriter, r *http.Request) {
@@ -680,6 +610,12 @@ func (s *Server) handleCancelPost(w http.ResponseWriter, r *http.Request) {
 	if err = s.store.CancelPost(r.Context(), post.ID); err != nil {
 		writeJSON(w, 409, map[string]any{"error": err.Error()})
 		return
+	}
+	// A cancelled post does not show any more that it may be public, so the history has to.
+	tc := domain.TenantFromContext(r.Context())
+	details, _ := json.Marshal(map[string]any{"previous_status": post.Status, "publication_unconfirmed": post.Unconfirmed()})
+	if err := s.store.InsertAuditLog(r.Context(), &domain.AuditLog{OrganizationID: tc.OrganizationID, UserID: &tc.UserID, Action: "POST_CANCEL", EntityType: "POST", EntityID: post.ID, Details: details}); err != nil {
+		s.logger.Warn("audit log write failed", "action", "POST_CANCEL", "entity_id", post.ID, "error", err)
 	}
 	writeJSON(w, 200, map[string]any{"message": "Post schedule cancelled successfully", "post_id": post.ID})
 }
