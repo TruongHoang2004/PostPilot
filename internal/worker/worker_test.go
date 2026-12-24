@@ -201,20 +201,20 @@ func TestSchedulerAndProcessorOtherOrganization(t *testing.T) {
 	}
 }
 
-func TestComputeBackoffDuration(t *testing.T) {
-	d1 := ComputeBackoffDuration(1)
+func TestRetryDelay(t *testing.T) {
+	d1 := domain.RetryDelay(1)
 	if d1 != 1*time.Minute {
 		t.Fatalf("expected 1m for attempt 1, got %v", d1)
 	}
-	d2 := ComputeBackoffDuration(2)
+	d2 := domain.RetryDelay(2)
 	if d2 != 5*time.Minute {
 		t.Fatalf("expected 5m for attempt 2, got %v", d2)
 	}
-	d3 := ComputeBackoffDuration(3)
+	d3 := domain.RetryDelay(3)
 	if d3 != 15*time.Minute {
 		t.Fatalf("expected 15m for attempt 3, got %v", d3)
 	}
-	d4 := ComputeBackoffDuration(4)
+	d4 := domain.RetryDelay(4)
 	if d4 != 15*time.Minute {
 		t.Fatalf("expected 15m for attempt 4, got %v", d4)
 	}

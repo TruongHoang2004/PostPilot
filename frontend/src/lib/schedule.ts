@@ -3,7 +3,7 @@ import { Post, PostStatus } from "./types";
 export type ScheduleRange = "day" | "week" | "month" | "all";
 export const postStatusLabels: Record<PostStatus, string> = {
   DRAFT: "Bản nháp", PENDING_APPROVAL: "Chờ duyệt", SCHEDULED: "Đã lên lịch", QUEUED: "Trong hàng đợi",
-  PROCESSING: "Đang đăng", PUBLISHED: "Đã đăng", FAILED: "Đăng thất bại", REJECTED: "Bị từ chối", CANCELLED: "Đã hủy",
+  PROCESSING: "Đang đăng", AWAITING_PLATFORM: "Nền tảng đang xử lý", PUBLISHED: "Đã đăng", FAILED: "Đăng thất bại", REJECTED: "Bị từ chối", CANCELLED: "Đã hủy",
 };
 export const mediaLabels: Record<string, string> = { NONE: "Văn bản", LINK: "Liên kết", IMAGE: "Ảnh", ALBUM: "Album ảnh", VIDEO: "Video", REEL: "Reel" };
 export function localDateKey(date: Date): string {
@@ -102,7 +102,7 @@ export function validateMedia(mediaType: string, urls: string[], content: string
   return null;
 }
 export const weekdayShort = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"]; // index = Date.getDay()
-export const ACTIVE_STATUSES: PostStatus[] = ["DRAFT", "PENDING_APPROVAL", "SCHEDULED", "QUEUED", "PROCESSING", "FAILED"];
+export const ACTIVE_STATUSES: PostStatus[] = ["DRAFT", "PENDING_APPROVAL", "SCHEDULED", "QUEUED", "PROCESSING", "AWAITING_PLATFORM", "FAILED"];
 const pad2 = (value: number) => String(value).padStart(2, "0");
 
 export function isActiveStatus(status: string): boolean {
@@ -246,7 +246,7 @@ export function defaultSlotForDay(dateKey: string, slots: string[], now: Date, p
 }
 
 /** Statuses in which a post can still publish (so a delete-after-publish promise is still open). */
-const PENDING_STATUSES: PostStatus[] = ["SCHEDULED", "PENDING_APPROVAL", "QUEUED", "PROCESSING", "FAILED"];
+const PENDING_STATUSES: PostStatus[] = ["SCHEDULED", "PENDING_APPROVAL", "QUEUED", "PROCESSING", "AWAITING_PLATFORM", "FAILED"];
 
 /** True while the post will still soft-delete its library item after publishing (flag set, item still linked, not finished). */
 export function willDeleteAfterPublish(post: Post): boolean {
@@ -263,7 +263,7 @@ export function statusTone(status: string): "danger" | "success" | "warning" | "
   if (status === "FAILED" || status === "REJECTED") return "danger";
   if (status === "PUBLISHED") return "success";
   if (status === "PENDING_APPROVAL") return "warning";
-  if (["SCHEDULED", "QUEUED", "PROCESSING"].includes(status)) return "info";
+  if (["SCHEDULED", "QUEUED", "PROCESSING", "AWAITING_PLATFORM"].includes(status)) return "info";
   return "neutral";
 }
 

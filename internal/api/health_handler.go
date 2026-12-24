@@ -99,7 +99,7 @@ func (s *Server) buildChannelHealth(ctx context.Context, channel *domain.Channel
 	from := now.AddDate(0, 0, -(domain.HealthHistoryDays + 1))
 	to := now.AddDate(0, 0, domain.HealthUpcomingDays+2)
 	statuses := []string{domain.PostStatusPublished, domain.PostStatusFailed, domain.PostStatusScheduled,
-		domain.PostStatusQueued, domain.PostStatusProcessing}
+		domain.PostStatusQueued, domain.PostStatusProcessing, domain.PostStatusAwaitingPlatform}
 
 	var all []domain.Post
 	for page := 0; page < healthPostPages; page++ {

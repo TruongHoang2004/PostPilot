@@ -13,10 +13,12 @@ const (
 	PostStatusScheduled       = "SCHEDULED"
 	PostStatusQueued          = "QUEUED"
 	PostStatusProcessing      = "PROCESSING"
-	PostStatusPublished       = "PUBLISHED"
-	PostStatusFailed          = "FAILED"
-	PostStatusCancelled       = "CANCELLED"
-	PostStatusRejected        = "REJECTED"
+	// PostStatusAwaitingPlatform: the platform has everything and is still working; PostPilot asks until it knows.
+	PostStatusAwaitingPlatform = "AWAITING_PLATFORM"
+	PostStatusPublished        = "PUBLISHED"
+	PostStatusFailed           = "FAILED"
+	PostStatusCancelled        = "CANCELLED"
+	PostStatusRejected         = "REJECTED"
 )
 
 // Post comment status constants.
@@ -157,12 +159,14 @@ type Post struct {
 	NextRetryAt       *time.Time    `json:"next_retry_at,omitempty"`
 	LastErrorCode     int           `json:"last_error_code,omitempty"`
 	LastErrorMessage  string        `json:"last_error_message,omitempty"`
-	// PublishRun and OutcomeUnknown: see run.go. Clients see publication_unconfirmed instead.
-	PublishRun     string    `json:"-"`
-	OutcomeUnknown bool      `json:"-"`
-	CreatedBy      string    `json:"created_by"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	// PublishRun, OutcomeUnknown and EncryptedPublishHandle: see run.go. Clients see publication_unconfirmed instead.
+	PublishRun     string `json:"-"`
+	OutcomeUnknown bool   `json:"-"`
+	// EncryptedPublishHandle is the sealed PublishHandle of the publication that is open at the platform; empty: none.
+	EncryptedPublishHandle string    `json:"-"`
+	CreatedBy              string    `json:"created_by"`
+	CreatedAt              time.Time `json:"created_at"`
+	UpdatedAt              time.Time `json:"updated_at"`
 }
 
 // DetermineQueueTier automatically routes the post to FAST or HEAVY queue based on media type.

@@ -3,6 +3,9 @@ package database
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -105,7 +108,103 @@ func (s *PostgresStore) RenewRun(ctx context.Context, postID, run string) error 
 	return err
 }
 
-// MarkPostFailedOrRetry ends the run of a QUEUED post (its job could not be pushed) or of a PROCESSING one.
+// SavePublishHandle stores the sealed handle of the publication the run, or the poll that goes on with it, works on.
+func (s *PostgresStore) SavePublishHandle(ctx context.Context, postID, run, sealed string) error {
+	if err := requireOrganization(ctx); err != nil {
+		return err
+	}
+	if run == "" || sealed == "" || !isUUID(postID) {
+		return domain.ErrRunConflict
+	}
+	n, err := s.updatePost(ctx, `UPDATE posts SET encrypted_publish_handle = $1, updated_at = NOW()
+		WHERE id = $2::uuid AND organization_id = $3 AND status IN ('PROCESSING', 'AWAITING_PLATFORM') AND publish_run = $4`,
+		sealed, postID, TenantFromContext(ctx).OrganizationID, run)
+	if err == nil && n == 0 {
+		return domain.ErrRunConflict
+	}
+	return err
+}
+
+// MarkPostAwaiting ends a run whose platform is still working. The post keeps its run id, which now belongs to the polls;
+// the first one is due after firstPoll. A post without a handle is refused: nobody could ask about it.
+func (s *PostgresStore) MarkPostAwaiting(ctx context.Context, postID, run string, firstPoll time.Duration) error {
+	if err := requireOrganization(ctx); err != nil {
+		return err
+	}
+	if run == "" || !isUUID(postID) {
+		return domain.ErrRunConflict
+	}
+	n, err := s.updatePost(ctx, `UPDATE posts SET status = 'AWAITING_PLATFORM', awaiting_since = NOW(),
+			next_poll_at = NOW() + $1::double precision * INTERVAL '1 second', next_retry_at = NULL, last_error_code = 0, last_error_message = '', updated_at = NOW()
+		WHERE id = $2::uuid AND organization_id = $3 AND status = 'PROCESSING' AND publish_run = $4 AND encrypted_publish_handle <> ''`,
+		firstPoll.Seconds(), postID, TenantFromContext(ctx).OrganizationID, run)
+	if err != nil || n == 1 {
+		return err
+	}
+	_, err = s.postInRun(ctx, postID, domain.PostStatusAwaitingPlatform, run)
+	return err
+}
+
+// ClaimPoll takes the waiting post of the workspace whose platform has to be asked first, if one is due. For the time of
+// the lease no other process takes it; PlanPoll or the end of the wait replaces the lease. nil: none is due.
+func (s *PostgresStore) ClaimPoll(ctx context.Context, lease time.Duration) (*domain.AwaitingPost, error) {
+	if err := requireOrganization(ctx); err != nil {
+		return nil, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := setLockTimeout(ctx, tx, postLockTimeout); err != nil {
+		return nil, err
+	}
+	var id, run, waited string
+	err = tx.QueryRowContext(ctx, `UPDATE posts SET next_poll_at = NOW() + $2::double precision * INTERVAL '1 second'
+		WHERE organization_id = $1 AND id = (
+			SELECT id FROM posts WHERE organization_id = $1 AND status = 'AWAITING_PLATFORM' AND next_poll_at <= NOW()
+			ORDER BY next_poll_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+		RETURNING id::text, publish_run, EXTRACT(EPOCH FROM NOW() - awaiting_since)::double precision::text`,
+		TenantFromContext(ctx).OrganizationID, lease.Seconds()).Scan(&id, &run, &waited)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	seconds, err := strconv.ParseFloat(waited, 64)
+	if err != nil {
+		return nil, fmt.Errorf("waited time %q: %w", waited, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	post, err := s.postInRun(ctx, id, domain.PostStatusAwaitingPlatform, run)
+	if err != nil {
+		return nil, err
+	}
+	return &domain.AwaitingPost{Post: post, Waited: time.Duration(seconds * float64(time.Second))}, nil
+}
+
+// PlanPoll makes the next question of a waiting post due after the given time.
+func (s *PostgresStore) PlanPoll(ctx context.Context, postID, run string, after time.Duration) error {
+	if err := requireOrganization(ctx); err != nil {
+		return err
+	}
+	if run == "" || !isUUID(postID) {
+		return domain.ErrRunConflict
+	}
+	n, err := s.updatePost(ctx, `UPDATE posts SET next_poll_at = NOW() + $1::double precision * INTERVAL '1 second'
+		WHERE id = $2::uuid AND organization_id = $3 AND status = 'AWAITING_PLATFORM' AND publish_run = $4`,
+		after.Seconds(), postID, TenantFromContext(ctx).OrganizationID, run)
+	if err == nil && n == 0 {
+		return domain.ErrRunConflict
+	}
+	return err
+}
+
+// MarkPostFailedOrRetry ends the run of a QUEUED post (its job could not be pushed), of a PROCESSING one, or the wait of
+// an AWAITING_PLATFORM one.
 func (s *PostgresStore) MarkPostFailedOrRetry(ctx context.Context, postID, run string, end domain.RunFailure) error {
 	if err := requireOrganization(ctx); err != nil {
 		return err
@@ -117,9 +216,10 @@ func (s *PostgresStore) MarkPostFailedOrRetry(ctx context.Context, postID, run s
 		end.NewRun = domain.NewRunID()
 	}
 	n, err := s.updatePost(ctx, `UPDATE posts SET status = 'FAILED', publish_run = $1, retry_count = $2, next_retry_at = $3,
-			last_error_code = $4, last_error_message = $5, outcome_unknown = outcome_unknown OR $6::boolean, updated_at = NOW()
-		WHERE id = $7::uuid AND organization_id = $8 AND status IN ('QUEUED', 'PROCESSING') AND publish_run = $9`,
-		end.NewRun, end.RetryCount, end.NextRetryAt, end.Code, end.Message, end.OutcomeUnknown, postID, TenantFromContext(ctx).OrganizationID, run)
+			last_error_code = $4, last_error_message = $5, outcome_unknown = outcome_unknown OR $6::boolean,
+			encrypted_publish_handle = CASE WHEN $7::boolean THEN '' ELSE encrypted_publish_handle END, awaiting_since = NULL, next_poll_at = NULL, updated_at = NOW()
+		WHERE id = $8::uuid AND organization_id = $9 AND status IN ('QUEUED', 'PROCESSING', 'AWAITING_PLATFORM') AND publish_run = $10`,
+		end.NewRun, end.RetryCount, end.NextRetryAt, end.Code, end.Message, end.OutcomeUnknown, end.DropHandle, postID, TenantFromContext(ctx).OrganizationID, run)
 	if err != nil || n == 1 {
 		return err
 	}
@@ -155,13 +255,20 @@ func (s *PostgresStore) RecoverRuns(ctx context.Context, ages domain.RecoveryAge
 		set    string
 		args   []any
 	}{
-		{domain.RecoveredCut, "status = 'PROCESSING' AND " + older,
+		{domain.RecoveredCut, "status = 'PROCESSING' AND encrypted_publish_handle = '' AND " + older,
 			`status = 'FAILED', publish_run = gen_random_uuid()::text, retry_count = p.retry_count + 1, next_retry_at = NULL,
 			 last_error_code = 0, last_error_message = $3, outcome_unknown = TRUE`,
 			[]any{ages.Running.Seconds(), domain.RecoveredCutMessage}},
+		{domain.RecoveredCut, "status = 'PROCESSING' AND encrypted_publish_handle <> '' AND " + older,
+			// The next run continues the publication. Without an attempt left a person decides.
+			`status = 'FAILED', publish_run = gen_random_uuid()::text, retry_count = p.retry_count + 1,
+			 next_retry_at = CASE WHEN p.retry_count + 1 < p.max_retries AND NOT p.outcome_unknown
+				THEN NOW() + (CASE p.retry_count + 1 WHEN 1 THEN $4 WHEN 2 THEN $5 ELSE $6 END)::double precision * INTERVAL '1 second' END,
+			 last_error_code = 0, last_error_message = $3`,
+			[]any{ages.Running.Seconds(), domain.RecoveredOpenMessage, domain.RetryDelay(1).Seconds(), domain.RetryDelay(2).Seconds(), domain.RetryDelay(3).Seconds()}},
 		{domain.RecoveredLate, "status = 'QUEUED' AND " + older + " AND " + dueAt + " < " + late,
 			`status = 'FAILED', publish_run = gen_random_uuid()::text, next_retry_at = NULL,
-			 last_error_code = 0, last_error_message = CASE WHEN p.outcome_unknown THEN $5 ELSE $4 END`,
+			 last_error_code = 0, last_error_message = CASE WHEN p.outcome_unknown OR p.encrypted_publish_handle <> '' THEN $5 ELSE $4 END`,
 			[]any{ages.Queued.Seconds(), ages.TooLate.Seconds(), domain.RecoveredLateMessage, domain.RecoveredLateUnknownMessage}},
 		{domain.RecoveredQueued, "status = 'QUEUED' AND " + older + " AND " + dueAt + " >= " + late,
 			`publish_run = p.publish_run`,
@@ -193,7 +300,8 @@ func recoverStep(ctx context.Context, tx *sql.Tx, orgID, where, set string, args
 		)
 		UPDATE posts p SET `+set+`, updated_at = NOW()
 		FROM abandoned WHERE p.id = abandoned.id AND p.organization_id = $1
-		RETURNING p.id::text, p.channel_id::text, p.queue_tier, p.status, p.retry_count::text, p.max_retries::text, p.publish_run, p.outcome_unknown::text`,
+		RETURNING p.id::text, p.channel_id::text, p.queue_tier, p.status, p.retry_count::text, p.max_retries::text, p.publish_run, p.outcome_unknown::text,
+			p.encrypted_publish_handle, COALESCE(p.next_retry_at::text, '')`,
 		append([]any{orgID}, args...)...)
 	if err != nil {
 		return nil, err
@@ -202,13 +310,17 @@ func recoverStep(ctx context.Context, tx *sql.Tx, orgID, where, set string, args
 	var posts []domain.Post
 	for rows.Next() {
 		p := domain.Post{OrganizationID: orgID}
-		var retries, maxRetries, unknown string
-		if err := rows.Scan(&p.ID, &p.ChannelID, &p.QueueTier, &p.Status, &retries, &maxRetries, &p.PublishRun, &unknown); err != nil {
+		var retries, maxRetries, unknown, retryAt string
+		if err := rows.Scan(&p.ID, &p.ChannelID, &p.QueueTier, &p.Status, &retries, &maxRetries, &p.PublishRun, &unknown, &p.EncryptedPublishHandle, &retryAt); err != nil {
 			return nil, err
 		}
 		p.RetryCount, _ = strconv.Atoi(retries)
 		p.MaxRetries, _ = strconv.Atoi(maxRetries)
 		p.OutcomeUnknown = pgBool(unknown)
+		if retryAt != "" {
+			t := parsePGTime(retryAt)
+			p.NextRetryAt = &t
+		}
 		posts = append(posts, p)
 	}
 	return posts, rows.Err()
@@ -295,6 +407,90 @@ func (m *InMemoryStore) RenewRun(ctx context.Context, postID, run string) error 
 	return nil
 }
 
+// awaiting is what AWAITING_PLATFORM adds to a post.
+type awaiting struct{ since, nextPoll time.Time }
+
+// ownRunLocked returns the post if the caller's run, or its polls, still holds it; the caller holds m.mu.
+func (m *InMemoryStore) ownRunLocked(ctx context.Context, postID, run string, statuses ...string) (*domain.Post, error) {
+	p, err := m.ownPostLocked(ctx, postID)
+	if err != nil || run == "" || p.PublishRun != run || !slices.Contains(statuses, p.Status) {
+		return nil, domain.ErrRunConflict
+	}
+	return p, nil
+}
+
+func (m *InMemoryStore) SavePublishHandle(ctx context.Context, postID, run, sealed string) error {
+	if err := requireOrganization(ctx); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, err := m.ownRunLocked(ctx, postID, run, domain.PostStatusProcessing, domain.PostStatusAwaitingPlatform)
+	if err != nil || sealed == "" {
+		return domain.ErrRunConflict
+	}
+	p.EncryptedPublishHandle, p.UpdatedAt = sealed, time.Now().UTC()
+	return nil
+}
+
+func (m *InMemoryStore) MarkPostAwaiting(ctx context.Context, postID, run string, firstPoll time.Duration) error {
+	if err := requireOrganization(ctx); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, err := m.ownRunLocked(ctx, postID, run, domain.PostStatusProcessing, domain.PostStatusAwaitingPlatform)
+	if err != nil {
+		return err
+	}
+	if p.Status == domain.PostStatusAwaitingPlatform {
+		return nil
+	}
+	if p.EncryptedPublishHandle == "" {
+		return domain.ErrRunConflict
+	}
+	now := time.Now().UTC()
+	p.Status, p.NextRetryAt, p.LastErrorCode, p.LastErrorMessage, p.UpdatedAt = domain.PostStatusAwaitingPlatform, nil, 0, "", now
+	m.awaiting[postID] = &awaiting{since: now, nextPoll: now.Add(firstPoll)}
+	return nil
+}
+
+func (m *InMemoryStore) ClaimPoll(ctx context.Context, lease time.Duration) (*domain.AwaitingPost, error) {
+	if err := requireOrganization(ctx); err != nil {
+		return nil, err
+	}
+	orgID := TenantFromContext(ctx).OrganizationID
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	var first *domain.Post
+	for id, a := range m.awaiting {
+		if p := m.posts[id]; p.OrganizationID == orgID && !a.nextPoll.After(now) && (first == nil || a.nextPoll.Before(m.awaiting[first.ID].nextPoll)) {
+			first = p
+		}
+	}
+	if first == nil {
+		return nil, nil
+	}
+	a := m.awaiting[first.ID]
+	a.nextPoll = now.Add(lease)
+	cp := m.enrichPost(first)
+	return &domain.AwaitingPost{Post: &cp, Waited: now.Sub(a.since)}, nil
+}
+
+func (m *InMemoryStore) PlanPoll(ctx context.Context, postID, run string, after time.Duration) error {
+	if err := requireOrganization(ctx); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.ownRunLocked(ctx, postID, run, domain.PostStatusAwaitingPlatform); err != nil {
+		return err
+	}
+	m.awaiting[postID].nextPoll = time.Now().UTC().Add(after)
+	return nil
+}
+
 func (m *InMemoryStore) MarkPostFailedOrRetry(ctx context.Context, postID, run string, end domain.RunFailure) error {
 	if err := requireOrganization(ctx); err != nil {
 		return err
@@ -314,12 +510,16 @@ func (m *InMemoryStore) MarkPostFailedOrRetry(ctx context.Context, postID, run s
 	if p.Status == domain.PostStatusFailed && p.PublishRun == end.NewRun {
 		return nil
 	}
-	if (p.Status != domain.PostStatusQueued && p.Status != domain.PostStatusProcessing) || p.PublishRun != run {
+	if (p.Status != domain.PostStatusQueued && !inRun(p.Status)) || p.PublishRun != run {
 		return domain.ErrRunConflict
 	}
 	p.Status, p.PublishRun, p.RetryCount, p.NextRetryAt = domain.PostStatusFailed, end.NewRun, end.RetryCount, storedTime(end.NextRetryAt)
 	p.LastErrorCode, p.LastErrorMessage = end.Code, end.Message
 	p.OutcomeUnknown = p.OutcomeUnknown || end.OutcomeUnknown
+	if end.DropHandle {
+		p.EncryptedPublishHandle = ""
+	}
+	delete(m.awaiting, postID)
 	p.UpdatedAt = time.Now().UTC()
 	return nil
 }
@@ -355,18 +555,27 @@ func (m *InMemoryStore) RecoverRuns(ctx context.Context, ages domain.RecoveryAge
 		}
 		if action != domain.RecoveredQueued {
 			p.LastErrorCode, p.LastErrorMessage, p.NextRetryAt = 0, domain.RecoveredLateMessage, nil
-			if p.OutcomeUnknown {
+			if p.MayBePublic() {
 				p.LastErrorMessage = domain.RecoveredLateUnknownMessage
 			}
 			if action == domain.RecoveredCut {
 				p.RetryCount++
-				p.OutcomeUnknown, p.LastErrorMessage = true, domain.RecoveredCutMessage
+				if !p.HasPublishHandle() {
+					p.OutcomeUnknown, p.LastErrorMessage = true, domain.RecoveredCutMessage
+				} else {
+					p.LastErrorMessage = domain.RecoveredOpenMessage
+					if p.RetryCount < p.MaxRetries && !p.OutcomeUnknown {
+						next := now.Add(domain.RetryDelay(p.RetryCount))
+						p.NextRetryAt = &next
+					}
+				}
 			}
 			p.Status, p.PublishRun = domain.PostStatusFailed, domain.NewRunID()
 		}
 		p.UpdatedAt = now
 		recovered = append(recovered, domain.RecoveredPost{Action: action, Post: domain.Post{ID: p.ID, OrganizationID: orgID, ChannelID: p.ChannelID, QueueTier: p.QueueTier,
-			Status: p.Status, RetryCount: p.RetryCount, MaxRetries: p.MaxRetries, PublishRun: p.PublishRun, OutcomeUnknown: p.OutcomeUnknown}})
+			Status: p.Status, RetryCount: p.RetryCount, MaxRetries: p.MaxRetries, PublishRun: p.PublishRun, OutcomeUnknown: p.OutcomeUnknown,
+			EncryptedPublishHandle: p.EncryptedPublishHandle, NextRetryAt: p.NextRetryAt}})
 	}
 	return recovered, nil
 }

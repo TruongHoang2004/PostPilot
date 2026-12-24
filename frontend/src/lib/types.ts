@@ -80,6 +80,7 @@ export type PostStatus =
   | 'SCHEDULED'
   | 'QUEUED'
   | 'PROCESSING'
+  | 'AWAITING_PLATFORM'
   | 'PUBLISHED'
   | 'FAILED'
   | 'REJECTED'

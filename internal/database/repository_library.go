@@ -420,9 +420,9 @@ func (s *PostgresStore) MarkPostPublished(ctx context.Context, postID string, pu
 	if status == domain.PostStatusPublished {
 		return publishedBefore(run == pub.NewRun, storedID), nil
 	}
-	rec = domain.PublishRecord{Changed: true, Held: status == domain.PostStatusProcessing && run == pub.Run, ExternalPostID: pub.ExternalPostID}
+	rec = domain.PublishRecord{Changed: true, Held: inRun(status) && run == pub.Run, ExternalPostID: pub.ExternalPostID}
 	res, err := tx.ExecContext(ctx, `UPDATE posts SET status='PUBLISHED', external_post_id=$1, published_at=$2, publish_run=$3, outcome_unknown=FALSE,
-		last_error_code=0, last_error_message='', updated_at=NOW() WHERE id=$4 AND organization_id=$5`, pub.ExternalPostID, pub.PublishedAt, pub.NewRun, postID, orgID)
+		encrypted_publish_handle = CASE WHEN $1 = '' THEN encrypted_publish_handle ELSE '' END, awaiting_since=NULL, next_poll_at=NULL, last_error_code=0, last_error_message='', updated_at=NOW() WHERE id=$4 AND organization_id=$5`, pub.ExternalPostID, pub.PublishedAt, pub.NewRun, postID, orgID)
 	if err := affected(res, err); err != nil {
 		return domain.PublishRecord{}, err // in a transaction, so nothing is stored
 	}
@@ -437,6 +437,11 @@ func (s *PostgresStore) MarkPostPublished(ctx context.Context, postID string, pu
 		}
 	}
 	return rec, tx.Commit()
+}
+
+// inRun reports whether a post in this status is held by its run, or by the poll that goes on with it.
+func inRun(status string) bool {
+	return status == domain.PostStatusProcessing || status == domain.PostStatusAwaitingPlatform
 }
 
 // publishedBefore answers for a post that is PUBLISHED already, by the caller itself or by another run.
@@ -679,10 +684,14 @@ func (m *InMemoryStore) MarkPostPublished(ctx context.Context, postID string, pu
 	if p.Status == domain.PostStatusPublished {
 		return publishedBefore(p.PublishRun == pub.NewRun, p.ExternalPostID), nil
 	}
-	rec := domain.PublishRecord{Changed: true, Held: p.Status == domain.PostStatusProcessing && p.PublishRun == pub.Run, ExternalPostID: pub.ExternalPostID}
+	rec := domain.PublishRecord{Changed: true, Held: inRun(p.Status) && p.PublishRun == pub.Run, ExternalPostID: pub.ExternalPostID}
 	now, at := time.Now().UTC(), pub.PublishedAt
 	p.Status, p.ExternalPostID, p.PublishedAt, p.PublishRun, p.OutcomeUnknown = domain.PostStatusPublished, pub.ExternalPostID, &at, pub.NewRun, false
 	p.LastErrorCode, p.LastErrorMessage, p.UpdatedAt = 0, "", now
+	if pub.ExternalPostID != "" {
+		p.EncryptedPublishHandle = ""
+	}
+	delete(m.awaiting, postID)
 	if item, ok := m.library[p.LibraryItemID]; ok && item.OrganizationID == p.OrganizationID {
 		item.PublishCount++
 		item.LastPublishedAt = &at

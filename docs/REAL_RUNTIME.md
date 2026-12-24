@@ -24,7 +24,7 @@ Bản thay đổi này bỏ quyền mô phỏng, anonymous OWNER, workspace/prof
 
 Dừng worker cũ và hạn chế thay đổi lịch trong lúc cutover. Job mới có `organization_id`; worker tái tạo context theo organization của job và mọi truy vấn entity đều có scope. Scheduler quét từng workspace thật.
 
-Từ migration `000016`, mỗi job còn mang id lượt đăng (`run_id`). Job không khớp với bài bị bỏ và ghi log; bài `QUEUED` bị mất job được đẩy lại sau 10 phút, bài `PROCESSING` bị ngắt được chuyển sang `FAILED` với `publication_unconfirmed`. Xem mục *Bài kẹt và bài chưa rõ kết quả* trong [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md).
+Từ migration `000016`, mỗi job còn mang id lượt đăng (`run_id`). Job không khớp với bài bị bỏ và ghi log; bài `QUEUED` bị mất job được đẩy lại sau 10 phút, bài `PROCESSING` bị ngắt được chuyển sang `FAILED` với `publication_unconfirmed`. Từ migration `000017`, bài mà nền tảng còn đang xử lý nằm ở `AWAITING_PLATFORM` và được worker hỏi lại tối đa 24 giờ. Xem mục *Bài kẹt và bài chưa rõ kết quả* trong [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md).
 
 Các job Redis từ phiên bản cũ thiếu `organization_id` sẽ bị từ chối và ghi log `Legacy job missing organization; operator reconciliation required`. Trước khi deploy, cần đợi queue cũ hoàn tất hoặc đối chiếu các bài QUEUED/PROCESSING với Page và publish_logs, rồi tạo lại lịch có kiểm soát cho bài chắc chắn chưa được đăng. Không tự reset hàng loạt vì có thể đăng trùng bài đã được Meta nhận.
 

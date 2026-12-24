@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,7 +18,7 @@ import (
 // The contract of the run operations, on both stores: who may move a post, and what recovery does with abandoned ones.
 
 var postStatuses = []string{domain.PostStatusDraft, domain.PostStatusPendingApproval, domain.PostStatusScheduled, domain.PostStatusQueued, domain.PostStatusProcessing,
-	domain.PostStatusPublished, domain.PostStatusFailed, domain.PostStatusRejected, domain.PostStatusCancelled}
+	domain.PostStatusAwaitingPlatform, domain.PostStatusPublished, domain.PostStatusFailed, domain.PostStatusRejected, domain.PostStatusCancelled}
 
 // age lets time pass for the posts of the workspace.
 func (e *credEnv) age(d time.Duration) {
@@ -27,7 +28,8 @@ func (e *credEnv) age(d time.Duration) {
 		return
 	}
 	e.exec(`UPDATE posts SET updated_at = updated_at - $2::float8 * INTERVAL '1 second', scheduled_at = scheduled_at - $2::float8 * INTERVAL '1 second',
-		next_retry_at = next_retry_at - $2::float8 * INTERVAL '1 second', reviewed_at = reviewed_at - $2::float8 * INTERVAL '1 second'
+		next_retry_at = next_retry_at - $2::float8 * INTERVAL '1 second', reviewed_at = reviewed_at - $2::float8 * INTERVAL '1 second',
+		awaiting_since = awaiting_since - $2::float8 * INTERVAL '1 second', next_poll_at = next_poll_at - $2::float8 * INTERVAL '1 second'
 		WHERE organization_id = $1`, e.org, d.Seconds())
 }
 
@@ -45,7 +47,42 @@ func (e *credEnv) force(id, status, run string, unknown bool) {
 		e.store.(*database.InMemoryStore).ForcePost(id, func(p *domain.Post) { p.Status, p.PublishRun, p.OutcomeUnknown = status, run, unknown })
 		return
 	}
-	e.exec("UPDATE posts SET status=$2, publish_run=$3, outcome_unknown=$4::boolean WHERE id=$1", id, status, run, unknown)
+	e.exec(`UPDATE posts SET status=$2, publish_run=$3, outcome_unknown=$4::boolean, awaiting_since = CASE WHEN $2 = 'AWAITING_PLATFORM' THEN NOW() END,
+		next_poll_at = CASE WHEN $2 = 'AWAITING_PLATFORM' THEN NOW() END WHERE id=$1`, id, status, run, unknown)
+}
+
+// hold puts a sealed publish handle on a post.
+func (e *credEnv) hold(id, sealed string) {
+	e.t.Helper()
+	if e.postgres == nil {
+		e.store.(*database.InMemoryStore).ForcePost(id, func(p *domain.Post) { p.EncryptedPublishHandle = sealed })
+		return
+	}
+	e.exec("UPDATE posts SET encrypted_publish_handle=$2 WHERE id=$1", id, sealed)
+}
+
+// awaiting returns how long the post has waited for its platform and when the next question is due.
+func (e *credEnv) awaiting(id string) (waited, next time.Duration, ok bool) {
+	e.t.Helper()
+	if e.postgres == nil {
+		return e.store.(*database.InMemoryStore).Awaiting(id)
+	}
+	var since, due string
+	if err := e.postgres.QueryRowContext(e.t.Context(), `SELECT COALESCE(EXTRACT(EPOCH FROM NOW() - awaiting_since)::text, ''), COALESCE(EXTRACT(EPOCH FROM next_poll_at - NOW())::text, '')
+		FROM posts WHERE id=$1`, id).Scan(&since, &due); err != nil {
+		e.t.Fatal(err)
+	}
+	if since == "" && due == "" {
+		return 0, 0, false
+	}
+	for raw, d := range map[string]*time.Duration{since: &waited, due: &next} {
+		s, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		*d = time.Duration(s * float64(time.Second))
+	}
+	return waited, next, true
 }
 
 // planned sets what CreatePost does not take: a used attempt and a planned retry.
@@ -96,7 +133,8 @@ func (e *credEnv) state(id string) string {
 	if p.NextRetryAt != nil {
 		next = p.NextRetryAt.Format(time.RFC3339Nano)
 	}
-	return fmt.Sprintf("%s run=%s unknown=%v retries=%d next=%s code=%d %q ext=%q at=%s", p.Status, p.PublishRun, p.OutcomeUnknown, p.RetryCount, next, p.LastErrorCode, p.LastErrorMessage, p.ExternalPostID, p.ScheduledAt.Format(time.RFC3339Nano))
+	_, _, waits := e.awaiting(id)
+	return fmt.Sprintf("%s waits=%v handle=%q run=%s unknown=%v retries=%d next=%s code=%d %q ext=%q at=%s", p.Status, waits, p.EncryptedPublishHandle, p.PublishRun, p.OutcomeUnknown, p.RetryCount, next, p.LastErrorCode, p.LastErrorMessage, p.ExternalPostID, p.ScheduledAt.Format(time.RFC3339Nano))
 }
 
 type runOperation struct {
@@ -115,7 +153,16 @@ var runOperations = []runOperation{
 		return err
 	}},
 	{"RenewRun", []string{domain.PostStatusProcessing}, func(ctx context.Context, s database.Store, id, run string) error { return s.RenewRun(ctx, id, run) }},
-	{"MarkPostFailedOrRetry", []string{domain.PostStatusQueued, domain.PostStatusProcessing}, func(ctx context.Context, s database.Store, id, run string) error {
+	{"SavePublishHandle", []string{domain.PostStatusProcessing, domain.PostStatusAwaitingPlatform}, func(ctx context.Context, s database.Store, id, run string) error {
+		return s.SavePublishHandle(ctx, id, run, "sealed again")
+	}},
+	{"MarkPostAwaiting", []string{domain.PostStatusProcessing, domain.PostStatusAwaitingPlatform}, func(ctx context.Context, s database.Store, id, run string) error {
+		return s.MarkPostAwaiting(ctx, id, run, time.Minute)
+	}},
+	{"PlanPoll", []string{domain.PostStatusAwaitingPlatform}, func(ctx context.Context, s database.Store, id, run string) error {
+		return s.PlanPoll(ctx, id, run, time.Minute)
+	}},
+	{"MarkPostFailedOrRetry", []string{domain.PostStatusQueued, domain.PostStatusProcessing, domain.PostStatusAwaitingPlatform}, func(ctx context.Context, s database.Store, id, run string) error {
 		return s.MarkPostFailedOrRetry(ctx, id, run, domain.RunFailure{NewRun: "next", RetryCount: 1, Message: "m"})
 	}},
 }
@@ -129,6 +176,7 @@ func TestRunOperationsNeedTheirRun(t *testing.T) {
 			for _, status := range postStatuses {
 				post := e.duePost(page, nil)
 				e.force(post.ID, status, "mine", false)
+				e.hold(post.ID, "sealed")
 				before := e.state(post.ID)
 				for name, call := range map[string]func() error{
 					"another run":       func() error { return op.call(e.ctx, e.store, post.ID, "other") },
@@ -188,6 +236,125 @@ func TestRunWritesCanBeRepeated(t *testing.T) {
 		}
 		if _, err := e.store.StartPost(e.ctx, post.ID, queued.PublishRun, "run-2"); !errors.Is(err, domain.ErrRunConflict) {
 			t.Fatalf("a run id was started twice: %v", err)
+		}
+	})
+}
+
+// The writes of a publication that stays open: repeated, and refused without a handle.
+func TestWritesOfAnOpenPublication(t *testing.T) {
+	onBothStores(t, func(t *testing.T, e *credEnv) {
+		post := e.duePost(e.page(), nil)
+		later := time.Now().UTC().Add(time.Hour)
+		e.planned(post.ID, 1, &later)
+		e.force(post.ID, domain.PostStatusProcessing, "run", false)
+		if err := e.store.MarkPostAwaiting(e.ctx, post.ID, "run", time.Minute); !errors.Is(err, domain.ErrRunConflict) {
+			t.Fatalf("waits without a handle: %v", err)
+		}
+		if err := e.store.SavePublishHandle(e.ctx, post.ID, "run", ""); !errors.Is(err, domain.ErrRunConflict) {
+			t.Fatalf("saved an empty handle: %v", err)
+		}
+		for _, sealed := range []string{"one", "two", "two"} {
+			if err := e.store.SavePublishHandle(e.ctx, post.ID, "run", sealed); err != nil || e.read(post.ID).EncryptedPublishHandle != sealed {
+				t.Fatalf("%v, %s", err, e.state(post.ID))
+			}
+		}
+		if err := e.store.MarkPostAwaiting(e.ctx, post.ID, "run", time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if p := e.read(post.ID); p.Status != domain.PostStatusAwaitingPlatform || p.NextRetryAt != nil || p.PublishRun != "run" || p.RetryCount != 1 || p.EncryptedPublishHandle != "two" {
+			t.Fatalf("%s", e.state(post.ID))
+		}
+		e.age(10 * time.Second)
+		if err := e.store.MarkPostAwaiting(e.ctx, post.ID, "run", time.Hour); err != nil { // its first answer was lost
+			t.Fatal(err)
+		}
+		if waited, next, ok := e.awaiting(post.ID); !ok || (waited-10*time.Second).Abs() > 3*time.Second || (next-50*time.Second).Abs() > 3*time.Second {
+			t.Fatalf("the repeated write moved the times: waited %s, next %s", waited, next)
+		}
+		if a, err := e.store.ClaimPoll(e.ctx, time.Minute); err != nil || a != nil {
+			t.Fatalf("claimed before it was due: %+v %v", a, err)
+		}
+		for range 2 {
+			if err := e.store.PlanPoll(e.ctx, post.ID, "run", 2*time.Hour); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, next, _ := e.awaiting(post.ID); (next - 2*time.Hour).Abs() > 3*time.Second {
+			t.Fatalf("next question in %s", next)
+		}
+		retry := time.Now().UTC().Add(time.Minute).Truncate(time.Second)
+		for range 2 { // the platform gave up: the handle goes in the same write
+			if err := e.store.MarkPostFailedOrRetry(e.ctx, post.ID, "run", domain.RunFailure{NewRun: "end", RetryCount: 2, NextRetryAt: &retry, Message: "dead", DropHandle: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if p := e.read(post.ID); p.Status != domain.PostStatusFailed || p.HasPublishHandle() || p.PublishRun != "end" || p.Unconfirmed() || p.RetryCount != 2 {
+			t.Fatalf("%s", e.state(post.ID))
+		}
+		if _, _, waits := e.awaiting(post.ID); waits {
+			t.Fatal("a failed post still waits")
+		}
+	})
+}
+
+// Everything that reads a status, for a post the platform is working on and for one that failed with an open publication.
+func TestStoreConsumersOfOpenPublications(t *testing.T) {
+	onBothStores(t, func(t *testing.T, e *credEnv) {
+		page := e.page()
+		item, err := e.store.CreateLibraryItem(e.ctx, &domain.LibraryItem{ChannelID: page.ID, Content: "x", MediaType: domain.MediaTypeNone})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waiting := e.duePost(page, func(p *domain.Post) { p.LibraryItemID = item.ID })
+		e.force(waiting.ID, domain.PostStatusAwaitingPlatform, "run", false)
+		open := func(status string) *domain.Post {
+			p := e.duePost(page, nil)
+			e.force(p.ID, status, "run", false)
+			e.hold(p.ID, "sealed")
+			return p
+		}
+		e.hold(waiting.ID, "sealed")
+		failed, queued := open(domain.PostStatusFailed), open(domain.PostStatusQueued)
+		text, reviewer := "new", domain.TenantFromContext(e.ctx).UserID
+
+		before := e.state(waiting.ID)
+		if stats, err := e.store.GetSystemStats(e.ctx); err != nil || stats.QueuedPosts != 2 {
+			t.Errorf("stats %+v %v, want 2 queued posts", stats, err)
+		}
+		if list, err := e.store.QueryLibraryItems(e.ctx, domain.LibraryQuery{Unscheduled: true, Limit: 10}); err != nil || len(list) != 0 {
+			t.Errorf("the library offers an item whose post is on its way: %+v %v", list, err)
+		}
+		if claimed, err := e.store.ClaimDuePosts(e.ctx, time.Now().UTC(), 10); err != nil || len(claimed) != 0 {
+			t.Errorf("claimed %+v %v", claimed, err)
+		}
+		for name, call := range map[string]func(id string) error{
+			"cancel":     func(id string) error { return e.store.CancelPost(e.ctx, id) },
+			"unschedule": func(id string) error { return e.store.UnschedulePost(e.ctx, id) },
+			"edit": func(id string) error {
+				_, err := e.store.UpdatePost(e.ctx, id, domain.PostPatch{Content: &text})
+				return err
+			},
+			"review": func(id string) error {
+				_, err := e.store.ReviewPost(e.ctx, id, reviewer, domain.ApprovalActionApproved, "")
+				return err
+			},
+		} {
+			if err := call(waiting.ID); err == nil || e.state(waiting.ID) != before {
+				t.Errorf("%s of a waiting post: %v\n got %s\nwant %s", name, err, e.state(waiting.ID), before)
+			}
+			if name == "cancel" {
+				continue
+			}
+			for _, p := range []*domain.Post{failed, queued} {
+				if err := call(p.ID); err == nil || !e.read(p.ID).HasPublishHandle() {
+					t.Errorf("%s of a post with an open publication: %v, %s", name, err, e.state(p.ID))
+				}
+			}
+		}
+		for _, p := range []*domain.Post{failed, queued} {
+			if err := e.store.CancelPost(e.ctx, p.ID); err != nil || e.read(p.ID).HasPublishHandle() || e.read(p.ID).Status != domain.PostStatusCancelled {
+				t.Errorf("cancel: %v, %s", err, e.state(p.ID))
+			}
 		}
 	})
 }
@@ -259,7 +426,7 @@ func TestPublishedWins(t *testing.T) {
 				}
 				continue
 			}
-			if want := (domain.PublishRecord{Changed: true, Held: status == domain.PostStatusProcessing, ExternalPostID: "ext-1"}); err != nil || rec != want {
+			if want := (domain.PublishRecord{Changed: true, Held: status == domain.PostStatusProcessing || status == domain.PostStatusAwaitingPlatform, ExternalPostID: "ext-1"}); err != nil || rec != want {
 				t.Fatalf("%s: %+v %v, want %+v", status, rec, err, want)
 			}
 			// The same writer again (its answer was lost), then another run with another id.
@@ -539,6 +706,87 @@ func TestPostgresPublishRunMigrationKeepsPosts(t *testing.T) {
 				t.Fatalf("new columns are %q", got)
 			}
 		}
+	})
+}
+
+// Migration 000017 keeps every post, down and up again. The down ends the open publications first: without their handles
+// nobody can ask the platforms, and the due scan must not send those posts again.
+func TestPostgresAwaitingMigrationEndsOpenPublications(t *testing.T) {
+	onPostgres(t, func(t *testing.T, e *credEnv) {
+		page := e.page()
+		past := time.Now().UTC().Add(-time.Minute)
+		ended := map[string]bool{} // posts whose publication is open
+		for _, status := range postStatuses {
+			for _, handle := range []string{"", "sealed"} {
+				p := e.duePost(page, func(p *domain.Post) { p.Content = status + handle })
+				e.force(p.ID, status, "run-"+status, false)
+				e.hold(p.ID, handle)
+				if status == domain.PostStatusFailed {
+					e.planned(p.ID, 1, &past)
+				}
+				final := status == domain.PostStatusPublished || status == domain.PostStatusCancelled
+				ended[p.ID] = status == domain.PostStatusAwaitingPlatform || (handle != "" && !final)
+			}
+		}
+		rows := func() map[string]string {
+			t.Helper()
+			got := map[string]string{}
+			list, err := e.postgres.QueryContext(t.Context(), `SELECT id::text, (to_jsonb(p) - 'encrypted_publish_handle' - 'awaiting_since' - 'next_poll_at')::text
+				FROM posts p WHERE organization_id = $1`, e.org)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer list.Close()
+			for list.Next() {
+				var id, row string
+				if err := list.Scan(&id, &row); err != nil {
+					t.Fatal(err)
+				}
+				got[id] = row
+			}
+			return got
+		}
+		up, down := migration(t, "000017")
+		t.Cleanup(func() { _, _ = e.postgres.Exec(up) })
+		before := rows()
+		e.exec(down)
+		after := rows()
+		if len(before) != 2*len(postStatuses) || len(after) != len(before) {
+			t.Fatalf("%d posts before, %d after", len(before), len(after))
+		}
+		for id, row := range after {
+			if !ended[id] && row != before[id] {
+				t.Errorf("down changed a post without an open publication\n got %s\nwant %s", row, before[id])
+			}
+		}
+		e.exec(up)
+		for id, row := range rows() {
+			if row != after[id] {
+				t.Errorf("up changed a post\n got %s\nwant %s", row, after[id])
+			}
+			p := e.read(id)
+			if _, _, waits := e.awaiting(id); waits || p.HasPublishHandle() {
+				t.Errorf("new columns are filled: %s", e.state(id))
+			}
+			if ended[id] && (p.Status != domain.PostStatusFailed || !p.OutcomeUnknown || p.NextRetryAt != nil || strings.HasPrefix(p.PublishRun, "run-") || len(p.PublishRun) != 36 ||
+				p.LastErrorMessage != "outcome unknown: the platform can no longer be asked") {
+				t.Errorf("an open publication became %s", e.state(id))
+			}
+		}
+		claimed, err := e.store.ClaimDuePosts(e.ctx, time.Now().UTC(), 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range claimed {
+			if ended[p.ID] {
+				t.Errorf("the due scan sends a post again that may be public: %s", e.state(p.ID))
+			}
+		}
+		if len(claimed) != 2 { // the SCHEDULED and the FAILED post without a handle
+			t.Errorf("%d posts claimed, want 2", len(claimed))
+		}
+		e.exec(down) // on rows that are clean
+		e.exec(up)
 	})
 }
 

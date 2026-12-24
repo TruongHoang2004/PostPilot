@@ -60,13 +60,17 @@ func (p *Processor) Recover(ctx context.Context) error {
 			}
 			continue
 		}
-		p.logger.Error("An abandoned post was ended", "post_id", post.ID, "outcome_unknown", post.OutcomeUnknown)
+		if post.NextRetryAt != nil {
+			p.logger.Warn("The interrupted publication of a post is continued later", "post_id", post.ID)
+			continue
+		}
+		p.logger.Error("An abandoned post was ended", "post_id", post.ID, "may_be_public", post.MayBePublic())
 		channel := domain.Channel{ID: post.ChannelID, Name: post.ChannelID}
 		if c, err := p.store.GetChannelByID(ctx, post.ChannelID); err == nil {
 			channel = *c
 		}
 		telling, cancel := p.outliving(ctx)
-		if post.OutcomeUnknown {
+		if post.MayBePublic() {
 			p.notifyUnknown(telling, &post, channel, errInterrupted)
 		} else {
 			p.notifyFailed(telling, &post, channel, stageQueue, 1, errQueuedTooLong)

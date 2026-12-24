@@ -30,6 +30,7 @@ type Processor struct {
 	limits   Limits
 
 	direct chan struct{} // one entry per run of PublishDirect
+	polls  polls
 
 	mu       sync.Mutex
 	stopping bool
@@ -58,6 +59,7 @@ func NewProcessor(
 		registry: registry,
 		notifier: notif,
 		logger:   logger,
+		polls:    polls{known: map[string]bool{}},
 	}
 	p.cut, p.cutAll = context.WithCancel(context.Background())
 	return p.WithLimits(DefaultLimits)
@@ -70,7 +72,7 @@ func (p *Processor) WithLimits(l Limits) *Processor {
 	return p
 }
 
-// Start launches the loops over both queues and the recovery of abandoned posts. They end with ctx; the runs they have
+// Start launches the loops over both queues, the recovery of abandoned posts and the polling of waiting ones. They end with ctx; the runs they have
 // started do not, see Stop.
 func (p *Processor) Start(ctx context.Context) {
 	launch := func(loop func()) {
@@ -89,6 +91,7 @@ func (p *Processor) Start(ctx context.Context) {
 		launch(func() { p.workerLoop(ctx, fmt.Sprintf("heavy-worker-%d", i), domain.QueueTierHeavy) })
 	}
 	launch(func() { p.recoveryLoop(ctx) })
+	launch(func() { p.pollLoop(ctx) })
 }
 
 // begin registers work that Stop waits for. It reports false once Stop was called.
@@ -202,21 +205,6 @@ func (p *Processor) ProcessJob(ctx context.Context, job domain.PublishJobPayload
 	return err
 }
 
-// ComputeBackoffDuration calculates exponential backoff duration:
-// Attempt 1 -> 1 minute
-// Attempt 2 -> 5 minutes
-// Attempt 3+ -> 15 minutes
-func ComputeBackoffDuration(attempt int) time.Duration {
-	switch attempt {
-	case 1:
-		return 1 * time.Minute
-	case 2:
-		return 5 * time.Minute
-	default:
-		return 15 * time.Minute
-	}
-}
-
 // postComments posts the post's pending comments in order. It is best effort: the post is already
 // PUBLISHED, so a failure is recorded on that comment and never fails or re-publishes the post.
 // A comment failing does not stop the following ones (each is judged on its own).
@@ -250,11 +238,15 @@ func (p *Processor) postComments(ctx context.Context, post *domain.Post, channel
 	return posted, failures
 }
 
-// errCommentsHeld marks comments that were not sent because the post was changed while it was being published.
-var errCommentsHeld = errors.New("not sent: the post was changed while it was being published")
+var (
+	// errCommentsHeld marks comments that were not sent because the post was changed while it was being published.
+	errCommentsHeld = errors.New("not sent: the post was changed while it was being published")
+	// errCommentsNoID marks comments that cannot be sent because the platform does not say where the post is.
+	errCommentsNoID = errors.New("not sent: the platform gave no id for the post")
+)
 
 // refuseComments stores the pending comments of a post as failed without sending them. An approver can send them.
-func (p *Processor) refuseComments(ctx context.Context, post *domain.Post) []commentFailure {
+func (p *Processor) refuseComments(ctx context.Context, post *domain.Post, reason error) []commentFailure {
 	ctx, cancel := p.outliving(ctx)
 	defer cancel()
 	comments, err := p.store.ListPostComments(ctx, post.ID)
@@ -265,8 +257,8 @@ func (p *Processor) refuseComments(ctx context.Context, post *domain.Post) []com
 	var failures []commentFailure
 	for _, c := range comments {
 		if c.Status == domain.CommentPending {
-			p.recordComment(ctx, post.ID, c.ID, domain.CommentFailed, "", errCommentsHeld.Error())
-			failures = append(failures, commentFailure{position: c.Position, err: errCommentsHeld})
+			p.recordComment(ctx, post.ID, c.ID, domain.CommentFailed, "", reason.Error())
+			failures = append(failures, commentFailure{position: c.Position, err: reason})
 		}
 	}
 	return failures

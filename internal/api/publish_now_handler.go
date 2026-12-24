@@ -79,7 +79,9 @@ func refusePublishNow(post *domain.Post, resend bool) string {
 		return "a draft cannot be published directly; schedule it or submit it for approval"
 	case post.Status == domain.PostStatusProcessing:
 		return "post is already being published"
-	case post.Unconfirmed() && !resend:
+	case post.Status == domain.PostStatusAwaitingPlatform:
+		return "the platform is still processing the post"
+	case post.Unconfirmed() && !post.HasPublishHandle() && !resend: // with a handle the run only goes on with that publication
 		return "post may already be public; check the channel, then use resend=true to send it again"
 	}
 	return ""
@@ -100,6 +102,8 @@ func (s *Server) writePublishResult(ctx context.Context, w http.ResponseWriter, 
 		code, answer["error"] = http.StatusConflict, err.Error()
 	case err != nil:
 		code, answer["error"] = http.StatusBadGateway, err.Error()
+	case post.Status == domain.PostStatusAwaitingPlatform:
+		code, answer["message"] = http.StatusAccepted, "The platform is still processing the post"
 	default:
 		answer["message"] = "Post published directly successfully"
 	}

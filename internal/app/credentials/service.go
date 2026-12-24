@@ -1,11 +1,13 @@
 // Package credentials is the only place that turns a stored channel credential into a usable access token. It refreshes
-// expiring tokens before use, once across processes, and never loses a refresh token the platform has rotated.
+// expiring tokens before use, once across processes, and never loses a refresh token the platform has rotated. It also
+// seals and opens the publish handles of posts.
 //
 // Errors carry fixed texts that are safe to store and show; provider errors stay inside.
 package credentials
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
@@ -26,6 +28,8 @@ var (
 	ErrCredentialUnavailable = errors.New("channel credential could not be refreshed")
 	// ErrPlatformNotConfigured: this process cannot refresh tokens of the platform. Trying later does not help.
 	ErrPlatformNotConfigured = errors.New("platform is not configured")
+	// ErrHandleUnreadable: the publish handle of a post does not decrypt, usually because of another TOKEN_ENCRYPTION_KEY.
+	ErrHandleUnreadable = errors.New("publish handle could not be decrypted")
 )
 
 // CorruptError: the access token of a channel without refresh token does not decrypt. Its text is the cipher error,
@@ -114,6 +118,50 @@ func (s *Service) SealRefreshToken(organizationID string, platform domain.Platfo
 func refreshBinding(organizationID string, platform domain.PlatformType, externalID string) string {
 	// A client may spell the workspace id in upper case; the database always returns lower case.
 	return crypto.Binding("refresh_token", strings.ToLower(organizationID), string(platform), externalID)
+}
+
+// SealHandle encrypts what identifies the open publication of a post, for storage on that post. It decrypts nowhere else.
+func (s *Service) SealHandle(ctx context.Context, post *domain.Post, handle domain.PublishHandle) (string, error) {
+	binding, err := handleBinding(ctx, post)
+	if err != nil {
+		return "", err
+	}
+	if len(handle) == 0 {
+		return "", errors.New("empty publish handle")
+	}
+	raw, err := json.Marshal(handle)
+	if err != nil {
+		return "", err
+	}
+	return s.cipher.EncryptBound(string(raw), binding)
+}
+
+// OpenHandle decrypts the handle stored on a post; nil when it has none.
+func (s *Service) OpenHandle(ctx context.Context, post *domain.Post) (domain.PublishHandle, error) {
+	if !post.HasPublishHandle() {
+		return nil, nil
+	}
+	binding, err := handleBinding(ctx, post)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := s.cipher.DecryptBound(post.EncryptedPublishHandle, binding)
+	var handle domain.PublishHandle
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &handle)
+	}
+	if err != nil || len(handle) == 0 {
+		return nil, ErrHandleUnreadable // the cause could quote the plain text
+	}
+	return handle, nil
+}
+
+func handleBinding(ctx context.Context, post *domain.Post) (string, error) {
+	org := domain.TenantFromContext(ctx).OrganizationID
+	if org == "" || !strings.EqualFold(post.OrganizationID, org) {
+		return "", domain.ErrPostNotFound
+	}
+	return crypto.Binding("publish_handle", strings.ToLower(org), strings.ToLower(post.ID)), nil
 }
 
 // AccessToken returns a token the caller can use now, refreshing it when it is due. The credential it ends up with is

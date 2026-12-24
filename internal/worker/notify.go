@@ -44,7 +44,7 @@ func (p *Processor) notifyPublished(ctx context.Context, post *domain.Post, chan
 	}
 	lines := []string{icon + " Đã đăng · " + channel.Name}
 	// The public link comes from the adapter: a platform without one gets no link line.
-	if linker, ok := publisher.(domain.Permalinker); ok {
+	if linker, ok := publisher.(domain.Permalinker); ok && externalPostID != "" {
 		if link := linker.PermalinkURL(channel, externalPostID); link != "" {
 			lines = append(lines, link)
 		}
@@ -75,15 +75,32 @@ func (p *Processor) notifyFailed(ctx context.Context, post *domain.Post, channel
 	p.notifyPost(ctx, post, lines)
 }
 
-// notifyUnknown reports a post that may be public. reason is errInterrupted when PostPilot itself was cut, nil when the
-// platform did not answer clearly.
+// notifyUnknown reports a post that may be public. reason is errInterrupted when PostPilot itself was cut,
+// errNotConfirmed when the platform took too long, nil when it did not answer clearly.
 func (p *Processor) notifyUnknown(ctx context.Context, post *domain.Post, channel domain.Channel, reason error) {
 	desc := p.wording(channel)
 	why := desc.DisplayName + " không trả lời rõ ràng"
-	if errors.Is(reason, errInterrupted) {
+	switch {
+	case errors.Is(reason, errInterrupted):
 		why = "PostPilot bị ngắt giữa lúc đăng"
+	case errors.Is(reason, errNotConfirmed):
+		why = desc.DisplayName + " chưa xác nhận sau 24 giờ"
 	}
 	p.notifyPost(ctx, post, []string{"⚠️ Chưa rõ đã đăng hay chưa · " + channel.Name, "Lý do: " + why, "Kiểm tra " + desc.AccountNoun + " trước khi đăng lại"})
+}
+
+// notifyDisconnected reports a channel that has to be connected again.
+func (p *Processor) notifyDisconnected(ctx context.Context, channel domain.Channel) {
+	ctx, cancel := p.outliving(ctx)
+	defer cancel()
+	_ = p.notifier.Send(ctx, disconnectedMessage(p.cfg.FrontendURL, channel, p.wording(channel)))
+}
+
+func disconnectedMessage(frontendURL string, channel domain.Channel, desc domain.PlatformDescriptor) notifier.Message {
+	return notifier.Message{
+		Text:       "❌ " + desc.AccountNoun + " mất kết nối · " + channel.Name + connectionNote(channel) + "\nCần kết nối lại " + desc.DisplayName,
+		ButtonText: openPostLabel, ButtonURL: studioLink(frontendURL, channel.OrganizationID, "page", channel.ID),
+	}
 }
 
 func (p *Processor) notifyPost(ctx context.Context, post *domain.Post, lines []string) {
@@ -155,6 +172,8 @@ func failureReason(desc domain.PlatformDescriptor, err error) string {
 		return "kẹt hơn 24 giờ, chưa gửi lên " + desc.DisplayName
 	case errors.Is(err, errCommentsHeld):
 		return "chưa gửi vì bài bị thay đổi trong lúc đăng"
+	case errors.Is(err, errCommentsNoID):
+		return "chưa gửi vì " + desc.DisplayName + " không cho biết mã bài"
 	}
 	var platErr domain.PublisherError
 	if !errors.As(err, &platErr) {

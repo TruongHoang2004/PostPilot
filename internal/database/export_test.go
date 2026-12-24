@@ -21,6 +21,9 @@ func (m *InMemoryStore) AgePosts(orgID string, d time.Duration) {
 				*t = &earlier
 			}
 		}
+		if a := m.awaiting[p.ID]; a != nil {
+			a.since, a.nextPoll = a.since.Add(-d), a.nextPoll.Add(-d)
+		}
 	}
 }
 
@@ -28,5 +31,23 @@ func (m *InMemoryStore) AgePosts(orgID string, d time.Duration) {
 func (m *InMemoryStore) ForcePost(id string, change func(*domain.Post)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	change(m.posts[id])
+	p := m.posts[id]
+	change(p)
+	if p.Status != domain.PostStatusAwaitingPlatform {
+		delete(m.awaiting, id)
+	} else if m.awaiting[id] == nil {
+		now := time.Now().UTC()
+		m.awaiting[id] = &awaiting{since: now, nextPoll: now}
+	}
+}
+
+// Awaiting returns how long the post has waited for its platform and when the next question is due.
+func (m *InMemoryStore) Awaiting(id string) (waited, next time.Duration, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a := m.awaiting[id]
+	if a == nil {
+		return 0, 0, false
+	}
+	return time.Since(a.since), time.Until(a.nextPoll), true
 }

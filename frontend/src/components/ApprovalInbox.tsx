@@ -63,7 +63,7 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
   const pendingCount = posts.filter((p) => p.status === "PENDING_APPROVAL").length;
   const rejectedCount = posts.filter((p) => p.status === "REJECTED").length;
   const approvedCount = posts.filter(
-    (p) => p.status === "SCHEDULED" || p.status === "QUEUED" || p.status === "PUBLISHED"
+    (p) => p.status === "SCHEDULED" || p.status === "QUEUED" || p.status === "AWAITING_PLATFORM" || p.status === "PUBLISHED"
   ).length;
 
   // Filtered list
@@ -74,6 +74,7 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
       return (
         p.status === "SCHEDULED" ||
         p.status === "QUEUED" ||
+        p.status === "AWAITING_PLATFORM" ||
         p.status === "PUBLISHED" ||
         (p.reviewed_by && p.status !== "REJECTED" && p.status !== "PENDING_APPROVAL")
       );

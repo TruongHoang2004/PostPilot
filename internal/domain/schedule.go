@@ -280,7 +280,7 @@ func GenerateScheduleSlots(plan SchedulePlan, count int, now time.Time, channels
 
 // ActivePostStatuses lists the statuses that still occupy a publication slot.
 func ActivePostStatuses() []string {
-	return []string{PostStatusDraft, PostStatusPendingApproval, PostStatusScheduled, PostStatusQueued, PostStatusProcessing, PostStatusFailed}
+	return []string{PostStatusDraft, PostStatusPendingApproval, PostStatusScheduled, PostStatusQueued, PostStatusProcessing, PostStatusAwaitingPlatform, PostStatusFailed}
 }
 
 // EditablePostStatuses lists the statuses in which content and schedule may still be changed.

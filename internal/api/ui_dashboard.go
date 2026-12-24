@@ -120,7 +120,7 @@ const dashboardHTML = `<!DOCTYPE html>
       font-weight: 600;
     }
     .status-PUBLISHED, .status-ACTIVE { background: rgba(16,185,129,0.2); color: #34d399; }
-    .status-SCHEDULED, .status-QUEUED { background: rgba(245,158,11,0.2); color: #fbbf24; }
+    .status-SCHEDULED, .status-QUEUED, .status-AWAITING_PLATFORM { background: rgba(245,158,11,0.2); color: #fbbf24; }
     .status-FAILED, .status-EXPIRED { background: rgba(239,68,68,0.2); color: #f87171; }
     .upload-zone {
       border: 2px dashed var(--border);

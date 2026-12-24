@@ -273,6 +273,8 @@ sequenceDiagram
             Port-->>Worker: Phản hồi PublishResult (ExternalPostID, Steps, RateLimitUsage)
             Worker->>Redis: SETEX cập nhật chỉ số Rate-Limit (TTL 900s)
             Worker->>DB: Lưu publish_logs, cập nhật rate_limit_* & đánh dấu status='PUBLISHED'
+        else Nền tảng còn đang xử lý (PublishResult.Pending)
+            Worker->>DB: status='AWAITING_PLATFORM', giữ publish handle; vòng hỏi lại tiếp tục từ đây
         else Không rõ bài đã lên hay chưa (mất kết nối sau khi gửi)
             Worker->>DB: status='FAILED', outcome_unknown = TRUE, không hẹn thử lại
             Worker->>Tele: Báo "Chưa rõ đã đăng hay chưa"
@@ -303,6 +305,10 @@ stateDiagram-v2
     QUEUED --> PROCESSING : Worker BRPOP từ Redis (Rate Limit < 80%)
     QUEUED --> FAILED : Rate Limit >= 80% (Tự động hẹn next_retry_at + 5 phút)
     PROCESSING --> PUBLISHED : PublisherPort trả về ExternalPostID thành công
+    PROCESSING --> AWAITING_PLATFORM : Nền tảng đã nhận đủ và còn xử lý
+    AWAITING_PLATFORM --> PUBLISHED : Hỏi lại, nền tảng xác nhận bài đã lên
+    AWAITING_PLATFORM --> FAILED : Nền tảng báo hỏng, lỗi đáng thử lại
+    AWAITING_PLATFORM --> FAILED_PERM : Nền tảng báo hỏng hẳn, hoặc chưa xác nhận sau 24 giờ
     PROCESSING --> FAILED : Lỗi tạm thời (retry_count < max_retries, Backoff 1m/5m/15m)
     FAILED --> QUEUED : Scheduler quét lại khi next_retry_at <= NOW
     PROCESSING --> FAILED_PERM : Lỗi vĩnh viễn (Token Expired) hoặc hết lượt retry (Gửi cảnh báo Telegram)
@@ -317,10 +323,16 @@ stateDiagram-v2
 - **Lượt đăng.** `posts.publish_run` là một id ngẫu nhiên, đổi mỗi khi bài vào hàng đợi, bắt đầu đăng, được sửa, kết thúc một lượt hoặc bị phục hồi. Job trong Redis mang id này. `Store.StartPost` chỉ chuyển `QUEUED` → `PROCESSING` khi id còn khớp, nên một job lặp hoặc job cũ bị bỏ và mỗi id chỉ được đăng một lần. Chỉ lượt đang giữ id mới ghi được kết quả; riêng `MarkPostPublished` thắng ở mọi trạng thái vì bài đã công khai.
 - **Dấu hiệu sống.** Lượt đang chạy gia hạn `updated_at` mỗi 30 giây. Không gia hạn được trong 4 phút, hoặc bài không còn là của mình, thì lượt tự dừng.
 - **Phục hồi** ([`internal/worker/recovery.go`](../internal/worker/recovery.go), mỗi phút, lần đầu sau 5 phút):
-  - `PROCESSING` không có dấu hiệu sống trong 5 phút → `FAILED`, chưa rõ kết quả, có cảnh báo.
+  - `PROCESSING` không có dấu hiệu sống trong 5 phút → `FAILED`, chưa rõ kết quả, có cảnh báo. Nếu bài có publish handle và còn lượt thử thì chỉ hẹn thử lại: lượt sau tiếp tục đúng lần đăng đó.
   - `QUEUED` quá 10 phút → đẩy lại job với cùng id.
   - `QUEUED` quá 10 phút và trễ hơn 24 giờ → `FAILED`, có cảnh báo. Chưa gửi gì nên vẫn sửa và đăng lại được.
 - **Chưa rõ kết quả** (`posts.outcome_unknown`, trả ra API là `publication_unconfirmed`). Yêu cầu đăng đã gửi đi nhưng không có câu trả lời rõ ràng, nên bài có thể đã công khai. Hệ thống không tự thử lại; không sửa, đổi lịch hay gỡ lịch được. Người có quyền duyệt kiểm tra trên kênh rồi đăng lại bằng `resend=true`, hoặc huỷ bài.
+- **Nền tảng hoàn tất sau** (TikTok, YouTube). Bài ở `AWAITING_PLATFORM` không sửa, huỷ hay đăng lại được. Vòng hỏi lại ([`internal/worker/polling.go`](../internal/worker/polling.go)) chạy ở worker mỗi 15 giây, tối đa 8 workspace cùng lúc, mỗi lượt tối đa 10 bài hoặc 1 phút:
+  - `Store.ClaimPoll` giữ bài trong 2 phút (`next_poll_at`), nên hai worker không hỏi cùng một bài và một worker chết tự mất quyền giữ.
+  - Hỏi mỗi 30 giây trong 10 phút đầu, mỗi 2 phút đến hết giờ đầu, sau đó mỗi 10 phút. Sau 24 giờ hỏi thêm một lần, rồi chuyển `FAILED`, chưa rõ kết quả.
+  - Kênh mất kết nối thì chỉ chờ, không gọi nền tảng; kết nối lại trong 24 giờ thì hỏi tiếp.
+- **Publish handle** (`posts.encrypted_publish_handle`) là mã nhận dạng lần đăng đang mở ở nền tảng, ví dụ `publish_id` hay địa chỉ upload. Còn handle thì mọi lượt sau chỉ hỏi hoặc tiếp tục lần đăng đó, không tạo lần đăng mới, nên `publish-now` không cần `resend=true`. Giá trị của handle là bí mật: worker xoá chúng khỏi lỗi, `publish_logs`, log và thông báo.
+- **Adapter của nền tảng hoàn tất sau** gọi `PublishRequest.SaveHandle` trước yêu cầu đầu tiên có thể làm bài công khai, hoặc ngay sau câu trả lời nếu nền tảng chỉ cho mã ở đó, và dừng khi lưu lỗi. Kết quả trả về bằng `Pending`, `PublishedWithoutID` hoặc `Dead`; trả `domain.ErrOutcomeUnknown` khi nền tảng không còn biết lần đăng.
 - **Adapter** bọc lỗi bằng `domain.NothingPublic` khi chắc chắn chưa có gì công khai (không kết nối được, hoặc lỗi ở bước tải ảnh/video trước yêu cầu đăng). Mọi lỗi không rõ khác sau khi đã gửi được coi là chưa rõ kết quả.
 - **Tắt tiến trình.** Tín hiệu dừng chỉ ngắt các vòng lặp. Lượt đang chạy có thêm 25 giây ở worker (10 giây ở API), sau đó bị ngắt và vẫn ghi được kết quả.
 
@@ -336,7 +348,7 @@ stateDiagram-v2
 
 ## 6. Sơ Đồ Thực Thể Cơ Sở Dữ Liệu (PostgreSQL ER Diagram)
 
-Cơ sở dữ liệu PostgreSQL 16 được quản lý qua các bản migration `000001` → `000007`. Sơ đồ dưới đây mô tả lõi publishing; migration `000004` bổ sung `users`, `organizations`, `organization_members`, `organization_invitations`, `channel_groups`, `channel_group_items`, `channel_group_permissions`, `post_approvals`, `audit_logs` cùng cột `organization_id`/`batch_id`/review trên `posts`; `000005` thêm `oauth_states`; `000006` thêm `post_batches` (lô bài: `name`, `kind` BULK|FANOUT, `schedule_plan` JSONB, `item_count`) được `posts.batch_id` tham chiếu mềm, và chỉ mục `idx_posts_org_channel_sched (organization_id, channel_id, scheduled_at)` phục vụ lịch theo khoảng thời gian và phát hiện trùng giờ; `000007` thêm `library_items` (bài soạn sẵn: `title`, `channel_id` tuỳ chọn, nội dung/media, `publish_count`, `last_published_at`, `archived_at` = xoá mềm) và hai cột trên `posts`: `library_item_id` (FK `ON DELETE SET NULL`) cùng `delete_after_publish`; `000016` thêm `publish_run`, `outcome_unknown` và chỉ mục `idx_posts_in_flight` cho lượt đăng và phục hồi:
+Cơ sở dữ liệu PostgreSQL 16 được quản lý qua các bản migration `000001` → `000007`. Sơ đồ dưới đây mô tả lõi publishing; migration `000004` bổ sung `users`, `organizations`, `organization_members`, `organization_invitations`, `channel_groups`, `channel_group_items`, `channel_group_permissions`, `post_approvals`, `audit_logs` cùng cột `organization_id`/`batch_id`/review trên `posts`; `000005` thêm `oauth_states`; `000006` thêm `post_batches` (lô bài: `name`, `kind` BULK|FANOUT, `schedule_plan` JSONB, `item_count`) được `posts.batch_id` tham chiếu mềm, và chỉ mục `idx_posts_org_channel_sched (organization_id, channel_id, scheduled_at)` phục vụ lịch theo khoảng thời gian và phát hiện trùng giờ; `000007` thêm `library_items` (bài soạn sẵn: `title`, `channel_id` tuỳ chọn, nội dung/media, `publish_count`, `last_published_at`, `archived_at` = xoá mềm) và hai cột trên `posts`: `library_item_id` (FK `ON DELETE SET NULL`) cùng `delete_after_publish`; `000016` thêm `publish_run`, `outcome_unknown` và chỉ mục `idx_posts_in_flight` cho lượt đăng và phục hồi; `000017` thêm `encrypted_publish_handle`, `awaiting_since`, `next_poll_at` cho nền tảng hoàn tất sau:
 
 ```mermaid
 erDiagram
@@ -371,7 +383,7 @@ erDiagram
         text link_url
         varchar media_type "NONE | LINK | IMAGE | ALBUM | VIDEO | REEL"
         jsonb media_urls "Mảng URL ảnh/video"
-        varchar status "DRAFT | SCHEDULED | QUEUED | PROCESSING | PUBLISHED | FAILED | CANCELLED"
+        varchar status "DRAFT | PENDING_APPROVAL | REJECTED | SCHEDULED | QUEUED | PROCESSING | AWAITING_PLATFORM | PUBLISHED | FAILED | CANCELLED"
         varchar queue_tier "FAST | HEAVY"
         timestamptz scheduled_at
         timestamptz published_at
@@ -383,6 +395,9 @@ erDiagram
         text last_error_message
         text publish_run "id ngẫu nhiên của lượt đăng hiện tại"
         boolean outcome_unknown "đã gửi nhưng chưa rõ bài có công khai không"
+        text encrypted_publish_handle "AES-256-GCM gắn với bài; rỗng = không có lần đăng đang mở"
+        timestamptz awaiting_since "vào AWAITING_PLATFORM lúc nào"
+        timestamptz next_poll_at "lần hỏi nền tảng kế tiếp, cũng là quyền giữ của một worker"
         varchar created_by
         timestamptz created_at
         timestamptz updated_at
@@ -456,6 +471,7 @@ erDiagram
 4. **Bảo mật Token bằng AES-256-GCM** (`internal/crypto/aes.go`):
    - Access Token của mọi `Channel` luôn được mã hóa xác thực bằng `AES-256-GCM` với Nonce 12-byte ngẫu nhiên trước khi lưu xuống DB và luôn bị ẩn (`json:"-"`) khi trả JSON qua REST API, chỉ hiển thị chuỗi che `MaskToken`.
    - Refresh token được mã hóa bằng `EncryptBound`: bản mã gắn với workspace, nền tảng và tài khoản, nên chép sang kênh hay cột khác sẽ không giải mã được.
+   - Publish handle cũng được mã hóa bằng `EncryptBound`, gắn với workspace và bài: chép sang bài hay workspace khác sẽ không mở được.
    - `internal/app/credentials` là nơi duy nhất đổi token đã lưu thành token dùng được. Token sắp hết hạn (còn dưới 5 phút) được làm mới trước khi dùng, mỗi kênh chỉ một tiến trình làm một lúc (advisory lock của PostgreSQL). Kết quả chỉ được ghi khi refresh token trong DB vẫn là token vừa dùng, nên một lần kết nối lại luôn thắng.
    - Kênh có refresh token chỉ chuyển sang `EXPIRED` khi chính refresh token không còn dùng được; lỗi mạng hoặc access token bị từ chối sớm không ngắt kết nối kênh. Kênh không có refresh token (Fanpage) giữ quy tắc cũ.
 5. **Chống trùng lặp khi Scale nhiều Worker (`SELECT ... FOR UPDATE SKIP LOCKED`)**:
@@ -467,5 +483,5 @@ erDiagram
 8. **Tầng Application Service cho Publishing (`internal/app/publishing`)**:
    - `Service.ResolveTargets` gom toàn bộ quy tắc chọn đích (một kênh / nhiều kênh / nhóm), kiểm tra tồn tại, quyền kênh (VIEWER bị từ chối, EDITOR không được `publish_now` trên nhóm bắt buộc duyệt) ở **một nơi** cho cả tạo đơn lẻ lẫn hàng loạt.
    - `Service.PlanBulk` tính giờ đăng từ `domain.SchedulePlan` + `Occupancy` (các bài đang chờ trên cùng kênh) mà không ghi dữ liệu; `Service.CreateBulk` ghi lô + bài trong một transaction (`Store.CreatePostsBatch`). Fan-out một nội dung lên nhiều kênh cũng đi qua transaction này với `kind = FANOUT`.
-   - `Service.Update` cho phép sửa nội dung/đổi lịch bài `DRAFT|SCHEDULED|PENDING_APPROVAL|FAILED`; `Store.UpdatePost` dùng compare-and-set theo trạng thái để không ghi đè bài đã bị worker nhận (`QUEUED`/`PROCESSING`).
+   - `Service.Update` cho phép sửa nội dung/đổi lịch bài `DRAFT|SCHEDULED|PENDING_APPROVAL|FAILED`; `Store.UpdatePost` dùng compare-and-set theo trạng thái để không ghi đè bài đã bị worker nhận (`QUEUED`/`PROCESSING`/`AWAITING_PLATFORM`).
    - HTTP handler chỉ còn giải mã JSON và ánh xạ `publishing.Error` → mã trạng thái.

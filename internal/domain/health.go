@@ -228,7 +228,7 @@ type PageHealthReport struct {
 }
 
 func isPlanned(status string) bool {
-	return status == PostStatusScheduled || status == PostStatusQueued || status == PostStatusProcessing
+	return status == PostStatusScheduled || status == PostStatusQueued || status == PostStatusProcessing || status == PostStatusAwaitingPlatform
 }
 
 // postTime is when a post went (or will go) out.

@@ -28,14 +28,15 @@ const (
 type refusal struct {
 	code      int
 	retryable bool
+	token     bool // the access token is refused
 }
 
-func (e refusal) Error() string      { return fmt.Sprintf("refused (%d)", e.code) }
-func (e refusal) ErrorCode() int     { return e.code }
-func (refusal) Subcode() int         { return 0 }
-func (refusal) IsRateLimited() bool  { return false }
-func (refusal) IsTokenInvalid() bool { return false }
-func (e refusal) IsRetryable() bool  { return e.retryable }
+func (e refusal) Error() string        { return fmt.Sprintf("refused (%d)", e.code) }
+func (e refusal) ErrorCode() int       { return e.code }
+func (refusal) Subcode() int           { return 0 }
+func (refusal) IsRateLimited() bool    { return false }
+func (e refusal) IsTokenInvalid() bool { return e.token }
+func (e refusal) IsRetryable() bool    { return e.retryable }
 
 func stepWith(id string, err error) (*domain.PublishResult, error) {
 	return &domain.PublishResult{ExternalPostID: id, Steps: []domain.PublishStepOutcome{{Action: "PUBLISH", Error: err}}}, err
@@ -79,8 +80,11 @@ type frozen struct {
 
 func (w *world) freeze(p *process, job domain.PublishJobPayload, reply func(accept func() string) (*domain.PublishResult, error)) *frozen {
 	f := &frozen{make(chan struct{}), make(chan struct{}), make(chan struct{})}
-	w.site.publish = func(_ context.Context, n int, accept func() string) (*domain.PublishResult, error) {
-		if n > 1 {
+	var first sync.Once
+	w.site.publish = func(_ context.Context, _ domain.PublishRequest, accept func() string) (*domain.PublishResult, error) {
+		held := false
+		first.Do(func() { held = true })
+		if !held {
 			return stepWith(accept(), nil)
 		}
 		close(f.sending)
@@ -99,7 +103,7 @@ func TestDuplicateJobs(t *testing.T) {
 		t.Run("after an unclear end the post is not sent again", func(t *testing.T) { // case C
 			w := newWorld(t)
 			post, p := w.duePost(w.page, nil), w.healthy()
-			w.site.publish = func(_ context.Context, _ int, accept func() string) (*domain.PublishResult, error) {
+			w.site.publish = func(_ context.Context, _ domain.PublishRequest, accept func() string) (*domain.PublishResult, error) {
 				accept()
 				return stepWith("", errors.New("connection reset"))
 			}
@@ -293,7 +297,7 @@ func TestResendOfAnUnconfirmedPost(t *testing.T) {
 				w := newWorld(t)
 				post, p := w.duePost(w.page, nil), w.healthy()
 				w.force(post.ID, domain.PostStatusFailed, "old", true)
-				w.site.publish = func(_ context.Context, _ int, accept func() string) (*domain.PublishResult, error) {
+				w.site.publish = func(_ context.Context, _ domain.PublishRequest, accept func() string) (*domain.PublishResult, error) {
 					if tc.answer != nil {
 						return stepWith("", tc.answer)
 					}
@@ -352,7 +356,7 @@ func TestSignOfLife(t *testing.T) {
 				if name == "renewals hang" {
 					a.first = map[string]func(){"RenewRun": func() { <-w.over }}
 				}
-				w.site.publish = func(ctx context.Context, _ int, _ func() string) (*domain.PublishResult, error) {
+				w.site.publish = func(ctx context.Context, _ domain.PublishRequest, _ func() string) (*domain.PublishResult, error) {
 					select {
 					case <-ctx.Done():
 						return stepWith("", ctx.Err())
@@ -369,7 +373,7 @@ func TestSignOfLife(t *testing.T) {
 		t.Run("a run that lost its post is cut and ends silently", func(t *testing.T) {
 			w := newWorld(t)
 			post, a := w.duePost(w.page, nil), w.healthy(quick)
-			w.site.publish = func(ctx context.Context, _ int, _ func() string) (*domain.PublishResult, error) {
+			w.site.publish = func(ctx context.Context, _ domain.PublishRequest, _ func() string) (*domain.PublishResult, error) {
 				w.force(post.ID, domain.PostStatusFailed, "someone else", true)
 				<-ctx.Done()
 				return stepWith("", ctx.Err())
@@ -432,7 +436,7 @@ func TestStop(t *testing.T) {
 			w := newWorld(t)
 			post := w.duePost(w.page, func(p *domain.Post) { p.Comments = []domain.PostComment{{Content: "one"}} })
 			sending, answer := make(chan struct{}), make(chan struct{})
-			w.site.publish = func(ctx context.Context, _ int, accept func() string) (*domain.PublishResult, error) {
+			w.site.publish = func(ctx context.Context, _ domain.PublishRequest, accept func() string) (*domain.PublishResult, error) {
 				close(sending)
 				<-answer
 				if ctx.Err() != nil {
@@ -454,7 +458,7 @@ func TestStop(t *testing.T) {
 			w := newWorld(t)
 			post := w.duePost(w.page, nil)
 			sending := make(chan struct{})
-			w.site.publish = func(ctx context.Context, _ int, _ func() string) (*domain.PublishResult, error) {
+			w.site.publish = func(ctx context.Context, _ domain.PublishRequest, _ func() string) (*domain.PublishResult, error) {
 				close(sending)
 				<-ctx.Done()
 				return stepWith("", ctx.Err())
@@ -475,7 +479,7 @@ func TestStop(t *testing.T) {
 			w := newWorld(t)
 			post := w.duePost(w.page, nil)
 			uploading := make(chan struct{})
-			w.site.publish = func(ctx context.Context, _ int, _ func() string) (*domain.PublishResult, error) {
+			w.site.publish = func(ctx context.Context, _ domain.PublishRequest, _ func() string) (*domain.PublishResult, error) {
 				close(uploading)
 				<-ctx.Done()
 				return stepWith("", domain.NothingPublic(ctx.Err()))
@@ -488,6 +492,57 @@ func TestStop(t *testing.T) {
 			if got.Status != domain.PostStatusFailed || got.NextRetryAt == nil || got.OutcomeUnknown || got.RetryCount != 1 || len(w.site.notices) != 0 {
 				t.Fatalf("%s, notices %q", w.state(post.ID), w.site.notices)
 			}
+		})
+		for name, saved := range map[string]bool{"an open publication is continued later": true, "a handle that arrives after the stop is stored": false} {
+			t.Run(name, func(t *testing.T) {
+				w := newWorld(t)
+				post := w.duePost(w.page, nil)
+				uploading := make(chan struct{})
+				w.site.publish = func(ctx context.Context, req domain.PublishRequest, _ func() string) (*domain.PublishResult, error) {
+					if saved {
+						if err := req.SaveHandle(secretHandle); err != nil {
+							return nil, err
+						}
+					}
+					close(uploading)
+					<-ctx.Done()
+					if !saved {
+						if err := req.SaveHandle(secretHandle); err != nil {
+							return nil, err
+						}
+					}
+					return stepWith("", ctx.Err())
+				}
+				p, stop := start(w, func(l *worker.Limits) { l.Stop = 30 * time.Millisecond })
+				<-uploading
+				stop()
+				p.Stop()
+				w.wantEnd(post.ID, ends{status: domain.PostStatusFailed, retries: 1, retryIn: time.Minute, message: "context canceled", handle: true})
+				w.site.publish = isOut
+				w.age(2 * time.Minute)
+				w.tick(w.healthy())
+				w.wantEnd(post.ID, ends{status: domain.PostStatusPublished, retries: 1, retryIn: -time.Minute, notice: noticePublished}) // the plan it came from stays
+			})
+		}
+		t.Run("a question cut by the stop is asked again", func(t *testing.T) {
+			w := newWorld(t)
+			post := w.waiting(nil)
+			asking := make(chan struct{})
+			w.site.publish = func(ctx context.Context, _ domain.PublishRequest, _ func() string) (*domain.PublishResult, error) {
+				close(asking)
+				<-ctx.Done()
+				return stepWith("", ctx.Err())
+			}
+			p := w.healthy(func(l *worker.Limits) { l.Stop = 30 * time.Millisecond })
+			ctx, stop := context.WithCancel(w.ctx)
+			p.PollTick(ctx)
+			<-asking
+			stop()
+			p.Stop()
+			w.site.publish = isOut
+			w.age(3 * time.Minute)
+			w.poll(w.healthy())
+			w.wantEnd(post.ID, ends{status: domain.PostStatusPublished, notice: noticePublished})
 		})
 		t.Run("comments cut by the stop are stored as failed", func(t *testing.T) {
 			w := newWorld(t)

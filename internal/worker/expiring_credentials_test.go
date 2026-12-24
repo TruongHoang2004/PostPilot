@@ -191,7 +191,7 @@ func (f *clipsFixture) wantRetry(t *testing.T, id string, attempt, code int, mes
 	if post.Status != domain.PostStatusFailed || post.NextRetryAt == nil || post.RetryCount != attempt || post.LastErrorCode != code || post.LastErrorMessage != message {
 		t.Fatalf("post = %s retry %v count %d code %d %q", post.Status, post.NextRetryAt, post.RetryCount, post.LastErrorCode, post.LastErrorMessage)
 	}
-	if wait := time.Until(*post.NextRetryAt) - ComputeBackoffDuration(attempt); wait > time.Second || wait < -5*time.Second {
+	if wait := time.Until(*post.NextRetryAt) - domain.RetryDelay(attempt); wait > time.Second || wait < -5*time.Second {
 		t.Fatalf("next retry at %s does not follow the backoff", post.NextRetryAt)
 	}
 }
@@ -385,6 +385,30 @@ func (s contextStore) MarkPostFailedOrRetry(ctx context.Context, id, run string,
 		return err
 	}
 	return s.Store.MarkPostFailedOrRetry(ctx, id, run, end)
+}
+func (s contextStore) SavePublishHandle(ctx context.Context, id, run, sealed string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Store.SavePublishHandle(ctx, id, run, sealed)
+}
+func (s contextStore) MarkPostAwaiting(ctx context.Context, id, run string, first time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Store.MarkPostAwaiting(ctx, id, run, first)
+}
+func (s contextStore) ClaimPoll(ctx context.Context, lease time.Duration) (*domain.AwaitingPost, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.Store.ClaimPoll(ctx, lease)
+}
+func (s contextStore) PlanPoll(ctx context.Context, id, run string, after time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Store.PlanPoll(ctx, id, run, after)
 }
 
 // A worker that stops during a refresh must leave the post waiting for its next attempt, not PROCESSING for ever.

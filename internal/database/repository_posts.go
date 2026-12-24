@@ -28,7 +28,7 @@ const postSelectColumns = `p.id, p.organization_id::text, p.channel_id, COALESCE
 	       p.retry_count::text, p.max_retries::text, COALESCE(p.next_retry_at::text, ''), p.last_error_code::text, p.last_error_message,
 	       p.created_by, p.created_at::text, p.updated_at::text,
 	       COALESCE(p.library_item_id::text, ''), p.delete_after_publish::text,
-	       p.publish_run, p.outcome_unknown::text`
+	       p.publish_run, p.outcome_unknown::text, p.encrypted_publish_handle`
 
 const postSelectFrom = ` FROM posts p
 	LEFT JOIN channels c ON c.id = p.channel_id
@@ -71,7 +71,7 @@ func scanPost(sc rowScanner) (*domain.Post, error) {
 		&retryStr, &maxRetryStr, &nextRetryStr, &errCodeStr, &post.LastErrorMessage,
 		&post.CreatedBy, &createdStr, &updatedStr,
 		&post.LibraryItemID, &deleteFlagStr,
-		&post.PublishRun, &unknownStr,
+		&post.PublishRun, &unknownStr, &post.EncryptedPublishHandle,
 	); err != nil {
 		return nil, err
 	}
@@ -110,7 +110,7 @@ func scanPost(sc rowScanner) (*domain.Post, error) {
 
 // newPostRun gives a post that is created QUEUED its first run.
 func newPostRun(post *domain.Post) {
-	post.PublishRun, post.OutcomeUnknown = "", false
+	post.PublishRun, post.OutcomeUnknown, post.EncryptedPublishHandle = "", false, ""
 	if post.Status == domain.PostStatusQueued {
 		post.PublishRun = domain.NewRunID()
 	}
@@ -347,7 +347,7 @@ func (s *PostgresStore) UpdatePost(ctx context.Context, postID string, patch dom
 	       rejection_note = CASE WHEN $14 = 1 THEN '' ELSE rejection_note END,
 	       submitted_by = CASE WHEN $14 = 1 AND NULLIF($15, '') IS NOT NULL THEN NULLIF($15, '')::uuid ELSE submitted_by END,
 	       publish_run = $16, updated_at = NOW()
-	WHERE id = $11::uuid AND organization_id = $12 AND status = $13 AND publish_run = $17 AND NOT outcome_unknown;`,
+	WHERE id = $11::uuid AND organization_id = $12 AND status = $13 AND publish_run = $17 AND NOT outcome_unknown AND encrypted_publish_handle = '';`,
 		post.Content, post.LinkURL, post.MediaType, string(mediaJSON), post.QueueTier,
 		post.ScheduledAt, post.Status, post.RetryCount, post.LastErrorCode, post.LastErrorMessage,
 		postID, orgID, prevStatus, clearReview, submittedBy(patch), domain.NewRunID(), prevRun)

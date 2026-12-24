@@ -74,6 +74,8 @@ Worker tự phục hồi mỗi phút, không cần sửa tay trong database:
 | Tình huống | Sau | Worker làm gì |
 | --- | --- | --- |
 | `PROCESSING`, tiến trình đăng đã chết | 5 phút | `FAILED`, chưa rõ kết quả, cảnh báo "Chưa rõ đã đăng hay chưa" |
+| `PROCESSING`, tiến trình đăng đã chết, nền tảng đang giữ lần đăng (có publish handle) | 5 phút | Hẹn thử lại và tiếp tục đúng lần đăng đó, không cảnh báo; hết lượt thử thì như dòng trên |
+| `AWAITING_PLATFORM`, nền tảng chưa xong | 24 giờ | `FAILED`, chưa rõ kết quả, cảnh báo "chưa xác nhận sau 24 giờ" |
 | `QUEUED`, job bị mất | 10 phút | Đẩy lại job |
 | `QUEUED`, trễ hơn 24 giờ | 10 phút | `FAILED`, cảnh báo ở khâu "Hàng đợi"; chưa gửi gì, có thể đăng lại |
 
@@ -82,8 +84,16 @@ Khi nhận "Chưa rõ đã đăng hay chưa": mở kênh và tìm bài. Bài **c
 Xem các bài này:
 ```bash
 docker exec -it fbposter-postgres psql -U fbposter -d fb_autoposter -c \
-  "SELECT id, channel_id, status, updated_at, last_error_message FROM posts WHERE outcome_unknown AND status IN ('FAILED','QUEUED');"
+  "SELECT id, channel_id, status, updated_at, last_error_message FROM posts WHERE (outcome_unknown OR encrypted_publish_handle <> '') AND status IN ('FAILED','QUEUED');"
 ```
+
+Xem các bài nền tảng đang xử lý:
+```bash
+docker exec -it fbposter-postgres psql -U fbposter -d fb_autoposter -c \
+  "SELECT id, channel_id, awaiting_since, next_poll_at FROM posts WHERE status = 'AWAITING_PLATFORM' ORDER BY awaiting_since;"
+```
+
+Bài đứng yên ở `AWAITING_PLATFORM` thường do kênh mất kết nối: kết nối lại kênh trong 24 giờ thì PostPilot hỏi tiếp. Lỗi `publish handle could not be decrypted` nghĩa là `TOKEN_ENCRYPTION_KEY` không phải khoá đã mã hoá bài; đặt lại đúng khoá thì bài chạy tiếp.
 
 Log `The post is on the platform twice` hoặc `could not be stored` (mức ERROR) kèm id của nền tảng: cần đối chiếu bằng tay.
 
@@ -95,6 +105,15 @@ Log `The post is on the platform twice` hoặc `could not be stored` (mức ERRO
   ```sql
   UPDATE posts SET status = 'SCHEDULED' WHERE status = 'QUEUED';
   ```
+
+## Triển khai & rollback migration 000017
+
+- **Triển khai**: cùng thứ tự với 000016. Migration chỉ thêm ba cột, không đọc hay đổi giá trị nào.
+- **Chỉ lùi image**: bản cũ không biết `AWAITING_PLATFORM` và publish handle. Khi còn bài như vậy thì không lùi riêng image, mà làm như lùi schema. Facebook không tạo ra bài như vậy. Kiểm tra trước:
+  ```sql
+  SELECT count(*) FROM posts WHERE status = 'AWAITING_PLATFORM' OR encrypted_publish_handle <> '';
+  ```
+- **Lùi schema** (`migrate down`): dừng cả `api` và worker, xoá hai hàng đợi Redis như ở 000016, rồi chạy `migrate down`. Mọi bài còn lần đăng đang mở chuyển thành `FAILED`, chưa rõ kết quả, không tự thử lại; các bài khác giữ nguyên. Kiểm tra những bài đó trên kênh trước khi đăng lại.
 
 ## Migration 000007 và bài soạn sẵn
 

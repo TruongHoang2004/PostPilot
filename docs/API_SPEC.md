@@ -183,6 +183,8 @@ Thông tin lô bài (`batch`: tên, loại `BULK`/`FANOUT`, `schedule_plan`, `it
 Xem chi tiết bài viết (`post`) và toàn bộ lịch sử `publish_logs` (`action`, `http_status`, `error_code`, `error_subcode`, `duration_ms`, `response_body`).
 
 `post.publication_unconfirmed = true` nghĩa là yêu cầu đăng đã gửi đi nhưng không rõ bài đã công khai hay chưa. Bài như vậy không được tự thử lại, không sửa/đổi lịch/gỡ lịch được; chỉ có thể đăng lại với `resend=true` hoặc huỷ.
+
+`post.status = "AWAITING_PLATFORM"` nghĩa là nền tảng đã nhận đủ và còn đang xử lý. PostPilot tự hỏi lại tối đa 24 giờ. Trong lúc đó bài không sửa, gỡ lịch, huỷ hay đăng lại được (`409`).
 ```bash
 curl -s http://localhost:8080/api/v1/posts/<POST_UUID>
 ```
@@ -193,8 +195,8 @@ curl -s http://localhost:8080/api/v1/posts/<POST_UUID>
 | Mã | Khi nào |
 | --- | --- |
 | `200` | `sync=true` và bài đã đăng |
-| `202` | Đã vào hàng đợi, đang đăng sau 50 giây chờ, hoặc API đang chạy đủ 4 lượt đồng bộ |
-| `409` | Bài `DRAFT`; bài đang đăng; người khác vừa đăng hoặc sửa bài; bài chưa rõ kết quả mà thiếu `resend=true` (kèm `"publication_unconfirmed": true`) |
+| `202` | Đã vào hàng đợi, đang đăng sau 50 giây chờ, nền tảng còn đang xử lý bài (`AWAITING_PLATFORM`), hoặc API đang chạy đủ 4 lượt đồng bộ |
+| `409` | Bài `DRAFT`; bài đang đăng hoặc nền tảng đang xử lý; người khác vừa đăng hoặc sửa bài; bài chưa rõ kết quả mà thiếu `resend=true` (kèm `"publication_unconfirmed": true`) |
 | `502` | `sync=true` và đăng lỗi; `post.publication_unconfirmed` cho biết bài có thể đã công khai |
 | `503` | Không đẩy được vào hàng đợi; bài vẫn `QUEUED` và worker sẽ tự đăng sau |
 
@@ -203,7 +205,7 @@ curl -X POST "http://localhost:8080/api/v1/posts/<POST_UUID>/publish-now?sync=tr
 ```
 
 ### `POST /api/v1/posts/{id}/cancel`
-Hủy lịch đăng của một bài viết đang ở trạng thái `DRAFT`, `SCHEDULED` hoặc `FAILED` (kiểm tra bất biến domain `Post.CanCancel()`). Huỷ không gỡ bài đã công khai trên nền tảng. Mỗi lần huỷ được ghi vào audit log (`POST_CANCEL`, kèm trạng thái cũ và `publication_unconfirmed`).
+Hủy lịch đăng của một bài viết đang ở trạng thái `DRAFT`, `SCHEDULED` hoặc `FAILED` (kiểm tra bất biến domain `Post.CanCancel()`). Bài `PROCESSING` và `AWAITING_PLATFORM` không huỷ được (`409`). Huỷ không gỡ bài đã công khai trên nền tảng. Mỗi lần huỷ được ghi vào audit log (`POST_CANCEL`, kèm trạng thái cũ và `publication_unconfirmed`).
 ```bash
 curl -X POST http://localhost:8080/api/v1/posts/<POST_UUID>/cancel
 ```

@@ -101,6 +101,9 @@ const { monthGrid, sameMonth, shiftMonth, isPastDay, defaultSlotForDay, statusTo
 }
 assert.equal(statusTone("PUBLISHED"), "success");
 assert.equal(statusTone("SCHEDULED"), "info");
+assert.equal(statusTone("AWAITING_PLATFORM"), "info");
+assert.equal(moduleContext.exports.isActiveStatus("AWAITING_PLATFORM"), true, "the platform still works on it");
+assert.equal(willDeleteAfterPublish({ status: "AWAITING_PLATFORM", library_item_id: "i", delete_after_publish: true }), true);
 assert.equal(statusTone("PENDING_APPROVAL"), "warning");
 assert.equal(statusTone("FAILED"), "danger");
 assert.equal(statusTone("CANCELLED"), "neutral");
@@ -111,7 +114,7 @@ assert.equal(willDeleteAfterPublish({ status: "CANCELLED", library_item_id: "i",
 assert.equal(willDeleteAfterPublish({ status: "SCHEDULED", library_item_id: "", delete_after_publish: true }), false, "item deleted: the flag is orphaned");
 assert.equal(willDeleteAfterPublish({ status: "SCHEDULED", library_item_id: "i", delete_after_publish: false }), false);
 const { isEditable, isCancellable, canUnschedule, postStateLabel, postTone } = moduleContext.exports;
-const states = ["DRAFT", "PENDING_APPROVAL", "SCHEDULED", "QUEUED", "PROCESSING", "PUBLISHED", "FAILED", "REJECTED", "CANCELLED"];
+const states = ["DRAFT", "PENDING_APPROVAL", "SCHEDULED", "QUEUED", "PROCESSING", "AWAITING_PLATFORM", "PUBLISHED", "FAILED", "REJECTED", "CANCELLED"];
 const allowed = (rule, publication_unconfirmed) => states.filter(status => rule({ status, publication_unconfirmed })).join(",");
 assert.equal(allowed(isEditable), "DRAFT,PENDING_APPROVAL,SCHEDULED,FAILED");
 assert.equal(allowed(isCancellable), "DRAFT,PENDING_APPROVAL,SCHEDULED,QUEUED,FAILED,REJECTED");
@@ -120,6 +123,7 @@ assert.equal(allowed(isEditable, true), "", "a post that may be public is not ed
 assert.equal(allowed(canUnschedule, true), "", "nor made a draft again");
 assert.equal(allowed(isCancellable, true), allowed(isCancellable), "but it can be cancelled");
 assert.equal(postStateLabel({ status: "FAILED" }), "Đăng thất bại");
+assert.equal(postStateLabel({ status: "AWAITING_PLATFORM" }), "Nền tảng đang xử lý");
 assert.equal(postStateLabel({ status: "FAILED", publication_unconfirmed: true }), "Chưa rõ đã đăng hay chưa");
 assert.equal(postTone({ status: "FAILED" }), "danger");
 assert.equal(postTone({ status: "FAILED", publication_unconfirmed: true }), "warning");

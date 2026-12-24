@@ -52,11 +52,23 @@ type PublishStepOutcome struct {
 	Error          error
 }
 
+// PublishHandle identifies a publication that is open at the platform. It holds bare values by name, e.g. publish_id and
+// upload_url. The values are secrets: adapters keep them, and every other upload address or token, out of steps and
+// errors.
+type PublishHandle map[string]string
+
 // PublishRequest contains standardized parameters for an adapter to execute publishing.
 type PublishRequest struct {
 	Channel     Channel
 	AccessToken string
 	Post        *Post
+	// Handle is what an earlier call for this post saved. Empty: start a publication. Not empty: only ask about or
+	// continue that one. A call with a Handle never starts another publication.
+	Handle PublishHandle
+	// SaveHandle stores what identifies the publication, replacing what was stored. Call it before the first request that
+	// can make the post public, and stop when it fails. If the platform names the publication only in its answer, call it
+	// right after that answer.
+	SaveHandle func(PublishHandle) error
 }
 
 // PublishResult contains the outcome after an adapter publishes a post to the target platform.
@@ -64,6 +76,11 @@ type PublishResult struct {
 	ExternalPostID string
 	Steps          []PublishStepOutcome
 	FinalRateLimit RateLimitUsage
+
+	// Only from adapters that save a handle:
+	Pending            bool // the platform has everything and is still working
+	PublishedWithoutID bool // the platform confirms the post is out but gives no id (a private TikTok video)
+	Dead               bool // the platform confirms this publication will never come out; the error says why
 }
 
 // CommentRequest asks an adapter to comment on an already published object.

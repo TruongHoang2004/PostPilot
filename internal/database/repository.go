@@ -79,6 +79,10 @@ type Store interface {
 	QueuePost(ctx context.Context, postID, from string, at time.Time) (*domain.Post, error)
 	StartPost(ctx context.Context, postID, queued, run string) (*domain.Post, error)
 	RenewRun(ctx context.Context, postID, run string) error
+	SavePublishHandle(ctx context.Context, postID, run, sealed string) error
+	MarkPostAwaiting(ctx context.Context, postID, run string, firstPoll time.Duration) error
+	ClaimPoll(ctx context.Context, lease time.Duration) (*domain.AwaitingPost, error)
+	PlanPoll(ctx context.Context, postID, run string, after time.Duration) error
 	MarkPostPublished(ctx context.Context, postID string, pub domain.Publication) (domain.PublishRecord, error)
 	MarkPostFailedOrRetry(ctx context.Context, postID, run string, end domain.RunFailure) error
 	RecoverRuns(ctx context.Context, ages domain.RecoveryAges) ([]domain.RecoveredPost, error)
@@ -561,14 +565,14 @@ func (s *PostgresStore) CancelPost(ctx context.Context, postID string) error {
 }
 
 func (s *PostgresStore) UnschedulePost(ctx context.Context, postID string) error {
-	return s.cancelPost(ctx, postID, " AND NOT outcome_unknown")
+	return s.cancelPost(ctx, postID, " AND NOT outcome_unknown AND encrypted_publish_handle = ''")
 }
 
 func (s *PostgresStore) cancelPost(ctx context.Context, postID, only string) error {
 	if err := requireOrganization(ctx); err != nil {
 		return err
 	}
-	n, err := s.updatePost(ctx, "UPDATE posts SET status='CANCELLED',updated_at=NOW() WHERE id=$1 AND organization_id=$2 AND status IN ('DRAFT','SCHEDULED','QUEUED','FAILED','PENDING_APPROVAL','REJECTED')"+only, postID, TenantFromContext(ctx).OrganizationID)
+	n, err := s.updatePost(ctx, "UPDATE posts SET status='CANCELLED',encrypted_publish_handle='',updated_at=NOW() WHERE id=$1 AND organization_id=$2 AND status IN ('DRAFT','SCHEDULED','QUEUED','FAILED','PENDING_APPROVAL','REJECTED')"+only, postID, TenantFromContext(ctx).OrganizationID)
 	if err == nil && n != 1 {
 		return errors.New("entity unavailable or state conflict")
 	}
@@ -1586,7 +1590,7 @@ func (s *PostgresStore) GetSystemStats(ctx context.Context) (*domain.SystemStats
 		(SELECT COUNT(*)::text FROM channels WHERE organization_id = $1),
 		(SELECT COUNT(*)::text FROM channels WHERE organization_id = $1 AND token_status = 'ACTIVE' AND is_active = TRUE),
 		(SELECT COUNT(*)::text FROM posts WHERE organization_id = $1 AND status = 'SCHEDULED'),
-		(SELECT COUNT(*)::text FROM posts WHERE organization_id = $1 AND status IN ('QUEUED', 'PROCESSING')),
+		(SELECT COUNT(*)::text FROM posts WHERE organization_id = $1 AND status IN ('QUEUED', 'PROCESSING', 'AWAITING_PLATFORM')),
 		(SELECT COUNT(*)::text FROM posts WHERE organization_id = $1 AND status = 'PUBLISHED'),
 		(SELECT COUNT(*)::text FROM posts WHERE organization_id = $1 AND status = 'FAILED'),
 		(SELECT COUNT(*)::text FROM posts WHERE organization_id = $1 AND status = 'PENDING_APPROVAL'),
@@ -1656,6 +1660,7 @@ type InMemoryStore struct {
 	credentialLocks         map[string]chan struct{} // channel.ID -> one-slot credential lock
 	connections             map[string]*domain.ChannelConnection
 	posts                   map[string]*domain.Post
+	awaiting                map[string]*awaiting // post id -> its row in AWAITING_PLATFORM
 	batches                 map[string]*domain.PostBatch
 	library                 map[string]*domain.LibraryItem
 	libraryComments         map[string][]domain.PostComment  // library item ID -> comment templates
@@ -1682,6 +1687,7 @@ func NewInMemoryStore() *InMemoryStore {
 		channels:                make(map[string]*domain.Channel),
 		libraryComments:         make(map[string][]domain.PostComment),
 		posts:                   make(map[string]*domain.Post),
+		awaiting:                make(map[string]*awaiting),
 		batches:                 make(map[string]*domain.PostBatch),
 		library:                 make(map[string]*domain.LibraryItem),
 		postApprovals:           make(map[string][]domain.PostApproval),
@@ -1950,6 +1956,7 @@ func (m *InMemoryStore) DeleteChannel(ctx context.Context, id string) error {
 	for postID, post := range m.posts {
 		if post.ChannelID == id {
 			delete(m.posts, postID)
+			delete(m.awaiting, postID)
 		}
 	}
 	for _, item := range m.library { // mirrors library_items.channel_id ON DELETE SET NULL
@@ -2121,7 +2128,7 @@ func (m *InMemoryStore) cancelPost(ctx context.Context, postID string, allowed f
 	if !allowed(p) {
 		return fmt.Errorf("post %s cannot be cancelled (status: %s)", postID, p.Status)
 	}
-	p.Status, p.UpdatedAt = domain.PostStatusCancelled, time.Now().UTC()
+	p.Status, p.EncryptedPublishHandle, p.UpdatedAt = domain.PostStatusCancelled, "", time.Now().UTC()
 	return nil
 }
 
@@ -2895,7 +2902,7 @@ func (m *InMemoryStore) GetSystemStats(ctx context.Context) (*domain.SystemStats
 		switch post.Status {
 		case domain.PostStatusScheduled:
 			stats.ScheduledPosts++
-		case domain.PostStatusQueued, domain.PostStatusProcessing:
+		case domain.PostStatusQueued, domain.PostStatusProcessing, domain.PostStatusAwaitingPlatform:
 			stats.QueuedPosts++
 		case domain.PostStatusPublished:
 			stats.PublishedPosts++

@@ -92,6 +92,16 @@ func (f *faults) die() {
 	runtime.Goexit()
 }
 
+// stopIfDead ends a goroutine whose process has died in another one.
+func (f *faults) stopIfDead() {
+	f.mu.Lock()
+	gone := f.gone
+	f.mu.Unlock()
+	if gone {
+		f.die()
+	}
+}
+
 func (f *faults) log() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -133,11 +143,17 @@ type faultyStore struct {
 	database.Store
 	f    *faults
 	real database.Store
-	org  string // the only workspace this process serves
+	orgs []string // the only workspaces this process serves
 }
 
 func (s *faultyStore) ListOrganizationsForWorker(ctx context.Context) ([]domain.Organization, error) {
-	return through(s.f, "ListOrganizationsForWorker", func() ([]domain.Organization, error) { return []domain.Organization{{ID: s.org}}, ctx.Err() })
+	return through(s.f, "ListOrganizationsForWorker", func() ([]domain.Organization, error) {
+		orgs := make([]domain.Organization, len(s.orgs))
+		for i, id := range s.orgs {
+			orgs[i].ID = id
+		}
+		return orgs, ctx.Err()
+	})
 }
 func (s *faultyStore) GetPostByID(ctx context.Context, id string) (*domain.Post, error) {
 	return through(s.f, "GetPostByID", func() (*domain.Post, error) { return s.real.GetPostByID(ctx, id) })
@@ -156,6 +172,18 @@ func (s *faultyStore) StartPost(ctx context.Context, id, queued, run string) (*d
 }
 func (s *faultyStore) RenewRun(ctx context.Context, id, run string) error {
 	return throughErr(s.f, "RenewRun", func() error { return s.real.RenewRun(ctx, id, run) })
+}
+func (s *faultyStore) SavePublishHandle(ctx context.Context, id, run, sealed string) error {
+	return throughErr(s.f, "SavePublishHandle", func() error { return s.real.SavePublishHandle(ctx, id, run, sealed) })
+}
+func (s *faultyStore) MarkPostAwaiting(ctx context.Context, id, run string, first time.Duration) error {
+	return throughErr(s.f, "MarkPostAwaiting", func() error { return s.real.MarkPostAwaiting(ctx, id, run, first) })
+}
+func (s *faultyStore) ClaimPoll(ctx context.Context, lease time.Duration) (*domain.AwaitingPost, error) {
+	return through(s.f, "ClaimPoll", func() (*domain.AwaitingPost, error) { return s.real.ClaimPoll(ctx, lease) })
+}
+func (s *faultyStore) PlanPoll(ctx context.Context, id, run string, after time.Duration) error {
+	return throughErr(s.f, "PlanPoll", func() error { return s.real.PlanPoll(ctx, id, run, after) })
 }
 func (s *faultyStore) MarkPostPublished(ctx context.Context, id string, pub domain.Publication) (domain.PublishRecord, error) {
 	return through(s.f, "MarkPostPublished", func() (domain.PublishRecord, error) { return s.real.MarkPostPublished(ctx, id, pub) })
@@ -182,21 +210,42 @@ func (s *faultyStore) UpdateChannelTokenStatus(ctx context.Context, id, status s
 // site is the platform and the operators' chat: what the outside world has seen.
 type site struct {
 	mu       sync.Mutex
+	kind     string         // how it publishes: plain, session or announced
 	starts   int            // publications that were requested
 	public   []string       // ids of the posts that are public
+	open     map[string]int // publish_id -> questions asked; -1: the session has not been finished
 	comments map[string]int // how often each comment was posted
 	notices  []string       // first line of each operator message
 	texts    []string       // whole messages
-	saw      []domain.Post  // the version of the post each start carried
-	publish  publishScript  // nil: accept at once
+	requests []domain.PublishRequest
+	publish  publishScript // nil: as its kind does
 	desc     domain.PlatformDescriptor
 }
 
-type publishScript func(ctx context.Context, n int, accept func() string) (*domain.PublishResult, error)
+const (
+	plain     = "plain"     // like Facebook: one request, whose answer is the id
+	session   = "session"   // like a resumable upload: the handle comes before anything can be public
+	announced = "announced" // like TikTok: the start is the publication, and its answer names it
+)
 
-func (s *site) count(what func()) { s.mu.Lock(); defer s.mu.Unlock(); what() }
+var siteKinds = []string{plain, session, announced}
 
-// adapter is one process's connection to the site. It publishes like Facebook: one request, whose answer is the id.
+// publishScript answers Publish instead of the site. accept makes the post public and returns its id.
+type publishScript func(ctx context.Context, req domain.PublishRequest, accept func() string) (*domain.PublishResult, error)
+
+func (s *site) count(what func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	what()
+}
+
+func (s *site) acceptLocked() string {
+	id := fmt.Sprintf("ext-%d", len(s.public)+1)
+	s.public = append(s.public, id)
+	return id
+}
+
+// adapter is one process's connection to the site.
 type adapter struct {
 	f    *faults
 	site *site
@@ -209,24 +258,83 @@ func (a *adapter) VerifyToken(context.Context, string) (*domain.TokenHealthResul
 }
 
 func (a *adapter) Publish(ctx context.Context, req domain.PublishRequest) (*domain.PublishResult, error) {
-	step := domain.PublishStepOutcome{Action: "PUBLISH", HTTPStatus: 200}
-	res, err := through(a.f, "Publish", func() (*domain.PublishResult, error) {
-		var n int
-		a.site.count(func() { a.site.starts++; n = a.site.starts; a.site.saw = append(a.site.saw, *req.Post) })
-		accept := func() (id string) {
-			a.site.count(func() { id = fmt.Sprintf("ext-%d", len(a.site.public)+1); a.site.public = append(a.site.public, id) })
-			return id
+	a.site.count(func() {
+		a.site.requests = append(a.site.requests, req)
+		if len(req.Handle) == 0 {
+			a.site.starts++
 		}
-		if a.site.publish != nil {
-			return a.site.publish(ctx, n, accept)
-		}
-		return &domain.PublishResult{ExternalPostID: accept(), Steps: []domain.PublishStepOutcome{step}}, nil
 	})
-	if errors.Is(err, errInjected) {
-		step.HTTPStatus, step.Error = 0, err
-		return &domain.PublishResult{Steps: []domain.PublishStepOutcome{step}}, err
+	if a.site.publish != nil {
+		return a.site.publish(ctx, req, func() (id string) {
+			a.site.count(func() { id = a.site.acceptLocked() })
+			return id
+		})
 	}
-	return res, err
+	result := &domain.PublishResult{}
+	request := func(action string, effect func()) error {
+		_, err := through(a.f, action, func() (struct{}, error) { a.site.count(effect); return struct{}{}, nil })
+		step := domain.PublishStepOutcome{Action: action, HTTPStatus: 200, Error: err}
+		if err != nil {
+			step.HTTPStatus = 0
+		}
+		result.Steps = append(result.Steps, step)
+		return err
+	}
+	if a.site.kind == plain {
+		var id string
+		if err := request("Publish", func() { id = a.site.acceptLocked() }); err != nil {
+			return result, err
+		}
+		result.ExternalPostID = id
+		return result, nil
+	}
+	id := req.Handle["publish_id"]
+	if id == "" {
+		begin := func() {
+			id = fmt.Sprintf("secret-publication-%d", len(a.site.open)+1)
+			a.site.open[id] = -1
+			if a.site.kind == announced {
+				a.site.open[id] = 0
+				a.site.acceptLocked()
+			}
+		}
+		if err := request("Begin", begin); err != nil {
+			if a.site.kind == session {
+				err = domain.NothingPublic(err)
+			}
+			return result, err
+		}
+		if err := req.SaveHandle(domain.PublishHandle{"publish_id": id}); err != nil {
+			return result, err
+		}
+		if a.site.kind == announced {
+			result.Pending = true
+			return result, nil
+		}
+	}
+	var asked int
+	a.site.count(func() { asked = a.site.open[id] })
+	if asked < 0 {
+		if err := request("Finish", func() {
+			if a.site.open[id] < 0 { // a repeated finish does not publish again
+				a.site.open[id] = 0
+				a.site.acceptLocked()
+			}
+		}); err != nil {
+			return result, err
+		}
+		result.Pending = true
+		return result, nil
+	}
+	if err := request("Ask", func() { a.site.open[id]++; asked = a.site.open[id] }); err != nil {
+		return result, err
+	}
+	if asked < 2 {
+		result.Pending = true
+		return result, nil
+	}
+	result.ExternalPostID = "ext-1"
+	return result, nil
 }
 
 func (a *adapter) Comment(_ context.Context, req domain.CommentRequest) (*domain.CommentResult, error) {
@@ -255,6 +363,7 @@ type world struct {
 
 var quickLimits = worker.Limits{
 	Renew: time.Hour, GiveUp: 2 * time.Hour, Ages: ages, RecoverEvery: time.Hour, RecoverFirst: time.Hour,
+	PollPlaces: 8, PollPosts: 10, PollTurn: time.Minute, PollLease: 2 * time.Minute, PollCall: 5 * time.Second, PollFor: 24 * time.Hour,
 	Outcome: 300 * time.Millisecond, Stop: 5 * time.Second, DirectRuns: 4, DirectWait: 5 * time.Second,
 	CommentDelays: []time.Duration{0, time.Millisecond},
 }
@@ -282,7 +391,7 @@ func onBothWorlds(t *testing.T, test func(t *testing.T, newWorld func(t *testing
 func newWorld(t *testing.T, db *sql.DB, store database.Store) *world {
 	t.Helper()
 	w := &world{credEnv: newCredEnv(t, db, func() database.Store { return store }), queue: redis.NewInMemoryClient(), over: make(chan struct{}),
-		site: &site{comments: map[string]int{}, desc: domain.PlatformDescriptor{Platform: rotating, DisplayName: "Rotating", AccountNoun: "Account", MediaTypes: []string{domain.MediaTypeNone}, Comments: true}}}
+		site: &site{kind: plain, open: map[string]int{}, comments: map[string]int{}, desc: domain.PlatformDescriptor{Platform: rotating, DisplayName: "Rotating", AccountNoun: "Account", MediaTypes: []string{domain.MediaTypeNone}, Comments: true}}}
 	t.Cleanup(func() { close(w.over) })
 	sealed, err := w.cipher.Encrypt("token")
 	if err != nil {
@@ -297,7 +406,7 @@ func newWorld(t *testing.T, db *sql.DB, store database.Store) *world {
 func (w *world) process(f fault, change ...func(*worker.Limits)) *process {
 	w.t.Helper()
 	p := &process{faults: &faults{fault: f, dead: make(chan struct{}), over: w.over}}
-	p.store = &faultyStore{f: p.faults, real: w.store, org: w.org}
+	p.store = &faultyStore{f: p.faults, real: w.store, orgs: []string{w.org}}
 	registry, err := domain.NewPublisherRegistry(&adapter{p.faults, w.site})
 	if err != nil {
 		w.t.Fatal(err)
@@ -343,11 +452,18 @@ func (p *process) do(t *testing.T, work func()) {
 	}
 }
 
-// tick is one round of a worker: recovery, due posts, and every job that is in the queue.
+// tick is one round of a worker: recovery, due posts, every job that is in the queue, and the waiting posts.
 func (w *world) tick(p *process) {
 	_ = p.RecoverAll(w.ctx)
 	p.sched.ScanAndEnqueueDuePosts(w.ctx)
 	w.drain(p)
+	w.poll(p)
+}
+
+// poll lets a process ask about every waiting post that is due.
+func (w *world) poll(p *process) {
+	for p.Poll(w.ctx, func() {}) {
+	}
 }
 
 func (w *world) drain(p *process) {

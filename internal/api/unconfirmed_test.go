@@ -82,6 +82,19 @@ func (f *publishFixture) read(t *testing.T, id string) *domain.Post {
 	return post
 }
 
+// tool calls a tool of the MCP server, which calls the API like a client of its own.
+func (f *publishFixture) tool(t *testing.T, token, name string, args map[string]any) string {
+	t.Helper()
+	client := mcp.NewTokenClient("http://postpilot.internal", token, domain.DefaultOrganizationID, handlerTransport{h: f.h})
+	server := mcp.NewServer(client, false, slog.New(slog.DiscardHandler))
+	line, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+	var out bytes.Buffer
+	if err := server.Serve(t.Context(), bytes.NewReader(append(line, '\n')), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
 type publishAnswer struct {
 	Error, Message string
 	Unconfirmed    *bool `json:"publication_unconfirmed"`
@@ -220,6 +233,96 @@ func TestSyncPublishAnswers(t *testing.T) {
 	})
 }
 
+// laterPlatform is a Facebook that finishes a publication later.
+type laterPlatform struct {
+	*facebook.PublisherAdapter
+	requests []domain.PublishRequest
+	answer   domain.PublishResult
+}
+
+func (p *laterPlatform) Publish(_ context.Context, req domain.PublishRequest) (*domain.PublishResult, error) {
+	p.requests = append(p.requests, req)
+	if len(req.Handle) == 0 {
+		if err := req.SaveHandle(domain.PublishHandle{"publish_id": "secret-1"}); err != nil {
+			return nil, err
+		}
+	}
+	answer := p.answer
+	return &answer, nil
+}
+
+// T15 and T8 for a platform that finishes later: the request ends while the platform works; a failed post with an open
+// publication goes on without a question, because it cannot be posted twice.
+func TestPublishNowOnAPlatformThatFinishesLater(t *testing.T) {
+	f := newPublishFixture(t, graphOK, nil)
+	later := &laterPlatform{PublisherAdapter: facebook.NewPublisherAdapter(facebook.NewClient("https://graph.facebook.com", "v20.0")), answer: domain.PublishResult{Pending: true}}
+	registry, err := domain.NewPublisherRegistry(later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.registry = registry
+	f.processor = worker.NewProcessor(f.cfg, f.store, f.redis, testCreds(f.store, f.cipher, registry), registry, f.notifier, f.logger).WithLimits(worker.APILimits())
+	publish := func(id, query string) (int, publishAnswer, string) {
+		t.Helper()
+		rec := doJSON(t, f.Server, f.h, "POST", "/api/v1/posts/"+id+"/publish-now"+query, "", "")
+		var got publishAnswer
+		decode(t, rec, &got)
+		if strings.Contains(rec.Body.String(), "secret-1") || strings.Contains(rec.Body.String(), "handle") {
+			t.Fatalf("the answer speaks about the handle: %s", rec.Body.String())
+		}
+		return rec.Code, got, rec.Body.String()
+	}
+	post := f.post(t, domain.PostStatusScheduled)
+	if code, got, body := publish(post.ID, "?sync=true"); code != 202 || got.Message != "The platform is still processing the post" || got.Post.Status != domain.PostStatusAwaitingPlatform || got.Post.Unconfirmed {
+		t.Fatalf("%d %s", code, body)
+	}
+	for _, query := range []string{"", "?sync=true", "?sync=true&resend=true"} {
+		if code, got, body := publish(post.ID, query); code != 409 || got.Error != "the platform is still processing the post" || len(later.requests) != 1 {
+			t.Fatalf("%q: %d %s", query, code, body)
+		}
+	}
+
+	approver := memberWithRoles(t, f.Server, f.store, "approver@later.test", map[string]domain.GroupRole{f.channel.ID: domain.GroupRoleApprover})
+	for name, args := range map[string]map[string]any{
+		"update_post": {"id": post.ID, "content": "new"}, "unschedule_post": {"id": post.ID}, "cancel_post": {"id": post.ID}, "publish_now": {"id": post.ID, "confirm": true},
+	} {
+		if out := f.tool(t, approver, name, args); !strings.Contains(out, `"isError":true`) || !strings.Contains(out, "HTTP 409") || f.read(t, post.ID).Status != domain.PostStatusAwaitingPlatform {
+			t.Errorf("MCP %s: %s", name, out)
+		}
+	}
+	second := f.post(t, domain.PostStatusScheduled)
+	if out := f.tool(t, approver, "publish_now", map[string]any{"id": second.ID, "confirm": true, "sync": true}); strings.Contains(out, `"isError":true`) || !strings.Contains(out, domain.PostStatusAwaitingPlatform) || strings.Contains(out, "secret-1") {
+		t.Errorf("MCP publish_now of another post: %s", out)
+	}
+	if out := f.tool(t, approver, "list_posts", map[string]any{"status": domain.PostStatusAwaitingPlatform}); !strings.Contains(out, post.ID) || !strings.Contains(out, second.ID) {
+		t.Errorf("MCP list_posts: %s", out)
+	}
+	later.requests = later.requests[:1]
+
+	open := f.read(t, post.ID)
+	if err := f.store.MarkPostFailedOrRetry(f.ctx, open.ID, open.PublishRun, domain.RunFailure{NewRun: "ended", RetryCount: 3, Message: "outcome unknown: not confirmed within 24 hours"}); err != nil {
+		t.Fatal(err)
+	}
+	if p := f.read(t, post.ID); !p.Unconfirmed() || !p.HasPublishHandle() {
+		t.Fatalf("set-up: %+v", p)
+	}
+	for method, path := range map[string]string{"PATCH": "", "POST": "/unschedule"} {
+		if rec := doJSON(t, f.Server, f.h, method, "/api/v1/posts/"+post.ID+path, `{"content":"new"}`, ""); rec.Code != 409 || !f.read(t, post.ID).HasPublishHandle() {
+			t.Fatalf("%s%s: %d %s", method, path, rec.Code, rec.Body.String())
+		}
+	}
+	later.answer = domain.PublishResult{ExternalPostID: "321_9"}
+	if code, got, body := publish(post.ID, "?sync=true"); code != 200 || got.Post.Status != domain.PostStatusPublished {
+		t.Fatalf("%d %s", code, body)
+	}
+	if len(later.requests) != 2 || later.requests[1].Handle["publish_id"] != "secret-1" {
+		t.Fatalf("the run did not go on with the open publication: %+v", later.requests)
+	}
+	if p := f.read(t, post.ID); p.HasPublishHandle() || p.Unconfirmed() {
+		t.Fatalf("stored %+v", p)
+	}
+}
+
 // startedMeanwhile lets another process start every queued post first.
 type startedMeanwhile struct{ database.Store }
 
@@ -260,17 +363,7 @@ func TestUnconfirmedPostIsNotSentAgain(t *testing.T) {
 		f.h.ServeHTTP(rec, req)
 		return rec.Code, rec.Body.String()
 	}
-	tool := func(token, name string, args map[string]any) string {
-		t.Helper()
-		client := mcp.NewTokenClient("http://postpilot.internal", token, domain.DefaultOrganizationID, handlerTransport{h: f.h})
-		server := mcp.NewServer(client, false, slog.New(slog.DiscardHandler))
-		line, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
-		var out bytes.Buffer
-		if err := server.Serve(t.Context(), bytes.NewReader(append(line, '\n')), &out); err != nil {
-			t.Fatal(err)
-		}
-		return out.String()
-	}
+	tool := func(token, name string, args map[string]any) string { t.Helper(); return f.tool(t, token, name, args) }
 	post := f.unconfirmed(t)
 	tomorrow := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
 	untouched := func(what string) {

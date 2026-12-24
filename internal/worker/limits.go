@@ -19,6 +19,13 @@ type Limits struct {
 	Outcome time.Duration // storing how a run ended, repeated until then
 	Stop    time.Duration // running runs may go on this long after Stop; then they are cut, and Outcome starts
 
+	PollPlaces int           // workspaces polled at once
+	PollPosts  int           // questions in one turn of a workspace
+	PollTurn   time.Duration // no further question in a turn after this long
+	PollLease  time.Duration // a post claimed by a poller is due again after this long; longer than one question can take
+	PollCall   time.Duration // the platform call of one question
+	PollFor    time.Duration // a post that has waited this long is asked about once more; then a person decides
+
 	DirectRuns int           // runs at once for requests that wait for the result (?sync=true), per process
 	DirectWait time.Duration // such a request waits this long; the run goes on
 
@@ -34,6 +41,7 @@ var DefaultLimits = Limits{
 	RecoverEvery: time.Minute, RecoverFirst: 5 * time.Minute,
 	Ages:    domain.RecoveryAges{Running: 5 * time.Minute, Queued: 10 * time.Minute, TooLate: 24 * time.Hour},
 	Outcome: 10 * time.Second, Stop: 25 * time.Second,
+	PollPlaces: 8, PollPosts: 10, PollTurn: time.Minute, PollLease: 2 * time.Minute, PollCall: 30 * time.Second, PollFor: 24 * time.Hour,
 	DirectRuns: 4, DirectWait: 50 * time.Second,
 	CommentDelays: []time.Duration{2 * time.Second, 8 * time.Second, 20 * time.Second},
 }

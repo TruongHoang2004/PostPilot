@@ -227,10 +227,7 @@ func (s *Scheduler) checkOrganizationTokens(ctx context.Context) {
 }
 
 func (s *Scheduler) alertDisconnected(ctx context.Context, channel domain.Channel, desc domain.PlatformDescriptor) {
-	_ = s.notifier.Send(ctx, notifier.Message{
-		Text:       "❌ " + desc.AccountNoun + " mất kết nối · " + channel.Name + connectionNote(channel) + "\nCần kết nối lại " + desc.DisplayName,
-		ButtonText: openPostLabel, ButtonURL: studioLink(s.cfg.FrontendURL, channel.OrganizationID, "page", channel.ID),
-	})
+	_ = s.notifier.Send(ctx, disconnectedMessage(s.cfg.FrontendURL, channel, desc))
 }
 
 // connectionNote names the platform account whose access a Page depends on, so an alert says who has to reconnect.

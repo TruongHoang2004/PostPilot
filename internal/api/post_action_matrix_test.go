@@ -64,6 +64,7 @@ func TestPostActionMatrix(t *testing.T) {
 	}
 	const (
 		draft, pending, scheduled, inQueue, processing = domain.PostStatusDraft, domain.PostStatusPendingApproval, domain.PostStatusScheduled, domain.PostStatusQueued, domain.PostStatusProcessing
+		waiting                                        = domain.PostStatusAwaitingPlatform
 		published, failed, cancelled, rejected         = domain.PostStatusPublished, domain.PostStatusFailed, domain.PostStatusCancelled, domain.PostStatusRejected
 	)
 	notPublishable := merge(same(403, approval, pending, rejected), same(400, terminal, published, cancelled))
@@ -71,6 +72,7 @@ func TestPostActionMatrix(t *testing.T) {
 	accepted := want{code: 202, text: queued, after: inQueue, jobs: 1}
 	refusedDraft := want{code: 409, text: "a draft cannot be published directly; schedule it or submit it for approval"}
 	refusedRunning := want{code: 409, text: "post is already being published"}
+	refusedWaiting := want{code: 409, text: "the platform is still processing the post"}
 
 	for _, action := range []struct {
 		name, method, path, body string
@@ -78,29 +80,32 @@ func TestPostActionMatrix(t *testing.T) {
 	}{
 		{"publish-now sync", "POST", "/publish-now?sync=true", "", merge(notPublishable, map[string]want{
 			scheduled: sent, inQueue: sent, failed: sent,
-			draft: refusedDraft, processing: refusedRunning,
+			draft: refusedDraft, processing: refusedRunning, waiting: refusedWaiting,
 		})},
 		{"publish-now queued", "POST", "/publish-now", "", merge(notPublishable, map[string]want{
 			scheduled: accepted, failed: accepted, inQueue: accepted,
-			draft: refusedDraft, processing: refusedRunning,
+			draft: refusedDraft, processing: refusedRunning, waiting: refusedWaiting,
 		})},
 		{"cancel", "POST", "/cancel", "", merge(
 			map[string]want{
 				draft: {code: 200, text: "Post schedule cancelled successfully", after: cancelled}, pending: {code: 200, text: "Post schedule cancelled successfully", after: cancelled},
 				scheduled: {code: 200, text: "Post schedule cancelled successfully", after: cancelled}, inQueue: {code: 200, text: "Post schedule cancelled successfully", after: cancelled},
 				failed: {code: 200, text: "Post schedule cancelled successfully", after: cancelled}, rejected: {code: 200, text: "Post schedule cancelled successfully", after: cancelled},
-			}, same(409, anyText, processing, published, cancelled))},
+			}, same(409, anyText, processing, waiting, published, cancelled))},
 		{"edit", "PATCH", "", `{"content":"edited"}`, merge(
 			same(200, "", draft, pending, scheduled, failed),
-			same(409, "post cannot be edited in status %s", inQueue, processing, published, cancelled, rejected))},
+			same(409, "post cannot be edited in status %s", inQueue, processing, waiting, published, cancelled, rejected))},
 		{"unschedule", "POST", "/unschedule", "", merge(
 			map[string]want{
 				draft: {code: 200, after: cancelled}, pending: {code: 200, after: cancelled}, scheduled: {code: 200, after: cancelled},
 				inQueue: {code: 200, after: cancelled}, failed: {code: 200, after: cancelled}, rejected: {code: 200, after: cancelled},
-			}, same(409, "post cannot be unscheduled in status %s", processing, published, cancelled))},
+			}, same(409, "post cannot be unscheduled in status %s", processing, waiting, published, cancelled))},
+		{"retry comments", "POST", "/comments/retry", "", merge(
+			// These PUBLISHED posts have no platform id, so there is nothing to comment on.
+			same(409, "comments can only be retried on a published post", draft, pending, scheduled, inQueue, processing, waiting, failed, cancelled, rejected, published))},
 	} {
-		if len(action.cells) != 9 {
-			t.Fatalf("%s covers %d statuses, want 9", action.name, len(action.cells))
+		if len(action.cells) != 10 {
+			t.Fatalf("%s covers %d statuses, want 10", action.name, len(action.cells))
 		}
 		for status, want := range action.cells {
 			t.Run(action.name+"/"+status, func(t *testing.T) {

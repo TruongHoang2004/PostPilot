@@ -36,14 +36,23 @@ type RunFailure struct {
 	Message     string
 	// OutcomeUnknown: the post may be public. Once stored it stays until the post is PUBLISHED.
 	OutcomeUnknown bool
+	// DropHandle: the publication is dead or the platform does not know it any more. Otherwise a stored handle is kept, and
+	// the next attempt continues that publication.
+	DropHandle bool
 }
 
 // Publication is what a run that published the post stores.
 type Publication struct {
 	Run            string // the run that published it
 	NewRun         string // as in RunFailure
-	ExternalPostID string
+	ExternalPostID string // empty: the platform gave none, and the handle is kept
 	PublishedAt    time.Time
+}
+
+// AwaitingPost is a post in AWAITING_PLATFORM whose platform has to be asked now.
+type AwaitingPost struct {
+	Post   *Post
+	Waited time.Duration // since it entered the status, by the clock of the store
 }
 
 // PublishRecord is the answer to a Publication.
@@ -76,12 +85,13 @@ const (
 // RecoveredPost is a post recovery has changed.
 type RecoveredPost struct {
 	Action RecoveryAction
-	Post   Post // id, workspace, channel, tier, status, counters, run and OutcomeUnknown only
+	Post   Post // id, workspace, channel, tier, status, counters, NextRetryAt, run, OutcomeUnknown and handle only
 }
 
 // Texts recovery stores as the last error.
 const (
 	RecoveredCutMessage         = "outcome unknown: the run was interrupted"
+	RecoveredOpenMessage        = "the run was interrupted while the platform was working on the post"
 	RecoveredLateMessage        = "stuck in the queue for more than 24 hours; nothing was sent"
 	RecoveredLateUnknownMessage = "outcome unknown: stuck in the queue for more than 24 hours after an earlier attempt"
 )
@@ -98,8 +108,24 @@ func (j PublishJobPayload) Fits(p *Post) bool {
 	return p.Status == PostStatusQueued && j.RunID == p.PublishRun && (j.RunID != "" || j.Attempt == p.RetryCount+1)
 }
 
-// MayBePublic reports whether an earlier run could have published the post without PostPilot knowing.
-func (p *Post) MayBePublic() bool { return p.OutcomeUnknown }
+// MayBePublic reports whether an earlier run could have published the post without PostPilot knowing. An open
+// publication counts: the platform may finish it at any time.
+func (p *Post) MayBePublic() bool { return p.OutcomeUnknown || p.HasPublishHandle() }
+
+// HasPublishHandle reports whether a publication is open at the platform. The next run continues it, so it cannot post
+// twice.
+func (p *Post) HasPublishHandle() bool { return p.EncryptedPublishHandle != "" }
+
+// RetryDelay is the wait before attempt+1.
+func RetryDelay(attempt int) time.Duration {
+	switch attempt {
+	case 1:
+		return time.Minute
+	case 2:
+		return 5 * time.Minute
+	}
+	return 15 * time.Minute
+}
 
 // Unconfirmed reports whether a person has to check the platform before the post is sent again.
 func (p *Post) Unconfirmed() bool {
