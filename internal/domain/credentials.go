@@ -14,7 +14,14 @@ type TokenRefresher interface {
 	Refresh(ctx context.Context, app OAuthApp, refreshToken string) (*TokenGrant, error)
 }
 
-// TokenGrant is the platform's answer to a refresh.
+// AccessRevoker is an optional capability of a TokenRefresher: take back the access a person has given PostPilot. held is
+// the last credential of a channel that is gone, so nobody else uses or replaces it any more. nil: the platform no longer
+// accepts it. Errors follow the rule of TokenRefresher.
+type AccessRevoker interface {
+	Revoke(ctx context.Context, app OAuthApp, held TokenGrant) error
+}
+
+// TokenGrant is the platform's answer to a refresh, and what PostPilot holds of a channel.
 type TokenGrant struct {
 	AccessToken      string
 	ExpiresAt        time.Time // zero = unknown: the token counts as due
@@ -27,6 +34,9 @@ var ErrRefreshRejected = errors.New("refresh token rejected by the platform")
 
 // ErrChannelNotFound means the channel does not exist in the caller's organization.
 var ErrChannelNotFound = errors.New("channel not found")
+
+// ErrChannelBusy means that posts of the channel are being published or wait for the platform.
+var ErrChannelBusy = errors.New("posts of this channel are on their way to the platform")
 
 // ChannelCredential is the stored credential of one channel, still encrypted.
 type ChannelCredential struct {

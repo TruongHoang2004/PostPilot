@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -24,6 +25,10 @@ const expiryMargin = 5 * time.Minute
 var (
 	// ErrChannelDisconnected: the refresh token no longer works. The channel is EXPIRED until it is reconnected.
 	ErrChannelDisconnected = errors.New("channel credential was rejected; reconnect the account")
+	// ErrAccountChanged: the token acts on another account than the one that was connected. The channel is EXPIRED too.
+	ErrAccountChanged = fmt.Errorf("the token belongs to another account now: %w", ErrChannelDisconnected)
+	// ErrNotRevoked: the platform may still accept what PostPilot held of a channel that is gone.
+	ErrNotRevoked = errors.New("access could not be revoked")
 	// ErrCredentialUnavailable: no usable token right now, but the channel is still connected. Trying later may help.
 	ErrCredentialUnavailable = errors.New("channel credential could not be refreshed")
 	// ErrPlatformNotConfigured: this process cannot refresh tokens of the platform. Trying later does not help.
@@ -205,6 +210,8 @@ func (s *Service) Verify(ctx context.Context, channel *domain.Channel, publisher
 		health, err := publisher.VerifyToken(ctx, token)
 		var refused domain.PublisherError
 		switch {
+		case err == nil && health != nil && health.IsValid && health.AccountID != "" && health.AccountID != channel.ExternalID:
+			return nil, s.leaveAccount(ctx, channel)
 		case err == nil && health != nil && health.IsValid:
 			return health, nil
 		case err != nil && !(errors.As(err, &refused) && refused.IsTokenInvalid()), err == nil && health == nil:
@@ -217,6 +224,47 @@ func (s *Service) Verify(ctx context.Context, channel *domain.Channel, publisher
 			return nil, err
 		}
 	}
+}
+
+// leaveAccount disconnects a channel whose credential acts on another account.
+func (s *Service) leaveAccount(ctx context.Context, channel *domain.Channel) error {
+	row, err := s.store.RefreshChannelCredential(ctx, channel.ID, s.limits.Lock, func(row domain.ChannelCredential) (domain.CredentialChange, error) {
+		if row.EncryptedRefreshToken != channel.EncryptedRefreshToken { // connected again meanwhile
+			return domain.CredentialChange{Action: domain.CredentialKeep}, nil
+		}
+		return domain.CredentialChange{Action: domain.CredentialDisconnect}, nil
+	})
+	if err != nil || !disconnected(row.TokenStatus) {
+		return ErrCredentialUnavailable
+	}
+	s.logger.Warn("Channel disconnected: its credential acts on another account", "channel_id", channel.ID, "platform", channel.Platform)
+	channel.TokenStatus = row.TokenStatus
+	return ErrAccountChanged
+}
+
+// Revoke takes back PostPilot's access to a channel that has been removed. removed is its last credential.
+func (s *Service) Revoke(ctx context.Context, removed domain.ChannelCredential) error {
+	refresher, app, ok := s.refresher(removed.Platform)
+	revoker, can := refresher.(domain.AccessRevoker)
+	refresh, err := s.cipher.DecryptBound(removed.EncryptedRefreshToken, refreshBinding(removed.OrganizationID, removed.Platform, removed.ExternalID))
+	if !ok || !can || err != nil || !s.begin(ctx) {
+		s.reportRow(removed, "its access cannot be revoked by this process")
+		return ErrNotRevoked
+	}
+	defer s.finish()
+	held := domain.TokenGrant{RefreshToken: refresh}
+	if removed.AccessExpiresAt != nil {
+		held.ExpiresAt = *removed.AccessExpiresAt
+	}
+	held.AccessToken, _ = s.cipher.Decrypt(removed.EncryptedAccessToken) // the refresh token is enough
+	// The channel is gone, so nobody could try again.
+	calling, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.limits.Refresh)
+	defer cancel()
+	if err := revoker.Revoke(calling, app, held); err != nil {
+		s.reportRow(removed, "the platform did not confirm that its access is revoked")
+		return ErrNotRevoked
+	}
+	return nil
 }
 
 // Close stops new provider calls and waits until the answers of running ones are stored, or ctx ends.

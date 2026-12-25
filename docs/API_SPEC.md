@@ -73,13 +73,18 @@ curl -X POST http://localhost:8080/api/v1/channels/<CHANNEL_UUID>/verify-token
 Kênh có refresh token (nền tảng có access token hết hạn) được làm mới token trước khi kiểm tra:
 - Nền tảng không trả lời hoặc chưa làm mới được: `200`, `is_valid: false`, `token_status` giữ nguyên, `error` = `token verification unavailable; check connection and retry`.
 - Refresh token bị từ chối hoặc hết hạn: `200`, `is_valid: false`, `token_status: EXPIRED`; phải kết nối lại tài khoản.
+- Tài khoản đã chuyển sang dùng một kênh khác (Google cho phép): như trên, thêm `account_changed: true`; phải kết nối lại bằng đúng kênh.
 - Máy chủ chưa cấu hình ứng dụng của nền tảng: `500 {"error":"platform is not configured"}`.
+- Nền tảng chỉ được hỏi một lần mỗi 10 phút cho một kênh, vì mọi workspace dùng chung hạn mức gọi API của PostPilot. Trong lúc đó API trả trạng thái đã lưu: `token_status`, `is_valid`, `last_checked_at`.
 
 ### `DELETE /api/v1/channels/{id}`
 Ngắt kết nối và xóa vĩnh viễn Kênh phát sóng khỏi hệ thống, tự động xóa sạch các bài viết, lịch hẹn liên quan và dọn dẹp bộ nhớ đệm Rate Limit trong Redis.
 ```bash
 curl -X DELETE http://localhost:8080/api/v1/channels/<CHANNEL_UUID>
 ```
+Kênh có refresh token còn được thu hồi quyền truy cập ở nền tảng:
+- `200 {"channel_id", "access_revoked"}`. `access_revoked: false` nghĩa là kênh đã xoá nhưng nền tảng chưa xác nhận thu hồi: gỡ PostPilot trong phần bảo mật của tài khoản ở nền tảng.
+- `409 {"error", "open_posts"}` khi còn bài `PROCESSING` hoặc `AWAITING_PLATFORM`. Thêm `?abandon=true` để vẫn xoá: PostPilot bỏ các bài đó và ghi audit log `CHANNEL_DELETE`, nhưng nền tảng có thể vẫn đăng chúng.
 
 ### `POST /api/v1/auth/facebook/exchange-token`
 Đổi `short_lived_user_token` (lấy từ Graph API Explorer) sang Long-lived Token (60 ngày), sau đó tự động kéo toàn bộ danh sách Fanpage bạn quản lý kèm **Permanent Page Access Token**, mã hóa AES-256-GCM và lưu vào bảng `channels`.

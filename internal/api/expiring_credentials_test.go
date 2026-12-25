@@ -28,8 +28,11 @@ type expiringPlatform struct {
 	refreshErr error
 	refuseAll  bool
 	verifyErr  error
+	account    string // the one a token acts on, if the platform says so
 	refusalErr bool
 	onVerify   func()
+	revoked    []domain.TokenGrant
+	revokeErr  error
 }
 
 type refusal struct{ error }
@@ -73,7 +76,7 @@ func (p *expiringPlatform) VerifyToken(_ context.Context, token string) (*domain
 	if p.refusalErr && !valid {
 		return nil, refusal{errors.New("refused")}
 	}
-	return &domain.TokenHealthResult{IsValid: valid, Info: domain.TokenInfo{IsValid: valid, Type: "STUDIO", Scopes: []string{"video.publish"}}}, p.verifyErr
+	return &domain.TokenHealthResult{IsValid: valid, AccountID: p.account, Info: domain.TokenInfo{IsValid: valid, Type: "STUDIO", Scopes: []string{"video.publish"}}}, p.verifyErr
 }
 func (p *expiringPlatform) Comment(context.Context, domain.CommentRequest) (*domain.CommentResult, error) {
 	return &domain.CommentResult{CommentID: "c"}, nil
@@ -143,6 +146,7 @@ func TestVerifyTokenOfAnExpiringChannel(t *testing.T) {
 		valid        = `{"channel_id":"CHANNEL","debug_info":{"is_valid":true,"app_id":"","type":"STUDIO","expires_at":0,"scopes":["video.publish"]},"is_valid":true,"token_status":"ACTIVE"}`
 		disconnected = `{"channel_id":"CHANNEL","error":"token invalid","is_valid":false,"token_status":"EXPIRED"}`
 		unavailable  = `{"channel_id":"CHANNEL","error":"token verification unavailable; check connection and retry","is_valid":false,"token_status":"ACTIVE"}`
+		moved        = `{"account_changed":true,"channel_id":"CHANNEL","error":"token invalid","is_valid":false,"token_status":"EXPIRED"}`
 	)
 	for _, tc := range []struct {
 		name, access string
@@ -165,6 +169,8 @@ func TestVerifyTokenOfAnExpiringChannel(t *testing.T) {
 		{"refused, refresh rejected", "stale", false, func(f *expiringFixture) { f.plat.refreshErr = domain.ErrRefreshRejected }, 200, disconnected, domain.TokenStatusExpired, true},
 		{"refused, refresh unavailable", "stale", false, func(f *expiringFixture) { f.plat.refreshErr = errProviderLeak }, 200, unavailable, domain.TokenStatusActive, false},
 		{"no answer", "good", false, func(f *expiringFixture) { f.plat.verifyErr = errProviderLeak }, 200, unavailable, domain.TokenStatusActive, false},
+		{"the same account", "good", false, func(f *expiringFixture) { f.plat.account = "s1" }, 200, valid, domain.TokenStatusActive, true},
+		{"another account", "good", false, func(f *expiringFixture) { f.plat.account = "s2" }, 200, moved, domain.TokenStatusExpired, true},
 		{"due, rejected", "old", true, func(f *expiringFixture) { f.plat.refreshErr = domain.ErrRefreshRejected }, 200, disconnected, domain.TokenStatusExpired, true},
 		{"due, unavailable", "old", true, func(f *expiringFixture) { f.plat.refreshErr = errProviderLeak }, 200, unavailable, domain.TokenStatusActive, false},
 		{"due, no application", "old", true, func(f *expiringFixture) { f.app = false }, 500, `{"error":"platform is not configured"}`, domain.TokenStatusActive, false},

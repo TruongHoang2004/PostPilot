@@ -117,11 +117,16 @@ func needsResend(post *domain.Post) bool { return post.Unconfirmed() && !post.Ha
 // auditPost records what a person did with a post, and the state it was in before: the post itself does not show any more
 // that it may have been public. The action is done, so neither a client that has gone nor a failed entry stops it.
 func (s *Server) auditPost(ctx context.Context, action string, before *domain.Post) {
+	s.audit(ctx, action, "POST", before.ID, map[string]any{"previous_status": before.Status, "publication_unconfirmed": before.Unconfirmed()})
+}
+
+// audit records what a person has done, also when their client has gone meanwhile.
+func (s *Server) audit(ctx context.Context, action, entity, id string, details map[string]any) {
 	tc := domain.TenantFromContext(ctx)
-	details, _ := json.Marshal(map[string]any{"previous_status": before.Status, "publication_unconfirmed": before.Unconfirmed()})
-	entry := &domain.AuditLog{OrganizationID: tc.OrganizationID, UserID: &tc.UserID, Action: action, EntityType: "POST", EntityID: before.ID, Details: details}
+	raw, _ := json.Marshal(details)
+	entry := &domain.AuditLog{OrganizationID: tc.OrganizationID, UserID: &tc.UserID, Action: action, EntityType: entity, EntityID: id, Details: raw}
 	if err := s.store.InsertAuditLog(context.WithoutCancel(ctx), entry); err != nil {
-		s.logger.Warn("audit log write failed", "action", action, "entity_id", before.ID, "error", err)
+		s.logger.Warn("audit log write failed", "action", action, "entity_id", id, "error", err)
 	}
 }
 

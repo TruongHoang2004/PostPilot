@@ -183,6 +183,11 @@ func (s *Server) handleVerifyChannelToken(w http.ResponseWriter, r *http.Request
 	}
 
 	if channel.HasRefreshToken() {
+		if s.checkedLately(ctx, channel) {
+			valid := channel.TokenStatus == domain.TokenStatusActive
+			writeJSON(w, http.StatusOK, map[string]any{"channel_id": channel.ID, "token_status": channel.TokenStatus, "is_valid": valid, "last_checked_at": channel.LastCheckedAt})
+			return
+		}
 		health, err := s.creds.Verify(ctx, channel, publisher, rawToken)
 		s.writeCredentialCheck(w, r, channel, health, err)
 		return
@@ -214,6 +219,19 @@ func (s *Server) handleVerifyChannelToken(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// credentialLockWait is how long a deletion waits for a refresh of the channel's token that is running.
+const credentialLockWait = 15 * time.Second
+
+// verifyEvery is how often a person can have the platform asked about one channel. All workspaces share the calls a
+// platform allows PostPilot.
+const verifyEvery = 10 * time.Minute
+
+// checkedLately is true when the platform is not to be asked about the channel again yet, also when nobody can say.
+func (s *Server) checkedLately(ctx context.Context, channel *domain.Channel) bool {
+	first, err := s.redis.First(ctx, "verify:"+channel.ID, verifyEvery)
+	return err != nil || !first
+}
+
 // writeCredentialCheck answers verify-token for a channel with a refresh token. Its status is never written here: only
 // a refused refresh token disconnects such a channel, and the credential service records that itself.
 func (s *Server) writeCredentialCheck(w http.ResponseWriter, r *http.Request, channel *domain.Channel, health *domain.TokenHealthResult, err error) {
@@ -223,6 +241,9 @@ func (s *Server) writeCredentialCheck(w http.ResponseWriter, r *http.Request, ch
 		body["debug_info"] = health.Info
 	case errors.Is(err, credentials.ErrChannelDisconnected):
 		body["error"] = "token invalid"
+		if errors.Is(err, credentials.ErrAccountChanged) {
+			body["account_changed"] = true
+		}
 	case errors.Is(err, credentials.ErrCredentialUnavailable):
 		body["error"] = "token verification unavailable; check connection and retry"
 		writeJSON(w, http.StatusOK, body)
@@ -249,6 +270,10 @@ func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "channel not found"})
 		return
 	}
+	if channel.HasRefreshToken() {
+		s.disconnectChannel(w, r, channel)
+		return
+	}
 
 	if err := s.store.DeleteChannel(ctx, channelID); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "delete channel failed: " + err.Error()})
@@ -265,6 +290,33 @@ func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
 		"message":    "Channel deleted successfully",
 		"channel_id": channelID,
 	})
+}
+
+// disconnectChannel removes a channel whose access PostPilot can renew by itself, and takes that access back at the
+// platform. Posts that are on their way there are given up only if the person says so: ?abandon=true.
+func (s *Server) disconnectChannel(w http.ResponseWriter, r *http.Request, channel *domain.Channel) {
+	ctx := r.Context()
+	abandon := r.URL.Query().Get("abandon") == "true"
+	removed, open, err := s.store.RemoveChannel(ctx, channel.ID, abandon, credentialLockWait)
+	switch {
+	case errors.Is(err, domain.ErrChannelBusy):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error() + "; add ?abandon=true to delete the channel all the same", "open_posts": open})
+		return
+	case errors.Is(err, domain.ErrChannelNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "channel not found"})
+		return
+	case err != nil:
+		s.logger.Error("Channel not deleted", "channel_id", channel.ID, "error", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "the channel could not be deleted; try again"})
+		return
+	}
+	_ = s.redis.DeleteChannelRateLimit(ctx, channel.RateLimitKey())
+	revoked := s.creds.Revoke(ctx, removed) == nil
+	s.logger.Info("Channel deleted", "channel_id", channel.ID, "name", channel.Name, "platform", channel.Platform, "abandoned_posts", open, "access_revoked", revoked)
+	if open > 0 {
+		s.audit(ctx, "CHANNEL_DELETE", "CHANNEL", channel.ID, map[string]any{"name": channel.Name, "platform": channel.Platform, "abandoned_posts": open})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"message": "Channel deleted successfully", "channel_id": channel.ID, "access_revoked": revoked})
 }
 
 func (s *Server) verifyPageIdentity(ctx context.Context, token, pageID string) error {

@@ -301,7 +301,7 @@ func (c *Client) Enter(ctx context.Context, pause time.Duration, group string, n
 		if !held {
 			continue
 		}
-		first, err := c.first(ctx, firstKey(group, name), pause)
+		first, err := c.First(ctx, turn(group, name), pause)
 		if err == nil && first {
 			taken = append(taken, name)
 			continue
@@ -320,15 +320,16 @@ func (c *Client) Enter(ctx context.Context, pause time.Duration, group string, n
 func (c *Client) Leave(ctx context.Context, group string, names ...string) error {
 	var err error
 	for _, name := range names {
-		err = errors.Join(err, c.remove(ctx, firstKey(group, name)))
+		err = errors.Join(err, c.remove(ctx, FirstKeyPrefix+turn(group, name)))
 	}
 	return err
 }
 
-func firstKey(group, name string) string { return FirstKeyPrefix + name + ":" + group }
+func turn(group, name string) string { return name + ":" + group }
 
-// first reports whether nobody else has asked for the key within the time before.
-func (c *Client) first(ctx context.Context, key string, within time.Duration) (bool, error) {
+// First reports whether nobody else has asked it about the name within the time before.
+func (c *Client) First(ctx context.Context, name string, within time.Duration) (bool, error) {
+	key := FirstKeyPrefix + name
 	if c.useMemoryFallback {
 		c.mu.Lock()
 		defer c.mu.Unlock()

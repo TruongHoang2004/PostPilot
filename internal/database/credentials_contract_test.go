@@ -191,13 +191,15 @@ func clientApp(domain.PlatformType) (domain.OAuthApp, bool) {
 	return domain.OAuthApp{ClientID: "client", ClientSecret: "secret"}, true
 }
 
+func (e *credEnv) logger() *slog.Logger { return slog.New(slog.NewTextHandler(e.logs, nil)) }
+
 func (e *credEnv) service(store database.Store) *credentials.Service {
 	e.t.Helper()
 	registry, err := domain.NewPublisherRegistry(e.platform)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return credentials.New(store, e.cipher, registry, clientApp, slog.New(slog.NewTextHandler(e.logs, nil))).
+	return credentials.New(store, e.cipher, registry, clientApp, e.logger()).
 		WithClock(func() time.Time { return e.now }).WithLimits(e.limits)
 }
 

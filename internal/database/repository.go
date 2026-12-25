@@ -63,9 +63,11 @@ type Store interface {
 	DeleteChannel(ctx context.Context, id string) error
 	UpdateChannelTokenStatus(ctx context.Context, id string, status string, checkedAt time.Time) error
 	UpdateChannelRateLimit(ctx context.Context, id string, usage domain.RateLimitUsage) error
-	// RefreshChannelCredential and MarkChannelTokenChecked: see repository_credentials.go.
+	// RefreshChannelCredential, MarkChannelTokenChecked, RenameChannel and RemoveChannel: see repository_credentials.go.
 	RefreshChannelCredential(ctx context.Context, channelID string, lockTimeout time.Duration, fn CredentialFunc) (domain.ChannelCredential, error)
 	MarkChannelTokenChecked(ctx context.Context, id string, checkedAt time.Time) error
+	RenameChannel(ctx context.Context, id, name string) error
+	RemoveChannel(ctx context.Context, id string, abandon bool, lockTimeout time.Duration) (removed domain.ChannelCredential, openPosts int, err error)
 
 	// Post & Publishing Management (Core Domain)
 	CreatePost(ctx context.Context, post *domain.Post) (*domain.Post, error)
@@ -1973,6 +1975,13 @@ func (m *InMemoryStore) DeleteChannel(ctx context.Context, id string) error {
 		return errors.New("channel not found")
 	}
 
+	m.deleteChannel(c)
+	return nil
+}
+
+// deleteChannel removes what the foreign keys of PostgreSQL remove. The caller holds the lock.
+func (m *InMemoryStore) deleteChannel(c *domain.Channel) {
+	id := c.ID
 	delete(m.channels, id)
 
 	for postID, post := range m.posts {
@@ -1995,7 +2004,6 @@ func (m *InMemoryStore) DeleteChannel(ctx context.Context, id string) error {
 		}
 		m.channelGroupItems[groupID] = filtered
 	}
-	return nil
 }
 
 func (m *InMemoryStore) UpdateChannelTokenStatus(ctx context.Context, id string, status string, checkedAt time.Time) error {

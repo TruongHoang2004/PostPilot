@@ -191,9 +191,14 @@ func (s *Scheduler) checkOrganizationTokens(ctx context.Context) {
 
 		rawToken, err := s.creds.AccessToken(ctx, &channel)
 		if err == nil && channel.HasRefreshToken() {
-			_, err = s.creds.Verify(ctx, &channel, publisher, rawToken)
-			if err == nil {
+			health, verifyErr := s.creds.Verify(ctx, &channel, publisher, rawToken)
+			if err = verifyErr; err == nil {
 				_ = s.store.MarkChannelTokenChecked(ctx, channel.ID, now)
+				if name := health.AccountName; name != "" && name != channel.Name {
+					if err := s.store.RenameChannel(ctx, channel.ID, name); err != nil {
+						s.logger.Warn("New name of a channel not stored", "channel_id", channel.ID, "error", err)
+					}
+				}
 				continue
 			}
 		}
@@ -205,7 +210,7 @@ func (s *Scheduler) checkOrganizationTokens(ctx context.Context) {
 			continue
 		case errors.Is(err, credentials.ErrChannelDisconnected):
 			_ = s.store.MarkChannelTokenChecked(ctx, channel.ID, now)
-			s.alertDisconnected(ctx, channel, publisher.Describe())
+			s.alertDisconnected(ctx, channel, publisher.Describe(), err)
 			continue
 		case errors.Is(err, credentials.ErrCredentialUnavailable):
 			s.logger.Warn("Channel token not checked this round", "channel_id", channel.ID, "platform", channel.Platform, "error", err)
@@ -218,7 +223,7 @@ func (s *Scheduler) checkOrganizationTokens(ctx context.Context) {
 		health, err := publisher.VerifyToken(ctx, rawToken)
 		if err != nil || health == nil || !health.IsValid {
 			_ = s.store.UpdateChannelTokenStatus(ctx, channel.ID, domain.TokenStatusExpired, now)
-			s.alertDisconnected(ctx, channel, publisher.Describe())
+			s.alertDisconnected(ctx, channel, publisher.Describe(), nil)
 			continue
 		}
 
@@ -226,8 +231,8 @@ func (s *Scheduler) checkOrganizationTokens(ctx context.Context) {
 	}
 }
 
-func (s *Scheduler) alertDisconnected(ctx context.Context, channel domain.Channel, desc domain.PlatformDescriptor) {
-	_ = s.notifier.Send(ctx, disconnectedMessage(s.cfg.FrontendURL, channel, desc))
+func (s *Scheduler) alertDisconnected(ctx context.Context, channel domain.Channel, desc domain.PlatformDescriptor, reason error) {
+	_ = s.notifier.Send(ctx, disconnectedMessage(s.cfg.FrontendURL, channel, desc, reason))
 }
 
 // connectionNote names the platform account whose access a Page depends on, so an alert says who has to reconnect.

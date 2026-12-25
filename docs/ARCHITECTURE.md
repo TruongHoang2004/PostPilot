@@ -345,6 +345,7 @@ stateDiagram-v2
   - Hạn mức dùng chung cho mọi workspace (`domain.SharedQuota`): mỗi workspace chỉ dùng được một phần. Số lượt đã bắt đầu đăng đếm trong `postpilot:share:<nền tảng>:<kỳ>:<workspace>`.
 - **Hàng đợi tải tệp.** Nền tảng mà worker tự gửi tệp (`SendsFiles`) có hàng đợi riêng `postpilot:queue:upload`: vòng lặp FAST hoặc HEAVY nhận phải job như vậy thì chuyển sang đó, nên video đang tải lên không giữ chỗ của bài Facebook. `posts.queue_tier` không đổi.
 - **Tệp của bài.** Với nền tảng chỉ nhận tệp trong PostPilot (`OwnMediaOnly`), worker tìm tệp theo `public_url` trong đúng workspace trước mỗi lần đăng mới. Tệp bị ghi lại sau khi duyệt thì bài dừng hẳn. Nền tảng mà worker tự gửi tệp (`SendsFiles`) đọc tệp qua `PublishRequest.OpenMedia`, không qua địa chỉ công khai.
+- **Đúng tài khoản.** Tài khoản đứng sau một token có thể đổi sang kênh khác. Với nền tảng khai báo `AccountMoves`, worker hỏi nền tảng token đang dùng kênh nào trước mỗi lần đăng mới. Khác kênh đã kết nối thì kênh thành `EXPIRED` và không gửi gì; mọi nghi ngờ khác để cho chính lần đăng trả lời.
 - **Adapter** bọc lỗi bằng `domain.NothingPublic` khi chắc chắn chưa có gì công khai (không kết nối được, hoặc lỗi ở bước tải ảnh/video trước yêu cầu đăng). Mọi lỗi không rõ khác sau khi đã gửi được coi là chưa rõ kết quả.
 - **Tắt tiến trình.** Tín hiệu dừng chỉ ngắt các vòng lặp. Lượt đang chạy có thêm 25 giây ở worker (10 giây ở API), sau đó bị ngắt và có 10 giây để ghi kết quả.
 
@@ -486,6 +487,7 @@ erDiagram
    - Publish handle cũng được mã hóa bằng `EncryptBound`, gắn với workspace và bài: chép sang bài hay workspace khác sẽ không mở được.
    - `internal/app/credentials` là nơi duy nhất đổi token đã lưu thành token dùng được. Token sắp hết hạn (còn dưới 5 phút) được làm mới trước khi dùng, mỗi kênh chỉ một tiến trình làm một lúc (advisory lock của PostgreSQL). Kết quả chỉ được ghi khi refresh token trong DB vẫn là token vừa dùng, nên một lần kết nối lại luôn thắng.
    - Kênh có refresh token chỉ chuyển sang `EXPIRED` khi chính refresh token không còn dùng được; lỗi mạng hoặc access token bị từ chối sớm không ngắt kết nối kênh. Kênh không có refresh token (Fanpage) giữ quy tắc cũ.
+   - Xoá kênh có refresh token (`Store.RemoveChannel`): kiểm tra và xoá trong một giao dịch, giữ đúng khoá của việc làm mới token, nên không có lượt làm mới hay lượt đăng nào chen vào. Kênh đã xoá rồi mới thu hồi quyền ở nền tảng (`domain.AccessRevoker`); thu hồi lỗi không phục hồi kênh.
 5. **Chống trùng lặp khi Scale nhiều Worker (`SELECT ... FOR UPDATE SKIP LOCKED`)**:
    - Hàm `PostgresStore.ClaimDuePosts` sử dụng CTE nguyên tử kết hợp khóa dòng `FOR UPDATE SKIP LOCKED`, đảm bảo nhiều container `fb-worker` chạy song song không bao giờ bốc trùng một bài đăng. Mỗi lượt lấy tối đa 50 bài của mỗi workspace, bài đến hạn trước đi trước; bài thử lại đến hạn vào giờ thử lại. Job lặp trong Redis bị chặn ở `StartPost` nhờ `publish_run`.
 6. **Hàng đợi 2 tầng (`FAST` vs `HEAVY`) & Bảo vệ Rate-Limit tự động**:

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
@@ -73,22 +75,7 @@ func (s *PostgresStore) changeCredentialLocked(ctx context.Context, orgID, chann
 		return stored, change, err
 	}
 	defer tx.Rollback()
-	// The second read below must see what the previous lock holder committed.
-	if _, err = tx.ExecContext(ctx, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"); err != nil {
-		return stored, change, err
-	}
-	// Before the lock, so another organization's channel id cannot hold or wait on it.
-	if _, err = readCredential(ctx, tx, orgID, channelID); err != nil {
-		return stored, change, err
-	}
-	if err = setLockTimeout(ctx, tx, lockTimeout); err != nil {
-		return stored, change, err
-	}
-	// Advisory, not FOR UPDATE: rate-limit and status writes to the row must not wait for a provider.
-	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "channel-credential|"+orgID+"|"+channelID); err != nil {
-		return stored, change, err
-	}
-	if stored, err = readCredential(ctx, tx, orgID, channelID); err != nil {
+	if stored, err = lockCredential(ctx, tx, orgID, channelID, lockTimeout); err != nil {
 		return stored, change, err
 	}
 	if change, err = fn(stored); err != nil || change.Action == domain.CredentialKeep {
@@ -105,6 +92,89 @@ func (s *PostgresStore) changeCredentialLocked(ctx context.Context, orgID, chann
 		return stored, change, &credentialWriteError{err}
 	}
 	return row, change, nil
+}
+
+// lockCredential takes the credential lock of a channel until the end of the transaction, and reads the credential.
+func lockCredential(ctx context.Context, tx *sql.Tx, orgID, channelID string, lockTimeout time.Duration) (domain.ChannelCredential, error) {
+	// The second read below must see what the previous lock holder committed.
+	if _, err := tx.ExecContext(ctx, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"); err != nil {
+		return domain.ChannelCredential{}, err
+	}
+	// Before the lock, so another organization's channel id cannot hold or wait on it.
+	if stored, err := readCredential(ctx, tx, orgID, channelID); err != nil {
+		return stored, err
+	}
+	if err := setLockTimeout(ctx, tx, lockTimeout); err != nil {
+		return domain.ChannelCredential{}, err
+	}
+	// Advisory, not FOR UPDATE: rate-limit and status writes to the row must not wait for a provider.
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "channel-credential|"+orgID+"|"+channelID); err != nil {
+		return domain.ChannelCredential{}, err
+	}
+	return readCredential(ctx, tx, orgID, channelID)
+}
+
+// RemoveChannel deletes a channel with its posts, and its connection if nothing else uses it. It returns the last
+// credential, so that the access can be revoked, and how many of the posts were being published or waited for the
+// platform: with such posts it does nothing but answer domain.ErrChannelBusy, unless abandon is set. A refresh that is
+// running ends first, because it may replace the token.
+func (s *PostgresStore) RemoveChannel(ctx context.Context, id string, abandon bool, lockTimeout time.Duration) (removed domain.ChannelCredential, open int, err error) {
+	if err := requireOrganization(ctx); err != nil {
+		return removed, 0, err
+	}
+	orgID := TenantFromContext(ctx).OrganizationID
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return removed, 0, err
+	}
+	defer tx.Rollback()
+	if _, err := lockCredential(ctx, tx, orgID, id, lockTimeout); err != nil {
+		return removed, 0, err
+	}
+	if err := setLockTimeout(ctx, tx, postLockTimeout); err != nil {
+		return removed, 0, err
+	}
+	// The row keeps new posts away, the rows of the posts keep a run from starting.
+	var connection string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(connection_id::text, '') FROM channels WHERE id = $1 AND organization_id = $2 FOR UPDATE`, id, orgID).Scan(&connection); errors.Is(err, sql.ErrNoRows) {
+		return removed, 0, domain.ErrChannelNotFound
+	} else if err != nil {
+		return removed, 0, err
+	}
+	// FILTER and not WHERE: PostgreSQL would move a WHERE inside, and lock only the posts that are on their way already.
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE status IN ('PROCESSING', 'AWAITING_PLATFORM')) FROM (
+			SELECT status FROM posts WHERE channel_id = $1 AND organization_id = $2 ORDER BY id FOR UPDATE
+		) p`, id, orgID).Scan(&open); err != nil {
+		return removed, 0, err
+	}
+	if open > 0 && !abandon {
+		return removed, open, domain.ErrChannelBusy
+	}
+	removed, err = scanCredential(tx.QueryRowContext(ctx, `DELETE FROM channels WHERE id = $1 AND organization_id = $2
+		RETURNING `+credentialColumns+`, `+utcText("token_expires_at")+`, `+utcText("refresh_token_expires_at"), id, orgID))
+	if err != nil {
+		return removed, open, err
+	}
+	if connection != "" {
+		// Its lock first: a channel that is being connected with it at the same time is seen by the second statement.
+		for _, query := range []string{`SELECT id FROM channel_connections WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
+			`DELETE FROM channel_connections c WHERE id = $1 AND organization_id = $2 AND NOT EXISTS (SELECT 1 FROM channels WHERE connection_id = c.id)`} {
+			if _, err := tx.ExecContext(ctx, query, connection, orgID); err != nil {
+				return removed, open, err
+			}
+		}
+	}
+	return removed, open, tx.Commit()
+}
+
+// RenameChannel stores the name the platform shows for the account now.
+func (s *PostgresStore) RenameChannel(ctx context.Context, id, name string) error {
+	if err := requireOrganization(ctx); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, "UPDATE channels SET name = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3",
+		name, id, TenantFromContext(ctx).OrganizationID)
+	return affected(res, err)
 }
 
 func setLockTimeout(ctx context.Context, tx *sql.Tx, d time.Duration) error {
@@ -238,13 +308,10 @@ func memoryCredential(c *domain.Channel) domain.ChannelCredential {
 		EncryptedRefreshToken: c.EncryptedRefreshToken, RefreshExpiresAt: storedTime(c.RefreshTokenExpiresAt)}
 }
 
-func (m *InMemoryStore) RefreshChannelCredential(ctx context.Context, channelID string, lockTimeout time.Duration, fn CredentialFunc) (domain.ChannelCredential, error) {
-	if err := requireOrganization(ctx); err != nil {
-		return domain.ChannelCredential{}, err
-	}
-	orgID := TenantFromContext(ctx).OrganizationID
+// lockedCredential takes the credential lock of a channel until unlock is called, and reads the credential.
+func (m *InMemoryStore) lockedCredential(ctx context.Context, orgID, channelID string, lockTimeout time.Duration) (stored domain.ChannelCredential, unlock func(), err error) {
 	if _, err := m.credential(orgID, channelID); err != nil {
-		return domain.ChannelCredential{}, err
+		return stored, nil, err
 	}
 	lock := m.credentialLock(channelID)
 	timeout := time.NewTimer(lockTimeout)
@@ -252,16 +319,73 @@ func (m *InMemoryStore) RefreshChannelCredential(ctx context.Context, channelID 
 	select {
 	case lock <- struct{}{}:
 	case <-ctx.Done():
-		return domain.ChannelCredential{}, ctx.Err()
+		return stored, nil, ctx.Err()
 	case <-timeout.C:
-		return domain.ChannelCredential{}, errCredentialLockTimeout
+		return stored, nil, errCredentialLockTimeout
 	}
-	defer func() { <-lock }()
+	if stored, err = m.credential(orgID, channelID); err != nil {
+		<-lock
+		return stored, nil, err
+	}
+	return stored, func() { <-lock }, nil
+}
 
-	stored, err := m.credential(orgID, channelID)
+func (m *InMemoryStore) RemoveChannel(ctx context.Context, id string, abandon bool, lockTimeout time.Duration) (removed domain.ChannelCredential, open int, err error) {
+	if err := requireOrganization(ctx); err != nil {
+		return removed, 0, err
+	}
+	orgID := TenantFromContext(ctx).OrganizationID
+	_, unlock, err := m.lockedCredential(ctx, orgID, id, lockTimeout)
+	if err != nil {
+		return removed, 0, err
+	}
+	defer unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.channels[id]
+	if !ok || c.OrganizationID != orgID {
+		return removed, 0, domain.ErrChannelNotFound
+	}
+	for _, p := range m.posts {
+		if p.ChannelID == id && (p.Status == domain.PostStatusProcessing || p.Status == domain.PostStatusAwaitingPlatform) {
+			open++
+		}
+	}
+	if open > 0 && !abandon {
+		return removed, open, domain.ErrChannelBusy
+	}
+	removed = memoryCredential(c)
+	m.deleteChannel(c)
+	if !slices.ContainsFunc(slices.Collect(maps.Values(m.channels)), func(other *domain.Channel) bool { return other.ConnectionID == c.ConnectionID }) {
+		delete(m.connections, c.ConnectionID)
+	}
+	return removed, open, nil
+}
+
+func (m *InMemoryStore) RenameChannel(ctx context.Context, id, name string) error {
+	if err := requireOrganization(ctx); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.channels[id]
+	if !ok || c.OrganizationID != TenantFromContext(ctx).OrganizationID {
+		return domain.ErrChannelNotFound
+	}
+	c.Name, c.UpdatedAt = name, time.Now().UTC()
+	return nil
+}
+
+func (m *InMemoryStore) RefreshChannelCredential(ctx context.Context, channelID string, lockTimeout time.Duration, fn CredentialFunc) (domain.ChannelCredential, error) {
+	if err := requireOrganization(ctx); err != nil {
+		return domain.ChannelCredential{}, err
+	}
+	orgID := TenantFromContext(ctx).OrganizationID
+	stored, unlock, err := m.lockedCredential(ctx, orgID, channelID, lockTimeout)
 	if err != nil {
 		return stored, err
 	}
+	defer unlock()
 	change, err := fn(stored)
 	if err != nil || change.Action == domain.CredentialKeep {
 		return stored, err

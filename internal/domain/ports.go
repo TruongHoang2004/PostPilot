@@ -126,6 +126,10 @@ type TokenHealthResult struct {
 	ExpiresAt int64
 	Scopes    []string
 	Info      TokenInfo
+	// AccountID and AccountName say which account the token acts on now, from adapters that learn it on the way. Another
+	// id than that of the channel means that the channel has to be connected again.
+	AccountID   string
+	AccountName string
 }
 
 // TokenInfo is what verify-token shows about a token. The struct is closed on purpose: an adapter cannot pass a
@@ -151,6 +155,8 @@ type PlatformDescriptor struct {
 	// SendsFiles: publishing moves the files of a post through this process, which can take many minutes. Such posts have
 	// a queue and workers of their own.
 	SendsFiles bool `json:"-"`
+	// AccountMoves: the account behind a token can become another one. It is looked at before each publication.
+	AccountMoves bool `json:"-"`
 	// HasLimits: errors of the adapter can carry a Limit. Only then the worker looks whether a post has to wait for one.
 	HasLimits bool `json:"-"`
 }

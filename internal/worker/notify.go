@@ -94,16 +94,25 @@ func (p *Processor) notifyUnknown(ctx context.Context, post *domain.Post, channe
 	p.notifyPost(ctx, post, []string{"⚠️ Chưa rõ đã đăng hay chưa · " + channel.Name, "Lý do: " + why, "Kiểm tra " + desc.AccountNoun + " trước khi đăng lại"})
 }
 
+// accountChanged says why a channel lost its connection although its token works.
+func accountChanged(desc domain.PlatformDescriptor) string {
+	return "tài khoản đang dùng một " + desc.AccountNoun + " khác"
+}
+
 // notifyDisconnected reports a channel that has to be connected again.
 func (p *Processor) notifyDisconnected(ctx context.Context, channel domain.Channel) {
 	ctx, cancel := p.outliving(ctx)
 	defer cancel()
-	_ = p.notifier.Send(ctx, disconnectedMessage(p.cfg.FrontendURL, channel, p.wording(channel)))
+	_ = p.notifier.Send(ctx, disconnectedMessage(p.cfg.FrontendURL, channel, p.wording(channel), nil))
 }
 
-func disconnectedMessage(frontendURL string, channel domain.Channel, desc domain.PlatformDescriptor) notifier.Message {
+func disconnectedMessage(frontendURL string, channel domain.Channel, desc domain.PlatformDescriptor, reason error) notifier.Message {
+	why := ""
+	if errors.Is(reason, credentials.ErrAccountChanged) {
+		why = "\nLý do: " + accountChanged(desc)
+	}
 	return notifier.Message{
-		Text:       "❌ " + desc.AccountNoun + " mất kết nối · " + channel.Name + connectionNote(channel) + "\nCần kết nối lại " + desc.DisplayName,
+		Text:       "❌ " + desc.AccountNoun + " mất kết nối · " + channel.Name + connectionNote(channel) + why + "\nCần kết nối lại " + desc.DisplayName,
 		ButtonText: openPostLabel, ButtonURL: studioLink(frontendURL, channel.OrganizationID, "page", channel.ID),
 	}
 }
@@ -175,6 +184,8 @@ func failureReason(desc domain.PlatformDescriptor, err error) string {
 	switch {
 	case errors.As(err, &limit):
 		return string(limit)
+	case errors.Is(err, credentials.ErrAccountChanged):
+		return accountChanged(desc) + ", cần kết nối lại " + desc.DisplayName
 	case isDisconnected(err):
 		return disconnectedReason(desc)
 	case errors.Is(err, credentials.ErrCredentialUnavailable):

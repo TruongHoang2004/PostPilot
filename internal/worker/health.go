@@ -90,15 +90,14 @@ func (h *HealthCollector) CollectAll(ctx context.Context) {
 
 // CollectChannel reads one Page now. ctx must carry the Page's tenant.
 func (h *HealthCollector) CollectChannel(ctx context.Context, ch domain.Channel) (*CollectResult, error) {
-	if !ch.IsUsable() {
-		return nil, ErrHealthChannelUnusable
-	}
 	publisher, err := h.registry.Get(ch.Platform)
-	if err != nil {
-		return nil, ErrHealthUnsupported
-	}
 	reader, ok := publisher.(domain.PageStatsReader)
-	if !ok {
+	switch {
+	case err == nil && !ok: // connecting the account again would not change that
+		return nil, ErrHealthUnsupported
+	case !ch.IsUsable():
+		return nil, ErrHealthChannelUnusable
+	case err != nil:
 		return nil, ErrHealthUnsupported
 	}
 	token, err := h.creds.AccessToken(ctx, &ch)
