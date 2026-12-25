@@ -2,28 +2,30 @@
 
 import { CSSProperties, DragEvent, KeyboardEvent, MouseEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Clock, Copy, ExternalLink, FileText, Link2, Pencil, Trash2, Undo2 } from "lucide-react";
-import { Channel, LibraryItem, MediaType, Post } from "@/lib/types";
+import { Channel, LibraryItem, MediaType, PlatformOptions, Post } from "@/lib/types";
 import { api } from "@/lib/api";
 import { boardHours, boardTime, canUnschedule, dateFromKey, formatDateTimeShort, formatTime, fromLocalInputValue, groupPostsByDay, isCancellable, isEditable, localDateKey, mediaLabels, monthGrid, postDate, postStateLabel, postStateLine, postTone, sameMonth, toLocalInputValue, weekDays, weekdayShort } from "@/lib/schedule";
 import { channelLabel, platformName } from "@/lib/platforms";
+import { platformsOf, postName, readDraft } from "@/lib/options";
 import { loadSchedulePrefs } from "@/lib/preferences";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
 import { fromStoredComments, toCommentPayload } from "./CommentsEditor";
 import { Modal } from "./Modal";
+import { LibraryPlan } from "./PostComposer";
+import { defaultTarget } from "./TargetPicker";
 
 const MONTH_CARDS = 3;
 
 /** What a card carries when it is copied: enough to create an independent post or draft. */
-interface Content { title: string; content: string; media_type: MediaType; media_urls: string[]; link_url: string; channelId: string; at: Date | null }
+interface Content { title: string; content: string; media_type: MediaType; media_urls: string[]; link_url: string; platform_options?: PlatformOptions; channelId: string; at: Date | null }
 type Ref = { kind: "post" | "draft"; id: string };
 interface Cell { day: string; hour: number | null }
 
-const postContent = (p: Post): Content => ({ title: "", content: p.content, media_type: p.media_type, media_urls: p.media_urls || [], link_url: p.link_url || "", channelId: p.channel_id, at: postDate(p) });
-const draftContent = (d: LibraryItem): Content => ({ title: d.title, content: d.content, media_type: d.media_type, media_urls: d.media_urls || [], link_url: d.link_url || "", channelId: d.channel_id || "", at: null });
+const postContent = (p: Post): Content => ({ title: "", content: p.content, media_type: p.media_type, media_urls: p.media_urls || [], link_url: p.link_url || "", platform_options: p.platform_options, channelId: p.channel_id, at: postDate(p) });
+const draftContent = (d: LibraryItem): Content => ({ title: d.title, content: d.content, media_type: d.media_type, media_urls: d.media_urls || [], link_url: d.link_url || "", platform_options: d.platform_options, channelId: d.channel_id || "", at: null });
 /** Listings omit comments, so a copy reads them from its source; a failed read must not create a copy without them. */
 const commentsOf = async (ref: Ref) => toCommentPayload(fromStoredComments((ref.kind === "post" ? (await api.getPostDetail(ref.id)).post : await api.getLibraryItem(ref.id)).comments));
-const label = (c: Content) => (c.title || c.content || mediaLabels[c.media_type] || "Bài viết").trim();
 
 export function Thumbnail({ item }: { item: Content }) {
   const url = item.media_urls[0];
@@ -41,7 +43,7 @@ interface ScheduleBoardProps {
   channelFilter: string;
   refreshToken: number;
   onOpenPost: (postId: string) => void;
-  onEditDraft: (item: LibraryItem) => void;
+  onEditDraft: (item: LibraryItem, plan?: LibraryPlan) => void;
   onOpenDay: (dateKey: string) => void;
   onChanged: () => void;
 }
@@ -136,10 +138,11 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
     return () => { window.removeEventListener("scroll", onScroll, true); window.removeEventListener("resize", close); document.removeEventListener("keydown", onKey); };
   }, [openDay]);
 
+  /** action returns false when it has changed nothing and the person knows why. */
   const run = async (done: string, action: () => Promise<unknown>) => {
     if (busy) return;   // one change at a time: a double drop must not schedule twice
     setBusy(true); setSelected(null); setHover(null);
-    try { await action(); toast(done, "success"); }
+    try { if (await action() !== false) toast(done, "success"); }
     catch (err) { alert({ title: "Chưa thực hiện được", message: err instanceof Error ? err.message : "Không xác định", variant: "danger" }); }
     finally { setBusy(false); void loadDrafts(); onChanged(); }
   };
@@ -155,6 +158,16 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
     const at = boardTime(cell.day, cell.hour, source, prefs.timeSlots, new Date(), visible, channelId ? [channelId] : []);
     if (!at) refuse("Không thể lên lịch vào thời điểm đã qua.");
     return at;
+  };
+
+  /** A draft as it is now, null if its platform has no rules of its own. false: something is missing, and the composer takes the draft from here. */
+  const ready = async (id: string, channelId: string, at: Date, deleteAfter: boolean): Promise<LibraryItem | null | false> => {
+    const now = await readDraft(platformsOf([channelId], channels), id, item => api.getLibraryItem(item));
+    if (!now || now.missing.length === 0) return now && now.draft;
+    if (await confirm({ title: "Chưa thể lên lịch", message: now.missing.join("\n"), confirmText: "Sửa bài", cancelText: "Huỷ", variant: "warning" })) {
+      onEditDraft(now.draft, { target: { ...defaultTarget(channels, channelGroups), channelIds: [channelId] }, at: toLocalInputValue(at), deleteAfter });
+    }
+    return false;
   };
 
   const reschedule = (post: Post, at: Date) => {
@@ -174,7 +187,8 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
       if (!draft) return;
       withChannel(draft.channel_id || "", channelId => {
         const at = timeFor(cell, null, channelId);
-        if (at) void run(`Đã lên lịch ${formatDateTimeShort(at)}.`, () => api.scheduleLibraryItem(draft.id, { channel_id: channelId, scheduled_at: at.toISOString(), delete_after_publish: true, submit_for_approval: needsApproval(channelId) }));
+        if (at) void run(`Đã lên lịch ${formatDateTimeShort(at)}.`, async () => await ready(draft.id, channelId, at, true) !== false
+          && api.scheduleLibraryItem(draft.id, { channel_id: channelId, scheduled_at: at.toISOString(), delete_after_publish: true, submit_for_approval: needsApproval(channelId) }));
       });
       return;
     }
@@ -190,12 +204,17 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
     if (!source) return;
     withChannel(source.channelId, channelId => {
       const at = timeFor(cell, source.at, channelId);
-      if (at) void run(`Đã dán một bản sao vào ${formatDateTimeShort(at)}.`, async () => api.createPost({ channel_id: channelId, content: source.content, media_type: source.media_type, media_urls: source.media_urls, link_url: source.link_url, comments: await commentsOf(source.source), scheduled_at: at.toISOString(), submit_for_approval: needsApproval(channelId) }));
+      if (at) void run(`Đã dán một bản sao vào ${formatDateTimeShort(at)}.`, async () => {
+        const draft = source.source.kind === "draft" ? await ready(source.source.id, channelId, at, false) : null;
+        if (draft === false) return false;
+        const item = draft ? draftContent(draft) : source;   // the draft may have been finished since it was copied
+        return api.createPost({ channel_id: channelId, content: item.content, media_type: item.media_type, media_urls: item.media_urls, link_url: item.link_url, platform_options: item.platform_options, comments: await commentsOf(source.source), scheduled_at: at.toISOString(), submit_for_approval: needsApproval(channelId) });
+      });
     });
   };
   const pasteDraft = () => {
     const source = clipboard;
-    if (source) void run("Đã tạo một bản nháp mới.", async () => api.createLibraryItem({ channel_id: source.channelId, title: source.title, content: source.content, media_type: source.media_type, media_urls: source.media_urls, link_url: source.link_url, comments: await commentsOf(source.source) }));
+    if (source) void run("Đã tạo một bản nháp mới.", async () => api.createLibraryItem({ channel_id: source.channelId, title: source.title, content: source.content, media_type: source.media_type, media_urls: source.media_urls, link_url: source.link_url, platform_options: source.platform_options, comments: await commentsOf(source.source) }));
   };
   const unschedule = (ref: Ref) => {
     const post = ref.kind === "post" ? visible.find(p => p.id === ref.id) : undefined;
@@ -216,7 +235,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
     const post = ref.kind === "post" ? visible.find(p => p.id === ref.id) : undefined;
     if (!item) return;
     if (post && !isCancellable(post)) { refuse(`Bài “${postStateLabel(post)}” không xoá được từ lịch.`); return; }
-    if (!await confirm({ title: "Xoá bài", message: `Xoá “${label(item).slice(0, 60)}”? ${post?.publication_unconfirmed ? `Bài có thể đã lên ${platformName(post.platform)}, xoá ở đây không gỡ bài đó.` : "Các bản sao khác không bị ảnh hưởng."}`, confirmText: "Xoá", variant: "danger" })) return;
+    if (!await confirm({ title: "Xoá bài", message: `Xoá “${postName(item).slice(0, 60)}”? ${post?.publication_unconfirmed ? `Bài có thể đã lên ${platformName(post.platform)}, xoá ở đây không gỡ bài đó.` : "Các bản sao khác không bị ảnh hưởng."}`, confirmText: "Xoá", variant: "danger" })) return;
     void run("Đã xoá.", async () => {
       if (!post) return api.deleteLibraryItem(ref.id);
       await api.cancelPost(post.id);
@@ -238,7 +257,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   const card = (ref: Ref, item: Content, meta: string, tone: string, movable: boolean, size: "small" | "tall" | "wide", cell?: Cell) => {
     const active = selected?.kind === ref.kind && selected.id === ref.id;
     return <button key={ref.id} type="button" className={`board-card ${size} ${tone}`} aria-pressed={active} draggable={canCreatePost && movable}
-      aria-label={`${label(item).slice(0, 60)}, ${meta}`}
+      aria-label={`${postName(item).slice(0, 60)}, ${meta}`}
       onDragStart={event => { dragged.current = ref; event.dataTransfer.setData("text/plain", ref.id); setHover(null); }}
       onDragEnd={() => { dragged.current = null; }}
       onClick={(event: MouseEvent<HTMLButtonElement>) => {
@@ -263,7 +282,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
         else if (key === "delete" || key === "backspace") { event.preventDefault(); void remove(ref); }
       }}>
       <Thumbnail item={item} />
-      <span className="board-card-text"><strong>{size === "small" ? meta : label(item)}</strong><small>{size === "small" ? label(item) : meta}</small></span>
+      <span className="board-card-text"><strong>{size === "small" ? meta : postName(item)}</strong><small>{size === "small" ? postName(item) : meta}</small></span>
     </button>;
   };
   const postCard = (post: Post, size: "small" | "tall" | "wide", cell: Cell) => {
@@ -343,16 +362,16 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
       {(!selectedPost || isCancellable(selectedPost)) && <button type="button" role="menuitem" className="danger" onClick={() => void remove(selected)}><Trash2 size={14} aria-hidden="true" />Xoá</button>}
     </div>}
     {clipboard && !selected && <div className="board-clipboard" role="status">
-      <span>Đang sao chép “{label(clipboard).slice(0, 40)}”</span>
+      <span>Đang sao chép “{postName(clipboard).slice(0, 40)}”</span>
       <button type="button" className="dispatch-button" onClick={() => setClipboard(null)}>Bỏ sao chép</button>
     </div>}
     {hover && mode !== "day" && !selected && <div className="board-preview" aria-hidden="true">
       <Thumbnail item={hover.item} />
-      <p><strong>{label(hover.item).slice(0, 120)}</strong><small>{hover.meta}</small></p>
+      <p><strong>{postName(hover.item).slice(0, 120)}</strong><small>{hover.meta}</small></p>
     </div>}
     {timing && <Modal labelledBy="board-time-heading" onClose={() => setTiming(null)}><form className="dispatch-panel board-time" onSubmit={event => { event.preventDefault(); saveTime(); }}>
       <h2 id="board-time-heading">Sửa giờ đăng</h2>
-      <p>{label(postContent(timing.post)).slice(0, 80)}</p>
+      <p>{postName(postContent(timing.post)).slice(0, 80)}</p>
       <label className="dispatch-field">Giờ đăng<input type="datetime-local" required autoFocus value={timing.value} onChange={event => setTiming({ ...timing, value: event.target.value })} /></label>
       <div><button type="button" className="dispatch-button" onClick={() => setTiming(null)}>Huỷ</button><button type="submit" className="dispatch-button primary" disabled={busy}>Lưu giờ</button></div>
     </form></Modal>}

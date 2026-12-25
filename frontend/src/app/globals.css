@@ -204,6 +204,16 @@ html.dark .schedule-failure { color: #f4b6ad; }
 .composer-section { display: flex; flex-direction: column; gap: 10px; }
 .composer-row-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .composer-label { font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.option-fields { border-top: 1px solid var(--line); padding-top: 14px; }
+.option-fields h3 { font-size: 14px; font-weight: 600; }
+.option-count { font-size: 12px; color: var(--muted); }
+.option-count.over { color: var(--danger); font-weight: 600; }
+.option-list { display: grid; gap: 6px; font-size: 13px; }
+.option-list > div { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+.option-list dt { color: var(--muted); }
+.option-list dd { font-weight: 500; overflow-wrap: anywhere; }
+.option-posts { display: grid; gap: 12px; max-height: 240px; overflow-y: auto; font-size: 13px; }
+.option-posts li { display: grid; gap: 4px; }
 .composer-form textarea, .bulk-item-body textarea, .bulk-import textarea { width: 100%; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--foreground); padding: 12px 14px; font-size: 15px; line-height: 1.65; resize: vertical; }
 .composer-form input[type="text"], .composer-form input[type="url"], .composer-form input[type="datetime-local"], .composer-form select,
 .bulk-card input, .bulk-card select, .bulk-item-body input { border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--foreground); padding: 9px 12px; font-size: 13px; min-width: 0; }

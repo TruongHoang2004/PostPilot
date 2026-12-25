@@ -12,6 +12,9 @@ export function formatDate(dateStr?: string): string {
   }
 }
 
+/** Whether an address ends like a picture. */
+export const isImageUrl = (url: string): boolean => /\.(jpe?g|png|webp|gif)(\?|$)/i.test(url);
+
 /** Lower-case text without Vietnamese diacritics, so "luu do" finds "Lựu Đỏ". */
 export function foldText(text: string): string {
   return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[đĐ]/g, "d").toLowerCase();

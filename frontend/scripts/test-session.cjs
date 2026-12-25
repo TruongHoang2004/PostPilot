@@ -43,6 +43,12 @@ const api = sandbox.exports.api;
   pending.shift()(new Response('{"error":"the platform takes no further post","reason":"hết lượt hôm nay","waiting_until":"2026-12-26T08:01:00Z"}', {status:409}));
   await assert.rejects(held, error => error.waitingUntil === "2026-12-26T08:01:00Z" && error.reason === "hết lượt hôm nay", "the refusal says why and until when");
 
+  for (const [said, shown] of [["YouTube only takes files uploaded to PostPilot (channel Kênh B)", "YouTube chỉ nhận tệp tải lên PostPilot."], ["post not found", "post not found"]]) {
+    const refused = api.createPost({});
+    pending.shift()(new Response(JSON.stringify({ error: said }), {status:400}));
+    await assert.rejects(refused, error => error.message === shown);
+  }
+
   const asked = [], answerLater = sandbox.fetch;
   sandbox.fetch = (url, options) => { asked.push(`${options.method || "GET"} ${String(url).replace(/^.*?\/api\//, "/api/")}`); return answerLater(url, options); };
   const busy = api.deleteChannel("c");

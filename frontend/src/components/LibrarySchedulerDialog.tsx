@@ -7,9 +7,11 @@ import { api } from "@/lib/api";
 import { useDebouncedSearch } from "@/lib/useDebouncedSearch";
 import { dateFromKey, defaultSlotForDay, formatDayLong, fromLocalInputValue, mediaLabels, toLocalInputValue } from "@/lib/schedule";
 import { loadSchedulePrefs, saveSchedulePrefs, SchedulePrefs } from "@/lib/preferences";
+import { platformsOf, postName, readDraft } from "@/lib/options";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
 import { Modal } from "./Modal";
+import { LibraryPlan } from "./PostComposer";
 import { SchedulePicker } from "./SchedulePicker";
 import { TargetPicker, TargetSelection, defaultTarget, reconcileTarget, targetChannelIds, targetIsComplete, targetPayload } from "./TargetPicker";
 
@@ -20,14 +22,13 @@ interface LibrarySchedulerDialogProps {
   initialItem?: LibraryItem | null;       // pre-selected item (opened from the library tab)
   onClose: () => void;
   onDone: () => void;
+  onCompose: (item: LibraryItem, plan: LibraryPlan) => void;   // something is missing for a platform: finish the item first
   onOpenLibrary?: () => void;
 }
 
-const snippet = (item: LibraryItem) => (item.title || item.content || mediaLabels[item.media_type] || "Bài viết").trim();
-
 /** Calendar click flow: pick a library post, confirm the time and channels, optionally soft-delete it after publishing. */
-export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, onClose, onDone, onOpenLibrary }: LibrarySchedulerDialogProps) {
-  const { alert, toast } = useDialog();
+export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, onClose, onDone, onCompose, onOpenLibrary }: LibrarySchedulerDialogProps) {
+  const { alert, confirm, toast } = useDialog();
   const { channelGroups, canCreatePost, channelRoles, canManageOrg, currentOrg } = useOrg();
   const orgId = currentOrg?.id || "";
   const [items, setItems] = useState<LibraryItem[]>(initialItem ? [initialItem] : []);
@@ -100,6 +101,11 @@ export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, 
     if (problem || !selected || !when) { alert({ title: "Chưa thể lên lịch", message: problem || "Thiếu thông tin", variant: "warning" }); return; }
     setSubmitting(true);
     try {
+      const now = await readDraft(platformsOf(channelIds, channels, channelGroups), selected.id, id => api.getLibraryItem(id));
+      if (now && now.missing.length > 0) {
+        if (await confirm({ title: "Chưa thể lên lịch", message: now.missing.join("\n"), confirmText: "Sửa bài", cancelText: "Huỷ", variant: "warning" })) onCompose(now.draft, { target, at: scheduledAt, deleteAfter });
+        return;
+      }
       const res = await api.scheduleLibraryItem(selected.id, { ...targetPayload(target), scheduled_at: when.toISOString(), delete_after_publish: deleteAfter, submit_for_approval: isEditorOnApprovalGroup });
       const at = when.toLocaleString("vi-VN", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
       toast(isEditorOnApprovalGroup ? `Đã gửi ${res.count} bài vào hộp phê duyệt.` : `Đã lên lịch ${res.count} bài lúc ${at}.${deleteAfter ? " Sau khi đăng, bài trong kho sẽ chuyển sang mục Đã đăng." : ""}`, "success");
@@ -120,7 +126,7 @@ export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, 
           {!loading && items.length === 0 && !loadError && <div className="library-options-empty"><BookOpen size={22} aria-hidden="true" /><p>{search ? "Không có bài phù hợp." : "Kho chưa có bài nào."}</p>{!search && onOpenLibrary && <button type="button" className="dispatch-button" onClick={onOpenLibrary}>Thêm bài đầu tiên</button>}</div>}
           {items.length > 0 && <ul className="library-options" aria-label="Kho nội dung">
             {items.map(item => <li key={item.id}><button type="button" aria-pressed={item.id === selected?.id} className="library-option" onClick={() => choose(item)}>
-              <strong>{snippet(item).slice(0, 80)}</strong>
+              <strong>{postName(item).slice(0, 80)}</strong>
               <span>{(item.title ? item.content : "").slice(0, 100)}</span>
               <small>{mediaLabels[item.media_type] || item.media_type} · {item.channel_name || "Mọi kênh"}{item.publish_count > 0 ? ` · đã đăng ${item.publish_count} lần` : ""}</small>
             </button></li>)}

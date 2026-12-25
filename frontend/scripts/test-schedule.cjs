@@ -183,6 +183,7 @@ assert.equal(postTone({ status: "FAILED", publication_unconfirmed: true }), "war
   assert.equal(error("outcome unknown: connection reset"), "outcome unknown: connection reset");
   assert.equal(error("outcome unknown: not confirmed within 24 hours", "NOT_CONFIRMED"), "YouTube chưa xác nhận sau 24 giờ.");
   assert.equal(error("outcome unknown: not confirmed: YouTube không đọc được tệp này (videos.insert 400 invalidVideo)", "NOT_CONFIRMED"), "YouTube không đọc được tệp này (videos.insert 400 invalidVideo)");
+  assert.equal(error("outcome unknown: not confirmed within 24 hours"), "YouTube chưa xác nhận sau 24 giờ.", "a cancelled post keeps the sentence without the state");
 }
 console.log("PASS: month board geometry, month navigation, past-day rule, default slot for a clicked day and status tones");
 
@@ -224,7 +225,7 @@ console.log("PASS: board drop times and hour rows");
   const session = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key) };
   const context = { exports: {}, sessionStorage: session };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, "../src/lib/platforms.ts"), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, context);
-  const { accessLeft, channelLabel, checkResult, connectResult, hasStatistics, noteConnecting, platformName, publicLink, removeChannel, stepFailed, takeConnecting } = context.exports;
+  const { accessLeft, channelLabel, checkResult, connectResult, freshFile, hasStatistics, noteConnecting, platformName, publicLink, removeChannel, stepFailed, takeConnecting } = context.exports;
   const plain = value => JSON.parse(JSON.stringify(value));
 
   assert.equal(platformName(undefined), "Facebook", "an older API does not name the platform");
@@ -239,6 +240,10 @@ console.log("PASS: board drop times and hour rows");
   assert.equal(publicLink("TIKTOK", "7"), "");
   assert.equal(publicLink("YOUTUBE", ""), "");
   assert.equal(publicLink("FACEBOOK", undefined), "");
+
+  assert.equal(freshFile("YOUTUBE", "https://media.example/a.mp4", "v1"), "https://media.example/a.mp4?x-visit=v1");
+  assert.equal(freshFile("YOUTUBE", "https://media.example/a.mp4?w=1", "v1"), "https://media.example/a.mp4?w=1&x-visit=v1");
+  for (const platform of ["FACEBOOK", undefined]) assert.equal(freshFile(platform, "https://other.example/a.jpg?Signature=1", "v1"), "https://other.example/a.jpg?Signature=1", "a signed address stays as it is");
 
   for (const [what, log, failed] of [
     ["Facebook published", { http_status: 200 }, false], ["YouTube wants the rest", { http_status: 308 }, false], ["YouTube has it", { http_status: 201, error_code: 0 }, false],
@@ -299,3 +304,160 @@ console.log("PASS: board drop times and hour rows");
   })().catch(error => { console.error(error); process.exitCode = 1; });
 }
 console.log("PASS: names, links, log lines and results of connecting for each platform");
+
+{
+  /** Runs a module of src/lib together with those it needs. */
+  const load = name => {
+    const context = { exports: {}, TextEncoder, require: id => load(path.basename(id)) };
+    vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, `../src/lib/${name}.ts`), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, context);
+    return context.exports;
+  };
+  const { optionLines, optionProblems, optionSections, optionsToSend, platformProblems, platformsOf, postName, readDraft, tidyOptions, withOptions, youtubePrivacies } = load("options");
+  const plain = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+
+  const page = { id: "page", platform: "FACEBOOK" }, tube = { id: "tube", platform: "YOUTUBE" }, second = { id: "second", platform: "YOUTUBE" };
+  assert.deepEqual(plain(platformsOf(["tube", "page", "second"], [page, tube, second])), ["YOUTUBE", "FACEBOOK"], "each platform once");
+  assert.deepEqual(plain(platformsOf(["tube"], [page], [{ id: "g", channels: [tube] }])), ["YOUTUBE"], "a channel known from its group only");
+  assert.deepEqual(plain(platformsOf(["old"], [{ id: "old" }])), ["FACEBOOK"], "an older API does not name the platform");
+  assert.deepEqual(plain(platformsOf([], [page])), []);
+
+  assert.deepEqual(plain(optionSections(["FACEBOOK"], {})), []);
+  assert.deepEqual(plain(optionSections(["FACEBOOK", "YOUTUBE"], {})), ["YOUTUBE"]);
+  assert.deepEqual(plain(optionSections([], { YOUTUBE: { title: "a" } })), ["YOUTUBE"], "a draft without a channel shows the options it has");
+  assert.deepEqual(plain(optionSections([], { YOUTUBE: {} })), ["YOUTUBE"], "the section stays while its last value is being replaced");
+
+  const own = { title: "Mở hộp", privacy: "unlisted", made_for_kids: false };
+  const stored = { YOUTUBE: own, TIKTOK: { mode: "inbox" } };
+  assert.deepEqual(plain(withOptions({}, "YOUTUBE", { made_for_kids: false })), { YOUTUBE: { made_for_kids: false } }, "no is an answer");
+  assert.deepEqual(plain(withOptions(stored, "YOUTUBE", { privacy: undefined, title: "" })), { YOUTUBE: { made_for_kids: false }, TIKTOK: { mode: "inbox" } });
+  assert.deepEqual(plain(withOptions({ YOUTUBE: { playlist: "x" } }, "YOUTUBE", { title: "a" })), { YOUTUBE: { playlist: "x", title: "a" } }, "a field this studio does not know stays");
+
+  assert.equal(optionsToSend(undefined, {}), undefined, "a post without options does not name them");
+  assert.equal(optionsToSend(undefined, { YOUTUBE: {} }), undefined);
+  assert.equal(optionsToSend({ YOUTUBE: {} }, {}), undefined);
+  assert.equal(optionsToSend(stored, { TIKTOK: { mode: "inbox" }, YOUTUBE: { made_for_kids: false, privacy: "unlisted", title: "Mở hộp" } }), undefined, "the order of the fields does not matter");
+  assert.equal(optionsToSend(stored, { ...stored, YOUTUBE: { ...own, title: " Mở \n hộp " } }), undefined, "the server would store the same title");
+  assert.deepEqual(plain(optionsToSend(stored, { ...stored, YOUTUBE: { ...own, privacy: "public" } })), { YOUTUBE: { ...own, privacy: "public" }, TIKTOK: { mode: "inbox" } }, "all options are sent, also those that are not shown");
+  assert.deepEqual(plain(optionsToSend({ YOUTUBE: own }, { YOUTUBE: {} })), {}, "none is a value of its own");
+  assert.deepEqual(plain(optionsToSend(undefined, { YOUTUBE: { title: "  Mở   hộp " } })), { YOUTUBE: { title: "Mở hộp" } });
+  assert.deepEqual(plain(tidyOptions(stored)), stored, "a library item gets what its form shows, although nothing in it has changed");
+  assert.deepEqual(plain(tidyOptions({ YOUTUBE: { title: " Mở \u0007 hộp " } })), { YOUTUBE: { title: "Mở hộp" } });
+  assert.deepEqual(plain(tidyOptions({ YOUTUBE: {} })), {}, "and none if it shows none");
+  assert.deepEqual(plain(tidyOptions({ YOUTUBE: { title: "  " } })), {}, "blanks are no title");
+  assert.deepEqual(plain(tidyOptions(undefined)), {});
+
+  process.env.TZ = "Asia/Ho_Chi_Minh";
+  const { changesFrom, changesLeft, endedBy, requestOf, saveResult } = load("edits");
+  const link = [{ content: "Link", attachments: [] }], open = { YOUTUBE: { ...own, privacy: "public" } };
+  const opened = { id: "p", status: "SCHEDULED", content: "Mô tả\n", media_type: "VIDEO", media_urls: ["a.mp4"], scheduled_at: "2027-02-03T03:00:00Z", platform_options: { YOUTUBE: own } };
+  const shown = { content: " Mô tả\n", mediaType: "VIDEO", urls: ["a.mp4"], scheduledAt: "2027-02-03T10:00", options: { YOUTUBE: own }, comments: link };
+  const changes = (form, post) => plain(changesFrom({ ...opened, ...post }, link, { ...shown, ...form }));
+  assert.deepEqual(changes({}), {}, "what is shown as it is stored is not sent");
+  assert.deepEqual(changes({ content: "Khác " }), { content: "Khác" });
+  assert.deepEqual(changes({ content: "" }), { content: "" }, "a video may lose its text");
+  assert.deepEqual(changes({ urls: ["b.mp4"] }), { media_type: "VIDEO", link_url: "", media_urls: ["b.mp4"] });
+  assert.deepEqual(changes({ mediaType: "REEL" }), { media_type: "REEL", link_url: "", media_urls: ["a.mp4"] });
+  assert.deepEqual(changes({ mediaType: "LINK", urls: ["https://a.example"] }), { media_type: "LINK", link_url: "https://a.example", media_urls: [] });
+  assert.deepEqual(changes({ mediaType: "LINK", urls: ["https://a.example"] }, { media_type: "LINK", link_url: "https://a.example", media_urls: null }), {});
+  assert.deepEqual(changes({ scheduledAt: "2027-02-05T10:00" }), { scheduled_at: "2027-02-05T03:00:00.000Z" });
+  assert.deepEqual(changes({ scheduledAt: "" }), {}, "no time is not a time");
+  assert.deepEqual(changes({ options: open }), { platform_options: open });
+  for (const comments of [[], [{ content: "Khác", attachments: [] }]]) assert.deepEqual(changes({ comments }), { comments });
+  assert.deepEqual(Object.keys(changesFrom(opened, link, { ...shown, comments: undefined })), [], "comments that could not be loaded stay as they are");
+
+  // After a save that failed: now is the post as the server has it, touched what this person has changed so far.
+  const left = (now, form, ...touched) => plain(changesLeft({ ...opened, ...now }, link, { ...shown, ...form }, Object.fromEntries(touched.map(field => [field, null]))));
+  assert.deepEqual(left({ platform_options: open }, {}, "platform_options"), { platform_options: { YOUTUBE: own } }, "it had arrived, and was taken back in the form");
+  assert.deepEqual(left({ platform_options: open }, { options: open }, "platform_options"), {}, "it had arrived");
+  assert.deepEqual(left({}, { options: open }, "platform_options"), { platform_options: open }, "it had not");
+  assert.deepEqual(left({ content: "Của đồng nghiệp", platform_options: open }, { scheduledAt: "2027-02-05T10:00" }, "scheduled_at"), { scheduled_at: "2027-02-05T03:00:00.000Z" }, "what somebody else has changed stays");
+  assert.deepEqual(left({ content: "Của đồng nghiệp" }, { content: "Của mình" }, "content"), { content: "Của mình" }, "unless this person has changed it too");
+
+  const request = (from, to, patch = {}) => requestOf({ status: from }, { status: to }, patch), text = { content: "Khác" };
+  for (const now of ["REJECTED", "SCHEDULED", "CANCELLED", "PUBLISHED"]) for (const patch of [{}, text]) assert.equal(request("REJECTED", now, patch), "submit", "a rejected post is submitted; what no longer fits is refused by the server");
+  assert.equal(request("REJECTED", "PENDING_APPROVAL"), "none", "the submission had arrived");
+  assert.equal(request("REJECTED", "PENDING_APPROVAL", text), "update");
+  for (const opened of ["SCHEDULED", "PENDING_APPROVAL", "FAILED"]) for (const now of [opened, "REJECTED", "CANCELLED"]) {
+    assert.equal(request(opened, now, text), "update", "a save never submits a post, not even one that was rejected meanwhile");
+    assert.equal(request(opened, now), "none", "the save had arrived");
+  }
+
+  const ended = (opened, now) => endedBy({ status: "SCHEDULED", ...opened }, now), before = "2027-01-01T03:00:00Z", refused = { status: "REJECTED", reviewed_at: "2027-01-02T03:00:00Z", rejection_note: "Sai giá" };
+  for (const opened of [{}, { reviewed_at: before }, { status: "PENDING_APPROVAL" }, { status: "FAILED" }, { ...refused, reviewed_at: before, rejection_note: "Sai chữ" }]) {
+    assert.equal(ended(opened, refused), "Bài bị từ chối: Sai giá", "who has the form open reads why, the second time as well");
+    assert.equal(ended(opened, { ...refused, rejection_note: undefined }), "Bài bị từ chối");
+  }
+  assert.equal(ended(refused, refused), "", "it was opened to be corrected");
+  for (const opened of [{}, refused, { status: "FAILED" }]) assert.equal(ended(opened, { ...refused, status: "CANCELLED" }), "Bài đã hủy");
+  for (const status of ["SCHEDULED", "PENDING_APPROVAL", "FAILED", "PUBLISHED", "PROCESSING"]) assert.equal(ended({}, { ...refused, status }), "", "the request finds out");
+
+  const told = (from, saved) => saveResult({ status: from }, saved), waits = { status: "FAILED", waiting_until: "2027-02-03T03:00:00Z" };
+  assert.equal(told("REJECTED", { status: "PENDING_APPROVAL" }), "Đã gửi bài vào hộp phê duyệt.");
+  assert.equal(told("SCHEDULED", { status: "PENDING_APPROVAL" }), "Đã lưu. Bài quay về chờ duyệt vì nội dung thay đổi.");
+  assert.equal(told("PENDING_APPROVAL", { status: "PENDING_APPROVAL" }), "Đã lưu thay đổi.");
+  assert.equal(told("SCHEDULED", { status: "SCHEDULED" }), "Đã lưu thay đổi.");
+  assert.equal(told("FAILED", { status: "SCHEDULED" }), "Đã đổi lịch; bài sẽ được thử đăng lại vào giờ mới.");
+  assert.equal(told("FAILED", { status: "FAILED" }), "Đã lưu. Bài vẫn ở trạng thái lỗi: đổi giờ hoặc bấm thử lại để đăng.");
+  assert.equal(told("SCHEDULED", { status: "FAILED" }), "Đã lưu. Bài vẫn ở trạng thái lỗi: đổi giờ hoặc bấm thử lại để đăng.", "it was due before the second click");
+  assert.equal(told("FAILED", waits), "Đã lưu thay đổi.", "PostPilot tries that one again by itself");
+  assert.equal(told("SCHEDULED", { status: "FAILED", publication_unconfirmed: true }), "Đã lưu thay đổi.", "nobody is sent to publish a post that may be out");
+  for (const status of ["PUBLISHED", "QUEUED", "PROCESSING", "AWAITING_PLATFORM"]) assert.equal(told("FAILED", { status }), "Đã lưu thay đổi.", "it was published meanwhile");
+
+  const video = { content: "Xem ngay", media_type: "VIDEO", media_urls: ["a.mp4"], platform_options: { YOUTUBE: own } };
+  const problems = (change, comments) => plain(platformProblems(["FACEBOOK", "YOUTUBE"], { ...video, ...change }, comments));
+  const title = text => ({ platform_options: { YOUTUBE: { ...own, title: text } } });
+  assert.deepEqual(problems({}), []);
+  assert.deepEqual(problems({ content: "", media_type: "REEL" }), [], "a description may be empty");
+  assert.deepEqual(plain(platformProblems(["FACEBOOK"], { content: "<", media_type: "NONE" })), [], "nothing changes for Facebook");
+  assert.deepEqual(plain(platformProblems(["YOUTUBE"], { content: "Chào", media_type: "NONE" })), ["Chưa có tiêu đề YouTube", "Chưa chọn chế độ hiển thị YouTube", "Chưa chọn video có dành cho trẻ em không", "YouTube cần đúng một video"], "all at once");
+  assert.deepEqual(problems(title("  ")), ["Chưa có tiêu đề YouTube"]);
+  assert.deepEqual(problems(title("ộ".repeat(100))), []);
+  assert.deepEqual(problems(title(`  ${"a".repeat(50)}   ${"b".repeat(49)} `)), [], "counted as it is stored");
+  assert.deepEqual(problems(title("a".repeat(101))), ["Tiêu đề YouTube dài quá 100 ký tự"]);
+  assert.deepEqual(problems(title("🎬".repeat(50))), []);
+  assert.deepEqual(problems(title("🎬".repeat(51))), ["Tiêu đề YouTube dài quá 100 ký tự"], "an emoji counts twice, as on the server");
+  for (const text of ["a > b", "a < b"]) assert.deepEqual(problems(title(text)), ["Tiêu đề YouTube có ký tự < hoặc >"]);
+  assert.deepEqual(problems({ content: "ộ".repeat(1666) + "ab" }), [], "5000 bytes");
+  assert.deepEqual(problems({ content: "ộ".repeat(1667) }), ["Phần mô tả YouTube dài quá 5000 byte"]);
+  for (const text of ["<3", ">3"]) assert.deepEqual(problems({ content: text }), ["Phần mô tả YouTube có ký tự < hoặc >"]);
+  assert.deepEqual(problems({ content: `\n ${"ộ".repeat(1666)}ab  \n` }), [], "measured as it is sent");
+  assert.deepEqual(problems({ media_urls: ["a.mp4", "cover.jpg"] }), ["YouTube cần đúng một video"]);
+  assert.deepEqual(problems({ media_type: "ALBUM" }), ["YouTube cần đúng một video"]);
+  for (const picture of ["a.jpg", "a.JPEG", "a.png?v=1", "a.webp", "a.gif"]) assert.deepEqual(problems({ media_urls: [picture] }), ["YouTube cần đúng một video"], "a picture that was turned into a video post");
+  assert.deepEqual(problems({ media_urls: ["https://now.example/a.gif.mov"] }), []);
+  assert.deepEqual(problems({ media_urls: null }), ["YouTube cần đúng một video"]);
+  assert.deepEqual(problems({ media_type: "LINK", media_urls: [] }), ["YouTube cần đúng một video", "YouTube không nhận link riêng, hãy để link trong nội dung"]);
+  assert.deepEqual(problems({}, true), ["YouTube không nhận bình luận tự động"]);
+
+  assert.deepEqual(plain(optionProblems({ YOUTUBE: { title: "a > b" + "c".repeat(100) } })), ["Tiêu đề YouTube dài quá 100 ký tự", "Tiêu đề YouTube có ký tự < hoặc >"], "not even a draft can have it");
+  for (const unfinished of [undefined, {}, { YOUTUBE: {} }, { YOUTUBE: { title: "a".repeat(100) } }]) assert.deepEqual(plain(optionProblems(unfinished)), [], "a draft may be unfinished");
+
+  const reads = [];
+  const drafted = change => id => { reads.push(id); return Promise.resolve({ id, ...video, ...change }); };
+  (async () => {
+    assert.equal(await readDraft(["FACEBOOK"], "a", drafted({})), null);
+    assert.deepEqual(reads, [], "nothing is read for Facebook");
+    assert.deepEqual(plain(await readDraft(["FACEBOOK", "YOUTUBE"], "a", drafted({}))), { draft: { id: "a", ...video }, missing: [] });
+    assert.deepEqual(plain((await readDraft(["YOUTUBE"], "a", drafted({ comments: [{ content: "Link" }] }))).missing), ["YouTube không nhận bình luận tự động"], "no list tells the comments");
+    assert.deepEqual(plain((await readDraft(["YOUTUBE"], "a", drafted({ comments: [], platform_options: {} }))).missing), ["Chưa có tiêu đề YouTube", "Chưa chọn chế độ hiển thị YouTube", "Chưa chọn video có dành cho trẻ em không"]);
+    assert.deepEqual(reads, ["a", "a", "a"]);
+  })().catch(error => { console.error(error); process.exitCode = 1; });
+
+  const lines = (platform, options) => optionLines(platform, options).map(line => `${line.label}: ${line.value}`);
+  assert.deepEqual(plain(lines("YOUTUBE", stored)), ["Tiêu đề YouTube: Mở hộp", "Chế độ hiển thị: Ai có link", "Dành cho trẻ em: Không", "Có cảnh giống thật do AI tạo hoặc đã chỉnh sửa: Không"]);
+  assert.deepEqual(plain(lines("YOUTUBE", { YOUTUBE: { privacy: "friends", made_for_kids: true, synthetic_media: true, tags: ["a"] } })), ["Tiêu đề YouTube: —", "Chế độ hiển thị: friends", "Dành cho trẻ em: Có", "Có cảnh giống thật do AI tạo hoặc đã chỉnh sửa: Có", "tags: [\"a\"]"], "what is missing or unknown is shown, not hidden");
+  assert.deepEqual(plain(lines("YOUTUBE", undefined)), ["Tiêu đề YouTube: —", "Chế độ hiển thị: —", "Dành cho trẻ em: —", "Có cảnh giống thật do AI tạo hoặc đã chỉnh sửa: Không"], "no answer is not a no");
+  assert.deepEqual(plain(youtubePrivacies), [{ value: "public", label: "Công khai" }, { value: "unlisted", label: "Ai có link" }, { value: "private", label: "Riêng tư" }], "the words of the form");
+  for (const { value, label } of youtubePrivacies) assert.equal(lines("YOUTUBE", { YOUTUBE: { privacy: value } })[1], `Chế độ hiển thị: ${label}`, "and of the approver");
+  assert.deepEqual(plain(lines("FACEBOOK", stored)), []);
+  assert.deepEqual(plain(lines(undefined, undefined)), []);
+  assert.deepEqual(plain(lines("TIKTOK", stored)), ["mode: inbox"]);
+
+  assert.equal(postName({ title: " Tên ", content: "Nội dung", media_type: "NONE" }), "Tên");
+  assert.equal(postName({ content: "Nội dung", media_type: "VIDEO", platform_options: { YOUTUBE: own } }), "Nội dung");
+  assert.equal(postName({ content: "  ", media_type: "VIDEO", platform_options: { YOUTUBE: own } }), "Mở hộp", "a video without a text has the name people know");
+  assert.equal(postName({ content: "", media_type: "VIDEO" }), "Video");
+  assert.equal(postName({ content: "", media_type: "?" }), "Bài viết");
+  assert.equal(selectSchedulePosts([post("tube", "2026-10-28T01:00:00Z", { content: "", platform_options: { YOUTUBE: own } })], { ...filters, range: "all", query: "MỞ HỘP" }).length, 1, "found by the name it is shown with");
+}
+console.log("PASS: options of a platform: what a form shows, checks and sends, and how a post is named");

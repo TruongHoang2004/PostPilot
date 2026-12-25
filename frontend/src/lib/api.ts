@@ -27,6 +27,7 @@ import {
   OrganizationInvitation,
   OrganizationMember,
   PlatformDescriptor,
+  PlatformOptions,
   PlatformType,
   Post,
   PublishLog,
@@ -75,6 +76,10 @@ function expireMatchingSession(token: string | null | undefined) {
   }
 }
 
+/** The refusal of a foreign file in the words of the studio: no form can tell whose file an address is. Other texts stay. */
+const inWords = (message: string): string =>
+  message.replace(/^(.+) only takes files uploaded to PostPilot(?: \(channel .*\))?$/, "$1 chỉ nhận tệp tải lên PostPilot.");
+
 async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
     if (res.status === 401) expireMatchingSession(responseTokens.get(res));
@@ -83,7 +88,7 @@ async function handleResponse<T>(res: Response): Promise<T> {
     let openPosts: number | undefined;                                 // posts of a channel that are on their way
     try {
       const data = await res.json();
-      if (data.error) errorMsg = data.error;
+      if (data.error) errorMsg = inWords(data.error);
       waitingUntil = data.waiting_until;
       reason = data.reason;
       openPosts = data.open_posts;
@@ -536,7 +541,8 @@ export const api = {
     return handleResponse<LibraryItem>(res);
   },
 
-  async updateLibraryItem(id: string, patch: LibraryInput): Promise<LibraryItem> {
+  /** The options are part of every update: a form that leaves them out would keep some that it no longer shows. */
+  async updateLibraryItem(id: string, patch: LibraryInput & Required<Pick<LibraryInput, "platform_options">>): Promise<LibraryItem> {
     const res = await fetchWithIdentity(`${API_BASE}/api/v1/library/${id}`, { method: "PATCH", headers: getHeaders({ "Content-Type": "application/json" }), body: JSON.stringify(patch) });
     return handleResponse<LibraryItem>(res);
   },
@@ -583,6 +589,7 @@ export const api = {
     link_url?: string;
     media_urls?: string[];
     comments?: CommentInput[];
+    platform_options?: PlatformOptions;
     scheduled_at?: string;
     publish_now?: boolean;
     submit_for_approval?: boolean;

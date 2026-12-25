@@ -29,6 +29,9 @@ export type TokenStatus = 'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'RATE_LIMITED' | 'W
 
 export type PlatformType = 'FACEBOOK' | 'YOUTUBE' | 'TIKTOK' | 'LINKEDIN' | 'TWITTER';
 
+/** What only one platform knows about a post, by platform, e.g. YouTube's title. A platform without options is left out. */
+export type PlatformOptions = Partial<Record<PlatformType, Record<string, unknown>>>;
+
 export interface ChannelConnection {
   id: string;
   platform: PlatformType;
@@ -128,6 +131,7 @@ export interface Post {
   link_url?: string;
   media_type: MediaType;
   media_urls?: string[] | null;
+  platform_options?: PlatformOptions;
   status: PostStatus;
   publication_unconfirmed?: boolean; // the post may be public although PostPilot could not confirm it
   publication_state?: 'NOT_CONFIRMED'; // waiting does not help any more: ask the platform again, or send the post again
@@ -391,6 +395,7 @@ export interface PostPatch {
   media_type?: MediaType;
   media_urls?: string[];
   comments?: CommentInput[];  // replaces every comment of the post when present
+  platform_options?: PlatformOptions; // replaces all options of the post when present
 }
 
 // Content library ("Kho nội dung") — reusable ready-made posts; archived_at = soft delete ("Đã đăng" section)
@@ -404,6 +409,7 @@ export interface LibraryItem {
   link_url?: string;
   media_type: MediaType;
   media_urls: string[];
+  platform_options?: PlatformOptions;
   publish_count: number;
   last_published_at?: string;
   archived_at?: string;
@@ -432,6 +438,7 @@ export interface LibraryInput {
   media_type?: MediaType;
   media_urls?: string[];
   comments?: CommentInput[];  // replaces every comment of the item when present
+  platform_options?: PlatformOptions; // replaces all options of the item when present
 }
 
 export interface LibraryScheduleRequest {

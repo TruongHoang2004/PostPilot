@@ -22,6 +22,14 @@ export function publicLink(platform: PlatformType | undefined, externalId?: stri
   return "";
 }
 
+/**
+ * A file as it is now, not as the browser or a cache has kept it: the worker publishes what is stored, so an approver has
+ * to see that. Only for platforms that take nothing but uploads to PostPilot; a post for Facebook may show a signed address
+ * of another site.
+ */
+export const freshFile = (platform: PlatformType | undefined, url: string, visit: string): string =>
+  (platform || "FACEBOOK") === "FACEBOOK" ? url : `${url}${url.includes("?") ? "&" : "?"}x-visit=${visit}`;
+
 /** A step of the log went wrong: no answer, or a refusal. Other numbers are normal, e.g. YouTube's 308 during an upload. */
 export const stepFailed = (log: Pick<PublishLog, "http_status" | "error_code">): boolean => !log.http_status || log.http_status >= 400 || Boolean(log.error_code);
 

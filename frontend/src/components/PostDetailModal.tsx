@@ -10,9 +10,10 @@ import { useOrg } from "@/context/OrgContext";
 import { Modal } from "./Modal";
 import { PostCommentList, toCommentViews } from "./PostCommentList";
 import { PostStatusBadge } from "./PostStatusBadge";
+import { PlatformOptionList } from "./PlatformOptionsFields";
 import { useDialog } from "@/context/DialogContext";
 import { AUTHOR_ROLES, clickResult, formatDayLong, formatTime, formatTimeAndDay, isActiveStatus, isEditable, isWaiting, lastError, mediaLabels, nextTryText, postStateLabel, SendAction, sendActions, showsError, willDeleteAfterPublish } from "@/lib/schedule";
-import { channelLabel, platformName, publicLink, stepFailed } from "@/lib/platforms";
+import { channelLabel, freshFile, platformName, publicLink, stepFailed } from "@/lib/platforms";
 
 interface PostDetailModalProps {
   channels: Channel[];
@@ -35,6 +36,7 @@ export function PostDetailModal({ postId, channels, refreshToken, onClose, onRef
   const [publishing, setPublishing] = useState(false);
   const [retryingComments, setRetryingComments] = useState(false);
   const [actionMessage, setActionMessage] = useState("");
+  const [visit] = useState(() => Date.now().toString(36));   // see freshFile
 
   useEffect(() => {
     if (!postId) return;
@@ -181,7 +183,7 @@ export function PostDetailModal({ postId, channels, refreshToken, onClose, onRef
   const actions = post && canPublish ? sendActions(post) : [];
   const editable = post && (isEditable(post) || post.status === "REJECTED");
   const cancellable = post && ["SCHEDULED", "FAILED"].includes(post.status);
-  const mediaUrls = post?.media_urls || [];
+  const mediaUrls = (post?.media_urls || []).map(url => freshFile(post?.platform, url, visit));
   const comments = toCommentViews(post?.comments);
   const pageName = post?.channel_name || "Kênh";
   const link = publicLink(post?.platform, post?.external_post_id);
@@ -221,6 +223,7 @@ export function PostDetailModal({ postId, channels, refreshToken, onClose, onRef
 
                   <p className="detail-content">{post.content || <span className="dispatch-muted">Không có văn bản</span>}</p>
                   {post.link_url && <a className="detail-link" href={post.link_url} target="_blank" rel="noreferrer">{post.link_url}</a>}
+                  <PlatformOptionList platform={post.platform} options={post.platform_options} />
                   {post.library_item_id && <p className="dispatch-note">Lên lịch từ Kho nội dung{willDeleteAfterPublish(post) ? " · sẽ xoá mềm sang mục Đã đăng sau khi đăng" : post.delete_after_publish && post.status === "PUBLISHED" ? " · đã được đặt xoá mềm sau khi đăng (xem mục Đã đăng của Kho nội dung)" : " · giữ lại trong Kho nội dung"}.</p>}
 
                   <section className="detail-comments" aria-labelledby="detail-comments-heading">

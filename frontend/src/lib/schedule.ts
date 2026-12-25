@@ -40,7 +40,7 @@ export function selectSchedulePosts(posts: Post[], filters: { date: string; rang
   return posts.filter(post => {
     if (filters.channel && post.channel_id !== filters.channel) return false;
     if (filters.status && post.status !== filters.status) return false;
-    if (query && !`${post.content} ${post.channel_name || ""} ${post.id}`.toLocaleLowerCase("vi-VN").includes(query)) return false;
+    if (query && !`${post.content} ${post.platform_options?.YOUTUBE?.title || ""} ${post.channel_name || ""} ${post.id}`.toLocaleLowerCase("vi-VN").includes(query)) return false;
     if (filters.range === "all") return true;
     const date = postDate(post);
     return date >= start && date < end;
@@ -90,10 +90,10 @@ export function clickResult(post: PostState, platform: string, resent: boolean):
   return resent ? "Chưa đăng lại được." : `${platform} vẫn chưa xác nhận.`;
 }
 /** Why the last attempt did not publish the post. */
-export function lastError(post: PostState & Pick<Post, "last_error_message">, platform: string): string {
+export function lastError(post: Pick<Post, "last_error_message">, platform: string): string {
   const stored = post.last_error_message || "";
-  if (post.publication_state !== "NOT_CONFIRMED") return stored;
-  return /^outcome unknown: not confirmed: ([\s\S]+)$/.exec(stored)?.[1] || `${platform} chưa xác nhận sau 24 giờ.`;
+  const unconfirmed = /^outcome unknown: not confirmed(?:: ([\s\S]+))?/.exec(stored);   // domain.NotConfirmed; a cancelled post keeps it, without the state
+  return unconfirmed ? unconfirmed[1] || `${platform} chưa xác nhận sau 24 giờ.` : stored;
 }
 export const AUTHOR_ROLES = ["MANAGER", "APPROVER", "EDITOR"];
 
