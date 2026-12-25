@@ -130,7 +130,7 @@ assert.equal(postTone({ status: "FAILED", publication_unconfirmed: true }), "war
 {
   // What the studio shows and offers for every state the API can report. "+" marks a button that sends the post again
   // although it may be public, "?" one that only goes through the queue.
-  const { isWaiting, lastError, nextTryText, sendActions } = moduleContext.exports;
+  const { isWaiting, lastError, nextTryText, postStateLine, sendActions, showsError } = moduleContext.exports;
   const waits = { waiting_until: "2026-12-26T08:01:00Z" }, open = { publication_unconfirmed: true };
   const buttons = state => sendActions(state).map(a => `${a.label}${a.resend ? "+" : ""}${a.sync ? "" : "?"}`).join(" | ");
   for (const [state, label, tone, edit, cancel, send] of [
@@ -139,6 +139,8 @@ assert.equal(postTone({ status: "FAILED", publication_unconfirmed: true }), "war
     [{ status: "SCHEDULED" }, "Đã lên lịch", "info", true, true, "Đưa vào hàng đợi? | Đăng ngay"],
     [{ status: "QUEUED" }, "Trong hàng đợi", "info", false, true, ""],
     [{ status: "QUEUED", ...open }, "Chưa rõ đã đăng hay chưa", "warning", false, true, ""],
+    [{ status: "QUEUED", ...open, publication_state: "NOT_CONFIRMED" }, "Chưa rõ đã đăng hay chưa", "warning", false, true, ""],
+    [{ status: "PROCESSING", publication_state: "NOT_CONFIRMED" }, "Đang đăng", "info", false, false, ""],
     [{ status: "PROCESSING" }, "Đang đăng", "info", false, false, ""],
     [{ status: "AWAITING_PLATFORM" }, "Nền tảng đang xử lý", "info", false, false, ""],
     [{ status: "PUBLISHED" }, "Đã đăng", "success", false, false, ""],
@@ -157,7 +159,16 @@ assert.equal(postTone({ status: "FAILED", publication_unconfirmed: true }), "war
     assert.equal(isCancellable(state), cancel, `${name} can be cancelled`);
     assert.equal(canUnschedule(state), cancel && !state.publication_unconfirmed, `${name} can be a draft again`);
     assert.equal(buttons(state), send, name);
+    for (const action of sendActions(state)) {
+      if (action.label === "Kiểm tra lại") assert.equal(action.question, undefined, "nothing is sent, so nothing is asked");
+      else assert.equal(action.question, action.resend ? "resend" : state.status === "FAILED" ? "retry" : "publish", `${name} asks before “${action.label}”`);
+    }
   }
+  assert.equal(postStateLine({ status: "FAILED", ...waits }), "Tạm hoãn · Thử lại lúc 15:01, 26/12");
+  assert.equal(postStateLine({ status: "FAILED" }), "Đăng thất bại");
+  const shown = (status, last_error_code, last_error_message = "x") => showsError({ status, last_error_code, last_error_message });
+  assert.ok(shown("FAILED", 0) && shown("FAILED", 429) && shown("QUEUED", 0) && shown("QUEUED", 32), "an attempt that went wrong");
+  assert.ok(!shown("QUEUED", 429) && !shown("PROCESSING", 429) && !shown("SCHEDULED", 0, ""), "a limit the post has only waited for");
   assert.equal(nextTryText({ status: "FAILED", ...waits }), "Thử lại lúc 15:01, 26/12");
   assert.equal(nextTryText({ status: "FAILED" }), "");
   assert.equal(isWaiting({ status: "FAILED" }), false);

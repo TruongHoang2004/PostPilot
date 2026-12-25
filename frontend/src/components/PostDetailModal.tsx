@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Post, PublishLog } from "@/lib/types";
 import { api } from "@/lib/api";
 import { formatDate } from "@/lib/utils";
@@ -11,18 +11,20 @@ import { Modal } from "./Modal";
 import { PostCommentList, toCommentViews } from "./PostCommentList";
 import { PostStatusBadge } from "./PostStatusBadge";
 import { useDialog } from "@/context/DialogContext";
-import { AUTHOR_ROLES, formatDayLong, formatTime, formatTimeAndDay, isEditable, isWaiting, lastError, mediaLabels, nextTryText, postStateLabel, SendAction, sendActions, willDeleteAfterPublish } from "@/lib/schedule";
+import { AUTHOR_ROLES, formatDayLong, formatTime, formatTimeAndDay, isActiveStatus, isEditable, isWaiting, lastError, mediaLabels, nextTryText, postStateLabel, SendAction, sendActions, showsError, willDeleteAfterPublish } from "@/lib/schedule";
 import { platformName } from "@/lib/platforms";
 
 interface PostDetailModalProps {
   postId: string | null;
+  /** Changes whenever the page renews its data: a post in flight changes without a click here. */
+  refreshToken: number;
   onClose: () => void;
   onRefresh: () => void;
   /** Opens the composer on this post. */
   onEdit: (post: Post) => void;
 }
 
-export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDetailModalProps) {
+export function PostDetailModal({ postId, refreshToken, onClose, onRefresh, onEdit }: PostDetailModalProps) {
   const { confirm, alert, toast } = useDialog();
   const { canManageOrg, channelRoles, currentOrg } = useOrg();
   const [loading, setLoading] = useState(true);
@@ -51,6 +53,19 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
       });
   }, [postId]);
 
+  const asked = useRef(0); // the newest question: an older answer never replaces a newer one
+  useEffect(() => {
+    if (!post || publishing || !isActiveStatus(post.status)) return;
+    const question = ++asked.current;
+    api.getPostDetail(post.id).then(data => {
+      if (question !== asked.current) return;
+      if (data.post.status !== post.status) setActionMessage(data.post.publication_state && data.post.status === "FAILED" ? `${platformName(data.post.platform)} vẫn chưa xác nhận.` : "");
+      setPost(data.post);
+      setLogs(data.publish_logs || []);
+    }).catch(() => { /* the next renewal asks again */ });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshToken]);
+
   if (!postId) return null;
 
   const copyLink = async () => {
@@ -58,12 +73,11 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
     catch { alert({ title: "Chưa sao chép được", message: "Trình duyệt không cho phép truy cập bộ nhớ tạm.", variant: "warning" }); }
   };
 
-  const handlePublishNow = async ({ sync, resend }: SendAction) => {
+  const handlePublishNow = async ({ sync, resend, question }: SendAction) => {
     if (!post) return;
-    const isRetry = post.status === "FAILED";
+    const isRetry = question === "retry";
     const platform = platformName(post.platform);
-    const onlyAsks = Boolean(post.publication_state) && !resend; // the platform is asked, and nothing is sent
-    const ok = onlyAsks || await confirm(resend ? {
+    const ok = !question || await confirm(question === "resend" ? {
       title: "Đăng lại",
       message: `Bài có thể đã lên ${platform}. Đăng lại?`,
       confirmText: "Đăng lại",
@@ -79,6 +93,7 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
     if (!ok) return;
 
     setPublishing(true);
+    asked.current++;
     try {
       await api.publishPostNow(post.id, sync, resend);
       const updated = await api.getPostDetail(post.id);
@@ -89,15 +104,17 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
     } catch (err: any) {
       // The attempt may have changed the post: without its new state the next click would ask the wrong question.
       const current = await api.getPostDetail(post.id).catch(() => null);
+      const now = current?.post;
       if (current) {
         setPost(current.post);
         setLogs(current.publish_logs || []);
         onRefresh();
       }
       if (err.waitingUntil) alert({ title: "Tạm hoãn", message: `Chưa đăng được: ${err.reason}. Thử lại sau ${formatTimeAndDay(new Date(err.waitingUntil))}.`, variant: "info" });
+      else if (now && isWaiting(now)) alert({ title: postStateLabel(now), message: `${nextTryText(now)}.`, variant: "info" });
       else alert({
-        title: current?.post.publication_unconfirmed ? postStateLabel(current.post) : "Lỗi khi đăng bài",
-        message: err.message || "Không xác định",
+        title: now?.publication_unconfirmed ? postStateLabel(now) : "Lỗi khi đăng bài",
+        message: now?.publication_state ? lastError(now, platform) : err.message || "Không xác định",
         variant: "danger",
       });
     } finally {
@@ -134,6 +151,7 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
     });
     if (!ok) return;
 
+    asked.current++;
     try {
       await api.cancelPost(post.id);
       const updated = await api.getPostDetail(post.id);
@@ -176,7 +194,7 @@ export function PostDetailModal({ postId, onClose, onRefresh, onEdit }: PostDeta
             : error ? <p className="dispatch-error" role="alert">{error}</p>
             : post && when ? <>
               {isWaiting(post) ? <div className="detail-alert info" role="status"><CalendarClock size={17} aria-hidden="true" /><div><strong>{postStateLabel(post)}</strong><p>{nextTryText(post)}</p></div></div>
-                : post.last_error_message && <div className="detail-alert" role="alert"><AlertCircle size={17} aria-hidden="true" /><div><strong>{post.publication_unconfirmed ? postStateLabel(post) : post.status === "FAILED" ? "Bài chưa đăng được" : "Lần đăng gần nhất gặp lỗi"}</strong><p>{lastError(post, platformName(post.platform))}</p></div></div>}
+                : showsError(post) && <div className="detail-alert" role="alert"><AlertCircle size={17} aria-hidden="true" /><div><strong>{post.publication_unconfirmed ? postStateLabel(post) : post.status === "FAILED" ? "Bài chưa đăng được" : "Lần đăng gần nhất gặp lỗi"}</strong><p>{lastError(post, platformName(post.platform))}</p></div></div>}
 
               <div className="detail-columns">
                 {mediaUrls.length > 0 && <div className={`detail-media ${mediaUrls.length > 1 ? "many" : ""}`}>

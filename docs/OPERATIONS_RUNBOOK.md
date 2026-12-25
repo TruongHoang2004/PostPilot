@@ -79,7 +79,7 @@ Worker tự phục hồi mỗi phút, không cần sửa tay trong database:
 | `PROCESSING`, tiến trình đăng đã chết, nền tảng đang giữ lần đăng (có publish handle) | 5 phút | Hẹn thử lại và tiếp tục đúng lần đăng đó, không cảnh báo; hết lượt thử thì như dòng trên |
 | `AWAITING_PLATFORM`, nền tảng chưa xong | 24 giờ | `FAILED`, chưa rõ kết quả, cảnh báo "chưa xác nhận sau 24 giờ" |
 | `QUEUED`, job bị mất | 10 phút | Đẩy lại job |
-| `QUEUED`, trễ hơn 24 giờ | 10 phút | `FAILED`, cảnh báo ở khâu "Hàng đợi"; chưa gửi gì, có thể đăng lại |
+| `QUEUED`, trễ hơn 24 giờ | 10 phút | `FAILED`, cảnh báo ở khâu "Hàng đợi"; chưa gửi gì, có thể đăng lại. Bài chỉ đang chờ hỏi lại nền tảng thì được đẩy lại job |
 
 Khi nhận "Chưa rõ đã đăng hay chưa": mở kênh và tìm bài. Bài **chưa** có thì bấm *Đăng lại* (hoặc `publish-now?resend=true`). Bài **đã** có thì huỷ bài trong PostPilot; huỷ không gỡ bài trên kênh. Nếu có nút *Kiểm tra lại*: nút đó chỉ hỏi nền tảng, không gửi gì; *Đăng lại* cũng hỏi trước và chỉ gửi bài mới khi nền tảng vẫn không xác nhận. Ai đã gửi lại hoặc huỷ: xem audit log (`POST_RESEND`, `POST_CANCEL`).
 
@@ -111,8 +111,8 @@ docker exec -it fbposter-redis redis-cli --scan --pattern 'postpilot:hold:*'
 
 Đã xử lý xong nguyên nhân (ví dụ được tăng hạn mức) mà không muốn chờ:
 
-* Một kênh: bấm *Đăng ngay* ở một bài của kênh đó.
-* Cả nền tảng: `DEL postpilot:hold:platform:<NỀN TẢNG>` trong Redis, rồi bấm *Đăng ngay*.
+* Một kênh: bấm *Thử lại ngay* ở từng bài đang tạm hoãn của kênh đó.
+* Cả nền tảng: `DEL postpilot:hold:platform:<NỀN TẢNG>` trong Redis, rồi bấm *Thử lại ngay* ở từng bài đang tạm hoãn.
 
 ## Worker không đọc được tệp đã tải lên
 

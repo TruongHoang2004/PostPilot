@@ -38,6 +38,11 @@ const api = sandbox.exports.api;
   assert.equal(api.getToken(), null, "current401 must end the expired session");
   assert.equal(events.length, 1);
 
+  api.setToken("held");
+  const held = api.publishPostNow("p");
+  pending.shift()(new Response('{"error":"the platform takes no further post","reason":"hết lượt hôm nay","waiting_until":"2026-12-26T08:01:00Z"}', {status:409}));
+  await assert.rejects(held, error => error.waitingUntil === "2026-12-26T08:01:00Z" && error.reason === "hết lượt hôm nay", "the refusal says why and until when");
+
   api.setToken("upload-old");
   const upload = api.uploadMedia(new Blob(["test"]));
   api.setToken("upload-new");
@@ -53,5 +58,5 @@ const api = sandbox.exports.api;
   const local=schedule.exports.toLocalInputValue(new Date(original));
   assert.equal(local,"2026-10-28T10:30");
   assert.equal(new Date(local).toISOString(),original,"unchanged schedule shifted timezone");
-  console.log("PASS: stale/current fetch401, stale upload401 and Vietnam schedule round trip");
+  console.log("PASS: stale/current fetch401, stale upload401, a platform that takes no post and Vietnam schedule round trip");
 })().catch(error => {console.error(error); process.exitCode=1;});

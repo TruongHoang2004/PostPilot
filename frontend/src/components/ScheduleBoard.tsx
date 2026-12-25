@@ -4,7 +4,7 @@ import { CSSProperties, DragEvent, KeyboardEvent, MouseEvent, useCallback, useEf
 import { Clock, Copy, ExternalLink, FileText, Link2, Pencil, Trash2, Undo2 } from "lucide-react";
 import { Channel, LibraryItem, MediaType, Post } from "@/lib/types";
 import { api } from "@/lib/api";
-import { boardHours, boardTime, canUnschedule, dateFromKey, formatDateTimeShort, formatTime, fromLocalInputValue, groupPostsByDay, isCancellable, isEditable, localDateKey, mediaLabels, monthGrid, postDate, postStateLabel, postTone, sameMonth, toLocalInputValue, weekDays, weekdayShort } from "@/lib/schedule";
+import { boardHours, boardTime, canUnschedule, dateFromKey, formatDateTimeShort, formatTime, fromLocalInputValue, groupPostsByDay, isCancellable, isEditable, localDateKey, mediaLabels, monthGrid, postDate, postStateLabel, postStateLine, postTone, sameMonth, toLocalInputValue, weekDays, weekdayShort } from "@/lib/schedule";
 import { platformName } from "@/lib/platforms";
 import { loadSchedulePrefs } from "@/lib/preferences";
 import { useDialog } from "@/context/DialogContext";
@@ -268,7 +268,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   };
   const postCard = (post: Post, size: "small" | "tall" | "wide", cell: Cell) => {
     const at = postDate(post);
-    const state = postStateLabel(post);
+    const state = postStateLine(post);
     const page = post.channel_name || channels.find(c => c.id === post.channel_id)?.name || "Fanpage";
     return card({ kind: "post", id: post.id }, postContent(post), `${formatTime(at)} · ${state}${size === "wide" ? ` · ${page}` : ""}`, postTone(post), isEditable(post) || canUnschedule(post), size, cell);
   };

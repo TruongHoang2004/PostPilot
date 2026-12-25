@@ -152,6 +152,6 @@ export function ScheduleView({ channels, refreshToken, onRefresh, onCompose, onO
     {range === "all" && hasMore && <div className="schedule-more"><button className="dispatch-button" onClick={() => load("append")} disabled={loading || appending} aria-busy={appending}>{appending ? "Đang tải…" : "Tải thêm bài cũ hơn"}</button></div>}
     <p className="schedule-result-note">{truncated ? `Có hơn ${MAX_POST_QUERY_LIMIT} bài trong khoảng này; hãy thu hẹp phạm vi hoặc lọc theo Fanpage.` : ""}</p>
     {scheduleDay && <LibrarySchedulerDialog key={scheduleDay} dateKey={scheduleDay} channels={channels} posts={posts} onClose={() => setScheduleDay(null)} onDone={refreshAfterSchedule} onOpenLibrary={() => { setScheduleDay(null); onOpenLibrary(); }} />}
-    {selectedId && <div className="dispatch-legacy"><PostDetailModal key={selectedId} postId={selectedId} onEdit={post => { setSelectedId(null); onEditPost(post); }} onClose={() => setSelectedId(null)} onRefresh={() => { onRefresh(); void load("background"); }} /></div>}
+    {selectedId && <div className="dispatch-legacy"><PostDetailModal key={selectedId} postId={selectedId} refreshToken={refreshToken} onEdit={post => { setSelectedId(null); onEditPost(post); }} onClose={() => setSelectedId(null)} onRefresh={() => { onRefresh(); void load("background"); }} /></div>}
   </section>;
 }

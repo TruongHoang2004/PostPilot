@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { useOrg } from "@/context/OrgContext";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useDialog } from "@/context/DialogContext";
+import { nextTryText } from "@/lib/schedule";
 import { PostStatusBadge } from "./PostStatusBadge";
 import {
   CheckCircle2,
@@ -288,7 +289,7 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
                     >
                       {isPending && <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-ping" />}
                       {post.status}
-                    </span> : <PostStatusBadge post={post} />}
+                    </span> : <><PostStatusBadge post={post} />{nextTryText(post) && <span className="text-xs text-slate-500">{nextTryText(post)}</span>}</>}
 
                     <span className="flex items-center gap-1 text-xs font-semibold text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700">
                       <Flag className="h-3 w-3 text-blue-500" />

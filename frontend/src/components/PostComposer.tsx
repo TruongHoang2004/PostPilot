@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Calendar, Clock, Eye, Save, Send, X } from "lucide-react";
 import { Channel, LibraryItem, MediaType, Post, PostPatch } from "@/lib/types";
 import { api } from "@/lib/api";
-import { fromLocalInputValue, isWaiting, postDate, toLocalInputValue, validateMedia } from "@/lib/schedule";
+import { fromLocalInputValue, isWaiting, nextTryText, postDate, toLocalInputValue, validateMedia } from "@/lib/schedule";
 import { loadSchedulePrefs, SchedulePrefs } from "@/lib/preferences";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
@@ -215,7 +215,7 @@ export function PostComposer({ channels, posts, onSuccess, edit, onClose }: Post
           : <TargetPicker channels={channels} channelGroups={channelGroups} value={target} onChange={setTarget} idPrefix={ids} />}
         {!libraryOnly && <>
           <div aria-label="Thời gian">
-            <SchedulePicker compact allowEmpty={!editPost} label={edit ? "Giờ đăng" : "Giờ đăng (tuỳ chọn)"} id={`${ids}-schedule`} value={scheduledAt} onChange={setScheduledAt} posts={otherPosts} channelIds={channelIds} prefs={prefs} />
+            <SchedulePicker compact allowEmpty={!editPost} label={edit ? "Giờ đăng" : "Giờ đăng (tuỳ chọn)"} id={`${ids}-schedule`} pastNote={editPost && scheduledAt === initialAt ? nextTryText(editPost) : undefined} value={scheduledAt} onChange={setScheduledAt} posts={otherPosts} channelIds={channelIds} prefs={prefs} />
           </div>
           {editPost && isEditorOnApprovalGroup && !["DRAFT", "PENDING_APPROVAL", "REJECTED"].includes(editPost.status) && <p className="dispatch-note">Đổi nội dung, tệp hoặc bình luận sẽ đưa bài về chờ duyệt; chỉ đổi giờ thì giữ nguyên.</p>}
           {!edit && <label className="check-item inline"><input type="checkbox" checked={alsoSave} onChange={e => setAlsoSave(e.target.checked)} /><span>Lưu bản sao vào Kho nội dung</span></label>}

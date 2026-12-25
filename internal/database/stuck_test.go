@@ -126,6 +126,43 @@ func (w *world) stuck(message string, unknown bool) *domain.Post {
 	return w.read(post.ID)
 }
 
+// The job of a question gets lost, days after the post was due: the platform is asked all the same. Any other post that
+// late is not published any more.
+func TestLateQuestionIsAsked(t *testing.T) {
+	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
+		for message, asked := range map[string]bool{
+			domain.NotConfirmedMessage:                   true,
+			domain.NotConfirmedBecause("refused (400)"):  true,
+			domain.RecoveredOpenMessage:                  false,
+			"outcome unknown: the run was interrupted":   false,
+			"no: " + domain.NotConfirmedMessage + " (7)": false,
+		} {
+			w := newWorld(t)
+			post := w.stuck(message, false)
+			w.age(72 * time.Hour)
+			due := w.read(post.ID).ScheduledAt
+			if _, err := w.store.QueuePost(w.ctx, post.ID, post.PublishRun, due); err != nil {
+				t.Fatal(err)
+			}
+			w.site.publish = isOut
+			w.age(9 * time.Minute)
+			w.tick(w.healthy())
+			if got := w.read(post.ID); got.Status != domain.PostStatusQueued || len(w.calls()) != 0 {
+				t.Fatalf("%s: touched after 9 minutes: %s", message, w.state(post.ID))
+			}
+			w.age(2 * time.Minute)
+			w.tick(w.healthy())
+			want, calls := domain.PostStatusFailed, []string(nil)
+			if asked {
+				want, calls = domain.PostStatusPublished, []string{"ask secret-1"}
+			}
+			if got := w.read(post.ID); got.Status != want || !slices.Equal(w.calls(), calls) {
+				t.Errorf("%s: %s after %q", message, w.state(post.ID), w.calls())
+			}
+		}
+	})
+}
+
 // A channel that was disconnected while the platform finished the post: connected again, the post becomes PUBLISHED, and
 // sending it again does not publish it twice.
 func TestDisconnectedForADay(t *testing.T) {

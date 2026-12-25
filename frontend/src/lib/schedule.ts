@@ -69,15 +69,21 @@ export const postStateLabel = (post: PostState) => isWaiting(post) ? "Tạm hoã
 /** Visual tone of a post by its state. */
 export const postTone = (post: PostState) => isWaiting(post) ? "info" : post.publication_unconfirmed ? "warning" : statusTone(post.status);
 
-export interface SendAction { label: string; sync: boolean; resend: boolean }
+/** question: what the person confirms first. Nothing is asked before a click that only has the platform asked. */
+export interface SendAction { label: string; sync: boolean; resend: boolean; question?: "publish" | "retry" | "resend" }
 /** What an approver can have done with a post now. The last action is the main one. */
 export function sendActions(post: PostState): SendAction[] {
   if (post.status !== "SCHEDULED" && post.status !== "FAILED") return [];
-  if (post.publication_state) return [{ label: "Đăng lại", sync: true, resend: true }, { label: "Kiểm tra lại", sync: true, resend: false }];
+  if (post.publication_state) return [{ label: "Đăng lại", sync: true, resend: true, question: "resend" }, { label: "Kiểm tra lại", sync: true, resend: false }];
   const resend = Boolean(post.publication_unconfirmed) && !isWaiting(post); // a waiting post goes on with its publication
-  const [queued, now] = resend ? ["Đăng lại qua hàng đợi", "Đăng lại"] : post.status === "FAILED" ? ["Thử lại qua hàng đợi", "Thử lại ngay"] : ["Đưa vào hàng đợi", "Đăng ngay"];
-  return [{ label: queued, sync: false, resend }, { label: now, sync: true, resend }];
+  const question = resend ? "resend" : post.status === "FAILED" ? "retry" : "publish";
+  const [queued, now] = { resend: ["Đăng lại qua hàng đợi", "Đăng lại"], retry: ["Thử lại qua hàng đợi", "Thử lại ngay"], publish: ["Đưa vào hàng đợi", "Đăng ngay"] }[question];
+  return [{ label: queued, sync: false, resend, question }, { label: now, sync: true, resend, question }];
 }
+const LIMITED = 429; // last_error_code of a post its platform has not taken because of a limit
+/** Something went wrong that people should know. A limit does not count once the next try has begun. */
+export const showsError = (post: Pick<Post, "status" | "last_error_code" | "last_error_message">) =>
+  Boolean(post.last_error_message) && (post.status === "FAILED" || post.last_error_code !== LIMITED);
 /** Why the last attempt did not publish the post. */
 export function lastError(post: PostState & Pick<Post, "last_error_message">, platform: string): string {
   const stored = post.last_error_message || "";
@@ -96,6 +102,8 @@ export const formatTime = (d: Date) => d.toLocaleTimeString(VI, { hour: "2-digit
 /** "15:01, 26/12". Browsers do not agree on how Vietnamese writes a day and a month. */
 export const formatTimeAndDay = (d: Date) => `${formatTime(d)}, ${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}`;
 export const nextTryText = (post: PostState) => post.waiting_until ? `Thử lại lúc ${formatTimeAndDay(new Date(post.waiting_until))}` : "";
+/** The state in one line, with the time a waiting post is tried again. */
+export const postStateLine = (post: PostState) => [postStateLabel(post), nextTryText(post)].filter(Boolean).join(" · ");
 
 /** Maps server note codes (ScheduleSlot.note_code, warning_codes) to UI text; falls back to the server string. */
 export function describeNote(code: string | undefined, value: number | undefined, fallback?: string): string {

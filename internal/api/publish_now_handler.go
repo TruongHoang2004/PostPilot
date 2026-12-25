@@ -52,8 +52,12 @@ func (s *Server) handlePublishPostNow(w http.ResponseWriter, r *http.Request) {
 	}
 	// A post that is QUEUED already keeps its run: its job may still be waiting, and only one of the two can start it.
 	if post.Status != domain.PostStatusQueued {
+		at := time.Now().UTC()
+		if post.MayGiveUp() && !anew {
+			at = post.ScheduledAt // the platform is only asked: people look for the post there by the time it was due
+		}
 		// The person has decided: a client that goes away now must not hide from the audit entry that the post is queued.
-		queued, err := s.store.QueuePost(context.WithoutCancel(ctx), post.ID, post.PublishRun, time.Now().UTC())
+		queued, err := s.store.QueuePost(context.WithoutCancel(ctx), post.ID, post.PublishRun, at)
 		if errors.Is(err, domain.ErrRunConflict) {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 			return

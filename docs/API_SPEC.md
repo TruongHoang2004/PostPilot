@@ -186,7 +186,7 @@ Xem chi tiết bài viết (`post`) và toàn bộ lịch sử `publish_logs` (`
 
 `post.publication_unconfirmed = true` nghĩa là yêu cầu đăng đã gửi đi nhưng không rõ bài đã công khai hay chưa. Bài như vậy không được tự thử lại, không sửa/đổi lịch/gỡ lịch được; chỉ có thể đăng lại với `resend=true` hoặc huỷ.
 
-`post.publication_state = "NOT_CONFIRMED"` nghĩa là nền tảng đang giữ lần đăng nhưng sau 24 giờ vẫn chưa xác nhận, hoặc từ chối trả lời. PostPilot không tự làm gì nữa: người có quyền duyệt cho hỏi lại (`publish-now`) hoặc đăng lại (`publish-now?resend=true`).
+`post.publication_state = "NOT_CONFIRMED"` nghĩa là nền tảng đang giữ lần đăng nhưng sau 24 giờ vẫn chưa xác nhận, hoặc từ chối trả lời. PostPilot không tự làm gì nữa: người có quyền duyệt cho hỏi lại (`publish-now`, bài giữ nguyên `scheduled_at`) hoặc đăng lại (`publish-now?resend=true`).
 
 `post.status = "AWAITING_PLATFORM"` nghĩa là nền tảng đã nhận đủ và còn đang xử lý. PostPilot tự hỏi lại tối đa 24 giờ. Trong lúc đó bài không sửa, gỡ lịch, huỷ hay đăng lại được (`409`).
 

@@ -109,16 +109,16 @@ const PublicationNotConfirmed PublicationState = "NOT_CONFIRMED"
 
 // The state is read from the last error, which a question that brings nothing new leaves as it is.
 const (
-	notConfirmed        = "outcome unknown: not confirmed"
-	NotConfirmedMessage = notConfirmed + " within 24 hours"
+	NotConfirmed        = "outcome unknown: not confirmed" // how it begins
+	NotConfirmedMessage = NotConfirmed + " within 24 hours"
 )
 
 // NotConfirmedBecause is the last error of a post whose platform refuses to say what became of the publication.
-func NotConfirmedBecause(refusal string) string { return notConfirmed + ": " + refusal }
+func NotConfirmedBecause(refusal string) string { return NotConfirmed + ": " + refusal }
 
 // PublicationState returns "" when there is nothing to add to the status.
 func (p *Post) PublicationState() PublicationState {
-	if p.HasPublishHandle() && !p.IsTerminal() && strings.HasPrefix(p.LastErrorMessage, notConfirmed) {
+	if p.HasPublishHandle() && !p.IsTerminal() && strings.HasPrefix(p.LastErrorMessage, NotConfirmed) {
 		return PublicationNotConfirmed
 	}
 	return ""

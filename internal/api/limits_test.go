@@ -181,6 +181,26 @@ func TestResendOfAnOpenPublication(t *testing.T) {
 	}
 }
 
+// A question sends nothing: the post keeps the time by which people look for it on the platform. Sent again, it is due now.
+func TestAskedPostKeepsItsTime(t *testing.T) {
+	for query, moved := range map[string]bool{"": false, "&resend=true": true} {
+		f, p := newLimitsFixture(t)
+		p.answer = domain.PublishResult{Pending: true}
+		post := f.post(t, domain.PostStatusScheduled)
+		f.publishNow(t, post.ID, "")
+		open := f.read(t, post.ID)
+		if err := f.store.MarkPostFailedOrRetry(f.ctx, open.ID, open.PublishRun, domain.RunFailure{NewRun: "ended", RetryCount: 1, Message: domain.NotConfirmedMessage}); err != nil {
+			t.Fatal(err)
+		}
+		due := f.read(t, post.ID).ScheduledAt
+		f.publishNow(t, post.ID, query)
+		after := f.read(t, post.ID)
+		if after.PublishRun == "ended" || !after.MayGiveUp() || after.ScheduledAt.Equal(due) == moved || moved && time.Since(after.ScheduledAt) > time.Minute {
+			t.Errorf("%q: due %s, before %s: %s", query, after.ScheduledAt, due, row(t, after))
+		}
+	}
+}
+
 // Clients see that a post waits, and until when, wherever they read it.
 func TestWaitingPostInAnswers(t *testing.T) {
 	f, _ := newLimitsFixture(t)

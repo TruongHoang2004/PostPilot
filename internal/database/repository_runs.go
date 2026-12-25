@@ -276,6 +276,8 @@ func (s *PostgresStore) RecoverRuns(ctx context.Context, ages domain.RecoveryAge
 		older = "updated_at < NOW() - $2::double precision * INTERVAL '1 second'"
 		dueAt = "GREATEST(scheduled_at, next_retry_at, reviewed_at)"
 		late  = "NOW() - $3::double precision * INTERVAL '1 second'"
+		// Post.MayGiveUp: its platform is only asked about the publication, and it is never too late for that.
+		asked = "(encrypted_publish_handle <> '' AND starts_with(last_error_message, $4))"
 	)
 	var recovered []domain.RecoveredPost
 	for _, step := range []struct {
@@ -295,13 +297,13 @@ func (s *PostgresStore) RecoverRuns(ctx context.Context, ages domain.RecoveryAge
 				THEN NOW() + (CASE p.retry_count + 1 WHEN 1 THEN $4 WHEN 2 THEN $5 ELSE $6 END)::double precision * INTERVAL '1 second' END,
 			 last_error_code = 0, last_error_message = $3`,
 			[]any{ages.Running.Seconds(), domain.RecoveredOpenMessage, domain.RetryDelay(1).Seconds(), domain.RetryDelay(2).Seconds(), domain.RetryDelay(3).Seconds()}},
-		{domain.RecoveredLate, "status = 'QUEUED' AND " + older + " AND " + dueAt + " < " + late,
+		{domain.RecoveredLate, "status = 'QUEUED' AND " + older + " AND " + dueAt + " < " + late + " AND NOT " + asked,
 			`status = 'FAILED', publish_run = gen_random_uuid()::text, next_retry_at = NULL,
-			 last_error_code = 0, last_error_message = CASE WHEN p.outcome_unknown OR p.encrypted_publish_handle <> '' THEN $5 ELSE $4 END`,
-			[]any{ages.Queued.Seconds(), ages.TooLate.Seconds(), domain.RecoveredLateMessage, domain.RecoveredLateUnknownMessage}},
-		{domain.RecoveredQueued, "status = 'QUEUED' AND " + older + " AND " + dueAt + " >= " + late,
+			 last_error_code = 0, last_error_message = CASE WHEN p.outcome_unknown OR p.encrypted_publish_handle <> '' THEN $6 ELSE $5 END`,
+			[]any{ages.Queued.Seconds(), ages.TooLate.Seconds(), domain.NotConfirmed, domain.RecoveredLateMessage, domain.RecoveredLateUnknownMessage}},
+		{domain.RecoveredQueued, "status = 'QUEUED' AND " + older + " AND (" + dueAt + " >= " + late + " OR " + asked + ")",
 			`publish_run = p.publish_run`,
-			[]any{ages.Queued.Seconds(), ages.TooLate.Seconds()}},
+			[]any{ages.Queued.Seconds(), ages.TooLate.Seconds(), domain.NotConfirmed}},
 	} {
 		posts, err := recoverStep(ctx, tx, orgID, step.where, step.set, step.args)
 		if err != nil {
@@ -591,7 +593,7 @@ func (m *InMemoryStore) RecoverRuns(ctx context.Context, ages domain.RecoveryAge
 		switch {
 		case p.Status == domain.PostStatusProcessing:
 			action = domain.RecoveredCut
-		case dueAt(p).Before(now.Add(-ages.TooLate)):
+		case dueAt(p).Before(now.Add(-ages.TooLate)) && !p.MayGiveUp():
 			action = domain.RecoveredLate
 		}
 		if taken[action]++; taken[action] > recoveryBatch {
