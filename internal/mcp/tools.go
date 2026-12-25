@@ -178,7 +178,7 @@ func commentList(desc string) map[string]any {
 
 // platformOptions describes what only one platform knows about a post. The fields are named in one place for every tool.
 func platformOptions(desc string) map[string]any {
-	return object(desc + " An object per platform id (list_channels shows the platform of a channel), for platforms that need more than the text. ASK THE USER for these values; never choose them yourself.")
+	return object(desc + " An object per platform id (list_channels shows the platform of a channel). YOUTUBE needs title (one line, max 100 characters), privacy (public, unlisted or private) and made_for_kids (true or false, a legal statement of the author); synthetic_media (true if realistic scenes were made or altered with AI) is optional. FACEBOOK takes none. ASK THE USER for these values; never choose them yourself.")
 }
 
 func postFields() map[string]any {

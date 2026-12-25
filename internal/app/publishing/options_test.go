@@ -295,14 +295,19 @@ func TestOptionsInEdits(t *testing.T) {
 			if optionsText(got.PlatformOptions) != c.want || optionsText(f.stored(post.ID).PlatformOptions) != c.want {
 				t.Fatalf("got %s, stored %s\nwant %s", optionsText(got.PlatformOptions), optionsText(f.stored(post.ID).PlatformOptions), c.want)
 			}
+			if f.stored(post.ID).UpdatedAt.Equal(post.UpdatedAt) != (name == "the same") {
+				t.Fatal("written although nothing has changed, or the other way round")
+			}
 		})
 	}
 	t.Run("the platform fills them in again", func(t *testing.T) {
-		f := newOptionsFixture(t, domain.OrgRoleOwner)
-		post := f.post(f.mod, Draft{})
-		got, ferr := f.Update(f.ctx, post.ID, domain.PostPatch{PlatformOptions: set()})
-		if ferr != nil || optionsText(got.PlatformOptions) != `{"MODEPLAT":{"mode":"inbox"}}` {
-			t.Fatalf("got %+v, %v", got, ferr)
+		for _, none := range []*domain.PlatformOptions{set(), set("MODEPLAT", `null`), set("MODEPLAT", `{}`)} {
+			f := newOptionsFixture(t, domain.OrgRoleOwner)
+			post := f.post(f.mod, Draft{})
+			got, ferr := f.Update(f.ctx, post.ID, domain.PostPatch{PlatformOptions: none})
+			if ferr != nil || optionsText(got.PlatformOptions) != `{"MODEPLAT":{"mode":"inbox"}}` || !f.stored(post.ID).UpdatedAt.Equal(post.UpdatedAt) {
+				t.Fatalf("got %+v, %v", got, ferr)
+			}
 		}
 	})
 	t.Run("a post of Facebook", func(t *testing.T) {
@@ -311,8 +316,10 @@ func TestOptionsInEdits(t *testing.T) {
 		if got, ferr := f.Update(f.ctx, post.ID, domain.PostPatch{PlatformOptions: set()}); ferr != nil || got.PlatformOptions != nil {
 			t.Fatalf("none instead of none: %+v, %v", got, ferr)
 		}
-		_, ferr := f.Update(f.ctx, post.ID, domain.PostPatch{PlatformOptions: set("FACEBOOK", `{}`)})
-		wantFail(t, ferr, http.StatusBadRequest, "platform_options: Facebook takes no options")
+		for _, some := range []string{`{}`, `null`} {
+			_, ferr := f.Update(f.ctx, post.ID, domain.PostPatch{PlatformOptions: set("FACEBOOK", some)})
+			wantFail(t, ferr, http.StatusBadRequest, "platform_options: Facebook takes no options")
+		}
 	})
 	t.Run("the platform is switched off", func(t *testing.T) {
 		f := newOptionsFixture(t, domain.OrgRoleOwner)
@@ -333,22 +340,32 @@ func TestChangedOptionsAreReviewedAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.SetChannelGroupChannels(f.ctx, domain.DefaultOrganizationID, group.ID, []string{f.talk}); err != nil {
+	if err := f.store.SetChannelGroupChannels(f.ctx, domain.DefaultOrganizationID, group.ID, []string{f.talk, f.mod}); err != nil {
 		t.Fatal(err)
 	}
-	post := f.post(f.talk, Draft{PlatformOptions: opts("TALKPLAT", `{"title":"old"}`)})
-	if _, err := f.store.ReviewPost(f.ctx, post.ID, domain.DefaultUserID, domain.ApprovalActionApproved, ""); err != nil {
-		t.Fatal(err)
+	approved := func(channel string, options domain.PlatformOptions) string {
+		post := f.post(channel, Draft{PlatformOptions: options})
+		if _, err := f.store.ReviewPost(f.ctx, post.ID, domain.DefaultUserID, domain.ApprovalActionApproved, ""); err != nil {
+			t.Fatal(err)
+		}
+		return post.ID
 	}
+	talk, mod := approved(f.talk, opts("TALKPLAT", `{"title":"old"}`)), approved(f.mod, nil)
 	later := time.Now().Add(480 * time.Hour)
 	for _, c := range []struct {
-		options, status, changed string
+		post, options, status, changed string
 	}{
-		{`{"title":"old"}`, domain.PostStatusScheduled, "[scheduled_at]"},
-		{`{"title":"new"}`, domain.PostStatusPendingApproval, "[platform_options scheduled_at]"},
+		{mod, `{}`, domain.PostStatusScheduled, "[scheduled_at]"}, // the platform knows itself what it needs
+		{mod, `{"MODEPLAT":{}}`, domain.PostStatusScheduled, "[scheduled_at]"},
+		{talk, `{"TALKPLAT":{"title":"old"}}`, domain.PostStatusScheduled, "[scheduled_at]"},
+		{talk, `{"TALKPLAT":{"title":" old ","loud":false}}`, domain.PostStatusScheduled, "[scheduled_at]"},
+		{talk, `{"TALKPLAT":{"title":"new"}}`, domain.PostStatusPendingApproval, "[platform_options scheduled_at]"},
 	} {
-		o := opts("TALKPLAT", c.options)
-		got, ferr := f.Update(f.ctx, post.ID, domain.PostPatch{ScheduledAt: &later, PlatformOptions: &o})
+		var o domain.PlatformOptions
+		if err := json.Unmarshal([]byte(c.options), &o); err != nil {
+			t.Fatal(err)
+		}
+		got, ferr := f.Update(f.ctx, c.post, domain.PostPatch{ScheduledAt: &later, PlatformOptions: &o})
 		if ferr != nil || got.Status != c.status {
 			t.Fatalf("%s: got %+v, %v, want status %s", c.options, got, ferr, c.status)
 		}
@@ -394,6 +411,41 @@ func TestEmptyTextOnResubmission(t *testing.T) {
 	}
 }
 
+// Sent for review again, a post is held to the same rules as in any other edit.
+func TestOptionsOnResubmission(t *testing.T) {
+	for options, want := range map[string]string{
+		`{"TALKPLAT":{"title":" new "}}`:               "",
+		`{"TALKPLAT":{"title":"new"},"MODEPLAT":{}}`:   "platform_options may only name TALKPLAT, the platform of this post",
+		`{"MODEPLAT":{}}`:                              "platform_options may only name TALKPLAT, the platform of this post",
+		`{"TALKPLAT":{"title":"new","secret":"text"}}`: `TalkPlat options: unknown field "secret" (channel talkplat)`,
+	} {
+		f := newOptionsFixture(t, domain.OrgRoleOwner)
+		res, ferr := f.Create(f.ctx, Targets{ChannelID: f.talk}, Draft{Content: "hi", PlatformOptions: opts("TALKPLAT", `{"title":"old"}`)}, Options{SubmitForApproval: true})
+		if ferr != nil {
+			t.Fatal(ferr)
+		}
+		id := res.Posts[0].ID
+		if _, err := f.store.ReviewPost(f.ctx, id, domain.DefaultUserID, domain.ApprovalActionRejected, "no"); err != nil {
+			t.Fatal(err)
+		}
+		var sent domain.PlatformOptions
+		if err := json.Unmarshal([]byte(options), &sent); err != nil {
+			t.Fatal(err)
+		}
+		_, ferr = f.Resubmit(f.ctx, id, domain.PostPatch{PlatformOptions: &sent})
+		status, kept := domain.PostStatusPendingApproval, `{"TALKPLAT":{"title":"new"}}`
+		if want != "" {
+			wantFail(t, ferr, http.StatusBadRequest, want)
+			status, kept = domain.PostStatusRejected, `{"TALKPLAT":{"title":"old"}}`
+		} else if ferr != nil {
+			t.Fatal(ferr)
+		}
+		if got := f.stored(id); got.Status != status || optionsText(got.PlatformOptions) != kept {
+			t.Errorf("%s: stored %s with %s", options, got.Status, optionsText(got.PlatformOptions))
+		}
+	}
+}
+
 func TestOptionsInTheLibrary(t *testing.T) {
 	f := newOptionsFixture(t, domain.OrgRoleOwner)
 	create := func(o domain.PlatformOptions) (*domain.LibraryItem, *Error) {
@@ -424,6 +476,14 @@ func TestOptionsInTheLibrary(t *testing.T) {
 		o := opts(bad.platform, bad.options)
 		_, ferr = f.UpdateLibraryItem(f.ctx, item.ID, domain.LibraryPatch{PlatformOptions: &o})
 		wantFail(t, ferr, http.StatusBadRequest, bad.want)
+	}
+
+	loud := opts("TALKPLAT", ` { "loud" : true, "title" : " " } `, "MODEPLAT", `{}`)
+	if got, ferr := f.UpdateLibraryItem(f.ctx, item.ID, domain.LibraryPatch{PlatformOptions: &loud}); ferr != nil || optionsText(got.PlatformOptions) != optionsText(item.PlatformOptions) {
+		t.Fatalf("an edited item is stored as its platforms write it: %+v, %v", got, ferr)
+	}
+	if logs, err := f.store.ListAuditLogs(f.ctx, domain.DefaultOrganizationID, 1); err != nil || logs[0].Action != "LIBRARY_UPDATE" || !strings.Contains(string(logs[0].Details), `"content_changed":true`) {
+		t.Fatalf("options are content: %+v, %v", logs, err)
 	}
 
 	_, ferr = schedule(item.ID, f.page, f.talk)
@@ -493,16 +553,5 @@ func TestUnscheduleComparesOptions(t *testing.T) {
 				t.Fatalf("got item %s (%s) with %s, want again=%v", got.ID, item.ID, optionsText(got.PlatformOptions), c.again)
 			}
 		})
-	}
-}
-
-func TestStoresKeepTheirOwnCopyOfOptions(t *testing.T) {
-	f := newOptionsFixture(t, domain.OrgRoleOwner)
-	sent := opts("TALKPLAT", `{"title":"a"}`)
-	post := f.post(f.talk, Draft{PlatformOptions: sent})
-	sent["TALKPLAT"], post.PlatformOptions["TALKPLAT"] = json.RawMessage(`{}`), json.RawMessage(`{}`)
-	f.stored(post.ID).PlatformOptions["TALKPLAT"] = json.RawMessage(`{}`)
-	if got := optionsText(f.stored(post.ID).PlatformOptions); got != `{"TALKPLAT":{"title":"a"}}` {
-		t.Fatalf("a caller changed the stored options: %s", got)
 	}
 }

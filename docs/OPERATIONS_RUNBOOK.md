@@ -133,34 +133,109 @@ Xem dòng log `uploaded files are read from the object storage` của worker: nh
 | Lý do, ở mọi kênh | Nghĩa là | Các bài |
 | --- | --- | --- |
 | không tìm thấy tệp của bài trong PostPilot | Worker đọc kho khác với API | Hỏng ngay lần đầu; sửa xong bấm *Thử lại ngay* từng bài |
-| chưa đọc được tệp của bài | Không kết nối được kho, kho từ chối khoá, hoặc ngừng gửi giữa chừng | Tự thử lại, tối đa 3 lần |
+| chưa đọc được tệp của bài | Không kết nối được kho, kho từ chối khoá, hoặc ngừng gửi giữa chừng. Log có `stored with a Content-Encoding`: tệp được tải lên kèm header đó, người duyệt có thể đã xem một video khác; tải tệp lên lại không kèm header | Tự thử lại, tối đa 3 lần |
 | PostPilot chưa cấu hình nơi lưu tệp | Worker thiếu biến môi trường của kho | Hỏng ngay lần đầu; sửa xong bấm *Thử lại ngay* từng bài |
 
-## Triển khai & rollback migration 000016 và 000017
+## YouTube
 
-**Triển khai**: chạy `migrate`, dừng worker cũ, rồi khởi động `api` và worker mới. Không chạy hai phiên bản worker cùng lúc: bản cũ không kiểm tra `publish_run`. Mỗi migration chờ khoá tối đa 5 giây; nếu bảng `posts` đang bận nó dừng mà không đổi gì, chạy lại là được. Cả hai chỉ thêm cột có giá trị mặc định và một index.
+YouTube bật khi cả API và worker có `YOUTUBE_CLIENT_ID` và `YOUTUBE_CLIENT_SECRET`. Chỉ điền một trong hai biến, hoặc cấu hình sai, thì log của tiến trình đó có dòng `YouTube is left out`; các nền tảng khác vẫn chạy. Khi khởi động, mỗi tiến trình ghi các nền tảng nó đã bật vào dòng `registered publishing platforms`: hai tiến trình phải giống nhau.
 
-**Rollback** về bản trước 000016. Bản cũ không tự phục hồi bài kẹt và không biết bài nào có thể đã công khai, nên làm đủ các bước theo thứ tự:
+| Biến | Tiến trình | Giá trị |
+| --- | --- | --- |
+| `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` | API, worker | Ứng dụng Google của PostPilot |
+| `YOUTUBE_REDIRECT_URI` | API | `https://postpilot.hexta.org/api/v1/auth/youtube/callback`, giống hệt địa chỉ khai ở Google |
+| `YOUTUBE_UPLOADS_PER_WORKSPACE` | API, worker | Số lượt tải lên mỗi workspace có trong một ngày, mặc định 20. Hai tiến trình phải dùng cùng một số |
+| `YOUTUBE_MAX_VIDEO_MB` | worker | Tệp lớn nhất, mặc định 2048 |
 
-1. Dừng `api` và mọi worker.
-2. Kết thúc các bài đang đăng dở; bản cũ không bao giờ lấy lại chúng:
+Trên k3s, API và worker cùng đọc secret `postpilot-env`.
+
+### Đăng ký ứng dụng Google
+
+1. Tạo một project trên Google Cloud chỉ dùng cho bản production. Bản chạy thử dùng project khác: quyền bị gỡ ở một bản sẽ mất ở mọi bản cùng project.
+2. Bật *YouTube Data API v3*.
+3. OAuth consent screen: loại *External*, scope `youtube.upload` và `youtube.readonly`, link tới trang Quyền riêng tư và Điều khoản. **Publish app** ("In production") trước khi kết nối kênh đầu tiên: ở "Testing" mọi kết nối hết hạn sau 7 ngày.
+4. Tạo OAuth client loại *Web application* với redirect URI ở bảng trên.
+5. Điền biến môi trường rồi khởi động lại API và worker.
+
+Khi Google chưa xác minh ứng dụng, người kết nối thấy cảnh báo của Google và tối đa 100 người kết nối được. YouTube cũng có thể khoá video ở chế độ Riêng tư; tin *Đã đăng* khi đó ghi rõ.
+
+Người từng cho một ứng dụng MCP truy cập là đồng ý khi PostPilot chỉ có Fanpage; quyền đó cũng dùng được cho kênh YouTube. Muốn mọi người đọc lại trang đồng ý và quyết định lại thì xoá các quyền đã cấp, một lần: sau khi bản có YouTube đã chạy và trước khi kết nối kênh đầu tiên. Ứng dụng MCP sẽ hỏi đăng nhập lại:
+
+```bash
+docker exec -it shared-postgres psql -U fbposter -d fb_autoposter -c 'DELETE FROM oauth_tokens;'
+```
+
+### Hạn mức
+
+Cả project có 100 lượt tải lên mỗi ngày, tính cả lượt bị từ chối, và bắt đầu lại lúc 0 giờ Pacific (14 hoặc 15 giờ Việt Nam). Với 20 lượt mỗi workspace, năm workspace dùng hết. Xin thêm: [form của YouTube](https://support.google.com/youtube/contact/yt_api_form), YouTube sẽ kiểm tra ứng dụng theo [Developer Policies](https://developers.google.com/youtube/terms/developer-policies).
+
+### Trước khi xin xác minh hoặc thêm hạn mức
+
+Ba trang pháp lý của studio mới chỉ nói về Facebook. Developer Policies yêu cầu thêm:
+
+* **Quyền riêng tư**: PostPilot dùng YouTube API Services; link tới [Chính sách quyền riêng tư của Google](http://www.google.com/policies/privacy); dữ liệu YouTube nào được lưu (mã và tên kênh, mã video, token đã mã hoá) và để làm gì; cách gỡ quyền ở [trang bảo mật của Google](https://security.google.com/settings/security/permissions).
+* **Điều khoản**: dùng PostPilot là đồng ý với [điều khoản của YouTube](https://www.youtube.com/t/terms).
+* **Xoá dữ liệu**: xong trong 7 ngày kể từ khi người dùng yêu cầu.
+
+Người dùng gỡ quyền ở phía Google thì kênh thành *Hết hạn* ở lượt kiểm tra token kế tiếp (mỗi 12 giờ). Không kết nối lại thì xoá kênh trong 30 ngày.
+
+### PostPilot báo gì, làm gì
+
+| Báo | Nghĩa là | Làm gì |
+| --- | --- | --- |
+| PostPilot chưa cấu hình YOUTUBE (trong studio: *no publisher adapter registered for platform YOUTUBE*) | Worker thiếu hai biến ở trên, còn API thì có | Điền biến cho worker, khởi động lại, rồi bấm *Thử lại ngay* từng bài |
+| PostPilot đã dùng hết lượt tải lên YouTube hôm nay | Hết hạn mức ngày của cả project | Không cần làm gì, bài tự đăng sau 0 giờ Pacific. Hay gặp thì xin thêm hạn mức |
+| workspace đã dùng hết lượt đăng YouTube hôm nay | Hết phần của workspace | Như trên, hoặc tăng `YOUTUBE_UPLOADS_PER_WORKSPACE` |
+| kênh đã đạt giới hạn tải lên của YouTube | Giới hạn riêng của kênh | PostPilot thử lại sau 4 giờ. Kênh mới nên xác minh số điện thoại với YouTube |
+| ứng dụng Google của PostPilot chưa bật YouTube Data API | Thiếu bước 2 ở trên | Bật API, rồi bấm *Thử lại ngay* từng bài |
+| Kênh thiếu quyền, cần kết nối lại YouTube | Người kết nối bỏ chọn một quyền | Kết nối lại, giữ mọi quyền |
+| tài khoản đang dùng một Kênh khác, cần kết nối lại YouTube | Tài khoản Google đã chuyển sang kênh khác | Kết nối lại, chọn đúng kênh |
+| YouTube chưa nhận đủ video | *Kiểm tra lại* gặp một lần tải lên dở dang; nó chỉ hỏi, không gửi nốt | *Đăng lại*: PostPilot gửi nốt phần còn thiếu, hoặc tải lại từ đầu nếu YouTube đã bỏ lần đó |
+| Mọi kênh hết hạn sau 7 ngày | Consent screen còn ở "Testing" | *Publish app*, rồi kết nối lại |
+| *Đã đăng*, YouTube đang để video ở chế độ Riêng tư | YouTube khoá video của ứng dụng chưa xác minh | Xin xác minh. Video đã đăng phải tự mở trong YouTube Studio |
+
+### Kiểm tra với kênh thật
+
+Làm một lần sau khi bật, với một kênh thử:
+
+1. Kết nối kênh.
+2. Đăng một video Riêng tư, chờ *Đã đăng*.
+3. Đăng một video *Ai có link*, xem YouTube có giữ chế độ đó không.
+4. Đăng một video dọc 20 giây, xem YouTube có xếp vào Shorts không.
+5. Đăng một tệp trên 100 MB.
+6. *Đăng ngay* từ studio.
+7. Đặt kênh mặc định khác cho tài khoản Google, bấm kiểm tra token: kênh phải thành *Hết hạn*.
+8. Ít nhất một ngày sau khi kết nối, xoá kênh trong PostPilot: PostPilot phải biến mất khỏi [trang bảo mật của Google](https://security.google.com/settings/security/permissions), và kênh thứ hai của cùng tài khoản vẫn phải đăng được.
+9. Kết nối lại chính tài khoản vừa xoá ngay sau đó; một giờ sau bấm *Kiểm tra*: kênh phải còn dùng được.
+
+## Triển khai & rollback các migration 000015 đến 000017, 000019 và 000020
+
+Các migration này chỉ thêm cột có giá trị mặc định và một index, không đọc và không đổi dữ liệu có sẵn. Từ 000016, mỗi migration chờ khoá tối đa 5 giây; bảng đang bận thì nó dừng mà không đổi gì, chạy lại là được.
+
+**Triển khai**: chạy `migrate`, dừng worker cũ, rồi khởi động `api` và worker mới. Không chạy hai phiên bản worker cùng lúc: bản cũ không kiểm tra `publish_run`.
+
+**Rollback** chỉ đổi image và giữ nguyên schema: bản cũ chạy được khi có thêm các cột này. Đừng chạy `migrate down`: mất refresh token, tuỳ chọn YouTube của bài và thông tin bài nào có thể đã công khai. Bản cũ không tự phục hồi bài kẹt, không biết bài nào có thể đã công khai và không đăng được YouTube, nên làm đủ các bước theo thứ tự:
+
+1. Gỡ lịch hoặc huỷ các bài YouTube đang chờ. Bản cũ sẽ báo hỏng từng bài khi tới giờ:
+   ```sql
+   SELECT p.id, p.status, p.scheduled_at FROM posts p JOIN channels c ON c.id = p.channel_id
+   WHERE c.platform = 'YOUTUBE' AND (p.status IN ('SCHEDULED', 'QUEUED') OR (p.status = 'FAILED' AND p.next_retry_at IS NOT NULL));
+   ```
+2. Dừng `api` và mọi worker.
+3. Kết thúc các lần đăng dở. Bản cũ hoặc không bao giờ lấy lại chúng, hoặc sẽ đăng lại từ đầu:
    ```sql
    UPDATE posts SET status = 'FAILED', next_retry_at = NULL, outcome_unknown = TRUE, publish_run = gen_random_uuid()::text,
-          last_error_message = 'outcome unknown: the run was interrupted'
-   WHERE status = 'PROCESSING';
+          last_error_code = 0, last_error_message = 'outcome unknown: not confirmed (stopped for a rollback)'
+   WHERE status IN ('PROCESSING', 'AWAITING_PLATFORM')
+      OR (encrypted_publish_handle <> '' AND status NOT IN ('PUBLISHED', 'CANCELLED'));
    ```
-3. Kiểm tra trên kênh các bài có thể đã công khai. Bản cũ cho sửa và đăng lại chúng mà không hỏi, nên bài **đã** có trên kênh thì chuyển `CANCELLED`:
+4. Kiểm tra trên kênh các bài có thể đã công khai. Bản cũ cho sửa và đăng lại chúng mà không hỏi, nên bài **đã** có trên kênh thì chuyển `CANCELLED`:
    ```sql
    SELECT id, channel_id, status, last_error_message FROM posts
    WHERE (outcome_unknown OR encrypted_publish_handle <> '') AND status NOT IN ('PUBLISHED', 'CANCELLED');
    ```
-4. Xoá các hàng đợi Redis: `DEL postpilot:queue:fast postpilot:queue:heavy postpilot:queue:upload`. Bản cũ không đọc hàng đợi thứ ba.
-5. Lùi schema **bằng image mới**, trước khi đổi `BACKEND_IMAGE`. Mỗi lần `migrate down` lùi một migration, số lớn nhất trước: lần đầu 000018, lần hai 000017, lần ba 000016; xem lại bằng `migrate status`. Image cũ không biết 000016 và 000017 nên sẽ lùi nhầm migration khác và mất dữ liệu.
-   - 000018: mất các ticket upload đang mở. Bản cũ nào có migration này thì tạo lại bảng khi chạy `migrate`.
-   - 000017: mọi bài còn lần đăng đang mở chuyển thành `FAILED`, chưa rõ kết quả, không tự thử lại.
-   - 000016: mất thông tin bài nào có thể đã công khai.
-   - Bỏ qua bước này cũng được khi không có bài nào ở `AWAITING_PLATFORM` hoặc còn publish handle (Facebook không tạo ra bài như vậy): bản cũ chạy được trên schema mới.
-6. Trả các bài đang chờ về lịch; job của chúng đã bị xoá ở bước 4:
+5. Xoá các hàng đợi Redis: `DEL postpilot:queue:fast postpilot:queue:heavy postpilot:queue:upload`. Bản cũ không đọc hàng đợi thứ ba.
+6. Trả các bài đang chờ về lịch; job của chúng đã bị xoá ở bước 5:
    ```sql
    UPDATE posts SET status = 'SCHEDULED' WHERE status = 'QUEUED';
    ```

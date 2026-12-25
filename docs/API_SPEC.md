@@ -34,8 +34,12 @@ curl -s http://localhost:8080/api/v1/stats
 ### `GET /api/v1/platforms`
 Liệt kê các nền tảng server này đăng bài được và khả năng của từng nền tảng. Cần đăng nhập; mọi vai trò trong workspace đều xem được.
 ```json
-{"platforms": [{"platform": "FACEBOOK", "display_name": "Facebook", "account_noun": "Page", "media_types": ["NONE", "LINK", "IMAGE", "ALBUM", "VIDEO", "REEL"], "comments": true}]}
+{"platforms": [
+  {"platform": "FACEBOOK", "display_name": "Facebook", "account_noun": "Page", "media_types": ["NONE", "LINK", "IMAGE", "ALBUM", "VIDEO", "REEL"], "comments": true},
+  {"platform": "YOUTUBE", "display_name": "YouTube", "account_noun": "Kênh", "media_types": ["VIDEO", "REEL"], "comments": false, "own_media_only": true}
+]}
 ```
+YouTube chỉ có khi server được cấu hình ứng dụng Google (xem mục *YouTube* trong [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md)).
 
 `own_media_only: true` (chỉ có khi đúng) nghĩa là nền tảng chỉ nhận tệp đã tải lên PostPilot: mọi `media_urls` phải là `public_url` của một tệp trong workspace, nếu không server trả `400`.
 
@@ -98,7 +102,7 @@ curl -X POST http://localhost:8080/api/v1/auth/facebook/exchange-token \
 ```
 
 ### `GET /api/v1/auth/{platform}/login` & `GET /api/v1/auth/{platform}/callback`
-Kết nối tài khoản của một nền tảng qua OAuth2. `{platform}` là mã nền tảng viết thường; hiện có `facebook` (đồng bộ toàn bộ Fanpage vào bảng `channels`). Nền tảng chưa hỗ trợ trả `404 {"error":"unknown platform"}`.
+Kết nối tài khoản của một nền tảng qua OAuth2. `{platform}` là mã nền tảng viết thường; hiện có `facebook` (đồng bộ toàn bộ Fanpage vào bảng `channels`) và `youtube` (mỗi lần một kênh, là kênh được chọn trên trang của Google). Nền tảng chưa hỗ trợ trả `404 {"error":"unknown platform"}`.
 - `login` cần quyền OWNER/ADMIN, trả `oauth_login_url` và đặt cookie gắn lần kết nối với trình duyệt.
 - `callback` là đường dẫn công khai mà nền tảng chuyển trình duyệt về; nó kiểm tra cookie, state đã ký (đúng nền tảng, đúng mục đích), state chỉ dùng một lần và quyền của người dùng. Callback của Facebook (`/api/v1/auth/facebook/callback`) cũng phục vụ đăng nhập và liên kết tài khoản Facebook.
 
@@ -118,6 +122,25 @@ Hỗ trợ 6 định dạng `media_type` (`internal/domain/media.go`):
 * `REEL`: Bài viết Video ngắn / Reels 9:16 (`media_urls: ["https://.../reel.mp4"]`) -> `HEAVY` queue.
 
 Dạng phản hồi của `POST /api/v1/posts`: trả **một đối tượng Post** khi chỉ giải quyết được một Fanpage (`channel_id`, hoặc `channel_ids` có một phần tử); trả **bao `{batch_id, count, posts}`** (lô `kind = FANOUT`) khi có từ hai Fanpage hoặc dùng `channel_group_id` (kể cả nhóm chỉ có một Fanpage). Bản trước luôn trả bao khi gửi `channel_ids`.
+
+### `platform_options`: tuỳ chọn riêng của nền tảng
+Một object có khoá là mã nền tảng (viết hoa). `POST /api/v1/posts`, từng item của `POST /api/v1/posts/bulk` và `/bulk/preview`, `PATCH /api/v1/posts/{id}` và bài soạn sẵn đều nhận trường này; bài đăng và bài soạn sẵn trả lại nó khi có. Facebook không có tuỳ chọn nào.
+```json
+{"platform_options": {"YOUTUBE": {"title": "Ba món ngon cuối tuần", "privacy": "unlisted", "made_for_kids": false, "synthetic_media": false}}}
+```
+| `YOUTUBE` | Giá trị |
+| --- | --- |
+| `title` | Bắt buộc. Một dòng, tối đa 100 ký tự, không có `<` `>` |
+| `privacy` | Bắt buộc: `public`, `unlisted` hoặc `private` |
+| `made_for_kids` | Bắt buộc: `true` hoặc `false`. Đây là lời khai của người đăng với YouTube nên không có giá trị mặc định |
+| `synthetic_media` | `true` khi video có cảnh giống thật do AI tạo hoặc đã chỉnh sửa. Không gửi là `false` |
+
+Với YouTube, `content` là phần mô tả: có thể để trống, tối đa 5000 byte, không có `<` `>`. Bài cần đúng một video đã tải lên PostPilot và không có `link_url`.
+
+- Bài gửi tới nhiều nền tảng: mỗi bài chỉ giữ tuỳ chọn của nền tảng mình.
+- `400` và không ghi gì: nền tảng không hỗ trợ hoặc không có tuỳ chọn, trường lạ, giá trị sai, hoặc bài thiếu trường bắt buộc của một kênh đích. Tối đa 16 KiB mỗi nền tảng.
+- Bài soạn sẵn là bản nháp nên được thiếu trường; đủ hay chưa được kiểm tra khi lên lịch.
+- Khi sửa, gửi `platform_options` là thay toàn bộ, không gửi là giữ nguyên. EDITOR đổi tuỳ chọn của bài thuộc nhóm bắt buộc duyệt thì bài về `PENDING_APPROVAL`, như khi đổi nội dung.
 
 ### `POST /api/v1/posts` (Hẹn giờ đăng Album nhiều ảnh)
 ```bash
@@ -178,7 +201,7 @@ curl -X POST http://localhost:8080/api/v1/posts/bulk \
 Phản hồi `201`: `{ "batch_id", "batch": {...}, "name", "count", "posts": [...], "schedule": [{"index", "scheduled_at", "explicit", "note"}] }`. `preview` trả `200`: `{ "schedule", "warnings", "channels", "schedule_plan", "post_count" }`.
 
 ### `PATCH /api/v1/posts/{id}` (Sửa nội dung / đổi lịch)
-Chỉ áp dụng cho bài `DRAFT`, `SCHEDULED`, `PENDING_APPROVAL`, `FAILED`. Bài `FAILED` chỉ quay về `SCHEDULED` (reset số lần thử) khi gửi `scheduled_at` mới; sửa mỗi nội dung thì vẫn `FAILED`. Các trường tuỳ chọn: `scheduled_at`, `content`, `link_url`, `media_type`, `media_urls`, `comments` (thay toàn bộ bình luận tự động của bài; `[]` là xoá hết; không gửi thì giữ nguyên). **Bảo toàn phê duyệt**: EDITOR (không phải OWNER/ADMIN) sửa nội dung/link/media/bình luận của bài trên Fanpage thuộc nhóm bắt buộc duyệt sẽ đưa bài về `PENDING_APPROVAL` và xoá quyết định duyệt cũ; chỉ đổi `scheduled_at` thì giữ nguyên. Bài `DRAFT` không bị chuyển về chờ duyệt khi sửa. `scheduled_at` mới không được kiểm tra trùng lịch hay đã qua (giao diện chỉ cảnh báo); giờ đã qua sẽ được đăng ở lượt quét kế tiếp. Trả `409` nếu bài đã ở trạng thái không sửa được (kể cả khi worker vừa nhận bài), `409` nếu bài chưa rõ đã đăng hay chưa (`publication_unconfirmed`), `403` nếu không có quyền tạo bài trên Fanpage đó, `503` nếu không kiểm tra được quy tắc duyệt.
+Chỉ áp dụng cho bài `DRAFT`, `SCHEDULED`, `PENDING_APPROVAL`, `FAILED`. Bài `FAILED` chỉ quay về `SCHEDULED` (reset số lần thử) khi gửi `scheduled_at` mới; sửa mỗi nội dung thì vẫn `FAILED`. Các trường tuỳ chọn: `scheduled_at`, `content`, `link_url`, `media_type`, `media_urls`, `comments` (thay toàn bộ bình luận tự động của bài; `[]` là xoá hết; không gửi thì giữ nguyên), `platform_options` (chỉ nền tảng của bài). **Bảo toàn phê duyệt**: EDITOR (không phải OWNER/ADMIN) sửa nội dung/link/media/bình luận/tuỳ chọn của bài trên Fanpage thuộc nhóm bắt buộc duyệt sẽ đưa bài về `PENDING_APPROVAL` và xoá quyết định duyệt cũ; chỉ đổi `scheduled_at` thì giữ nguyên. Bài `DRAFT` không bị chuyển về chờ duyệt khi sửa. `scheduled_at` mới không được kiểm tra trùng lịch hay đã qua (giao diện chỉ cảnh báo); giờ đã qua sẽ được đăng ở lượt quét kế tiếp. Trả `409` nếu bài đã ở trạng thái không sửa được (kể cả khi worker vừa nhận bài), `409` nếu bài chưa rõ đã đăng hay chưa (`publication_unconfirmed`), `403` nếu không có quyền tạo bài trên Fanpage đó, `503` nếu không kiểm tra được quy tắc duyệt.
 ```bash
 curl -X PATCH http://localhost:8080/api/v1/posts/<POST_UUID> -H "Content-Type: application/json" \
   -d '{"scheduled_at": "2026-12-05T02:30:00Z", "content": "Nội dung đã sửa"}'
@@ -231,8 +254,8 @@ Bài soạn sẵn là nội dung dùng lại được, gắn tuỳ chọn với 
 
 | Endpoint | Mô tả |
 | --- | --- |
-| `GET /api/v1/library?archived=&channel_id=&q=&limit=&offset=` | `archived=false` (mặc định) = mục **Bài soạn sẵn**; `archived=true` = mục **Đã đăng** (xoá mềm). `limit` ≤ 100. Trả `{items, limit, offset, has_more}`. |
-| `POST /api/v1/library` | Tạo: `{title, channel_id?, content, link_url, media_type, media_urls}` (cùng luật nội dung như bài đăng). `201`. |
+| `GET /api/v1/library?archived=&channel_id=&q=&limit=&offset=` | `archived=false` (mặc định) = mục **Bài soạn sẵn**; `archived=true` = mục **Đã đăng** (xoá mềm). `q` tìm trong tiêu đề, nội dung và tiêu đề YouTube. `limit` ≤ 100. Trả `{items, limit, offset, has_more}`. |
+| `POST /api/v1/library` | Tạo: `{title, channel_id?, content, link_url, media_type, media_urls, platform_options?}` (cùng luật nội dung như bài đăng). `201`. |
 | `GET /api/v1/library/{id}` | Chi tiết. |
 | `PATCH /api/v1/library/{id}` | Sửa các trường gửi lên; mục đã xoá mềm trả `409`. `channel_id: ""` bỏ gắn Fanpage. |
 | `DELETE /api/v1/library/{id}` | Xoá **vĩnh viễn**. Các bài đã lên lịch từ mục này vẫn được giữ (`library_item_id` về rỗng). |

@@ -70,6 +70,8 @@ PostPilot/
     │   └── ai/gemini.go               # Tích hợp Google Gemini API tự động viết nội dung bài đăng
     ├── platform/                      # Secondary Platform Adapters thực thi domain.PublisherPort & ConnectorPort
     │   ├── registry.go                # Đăng ký mọi adapter nền tảng (BuildFromConfig)
+    │   ├── rest/                      # HTTP client dùng chung cho các adapter mới
+    │   ├── youtube/                   # YouTube Platform Adapter (YouTube Data API v3)
     │   └── facebook/                  # Facebook Platform Adapter
     │       ├── adapter.go             # PublisherAdapter cầu nối giữa Core Domain và Meta Graph API
     │       ├── client.go              # HTTP Client gọi Meta Graph API v20.0 & đọc Header X-Page-Usage

@@ -82,11 +82,14 @@ func (s *Service) editedOptions(post *domain.Post, patch *domain.PostPatch) *Err
 		patch.PlatformOptions = nil
 		return nil
 	}
-	if !sent {
-		return nil
+	rules, ferr := s.optionRules(platform)
+	if ferr != nil {
+		return ferr
 	}
-	_, ferr := s.optionRules(platform)
-	return ferr
+	if normal, err := rules.NormalizeOptions(raw); err == nil && domain.SameOptions(normal, was) {
+		patch.PlatformOptions = nil // written differently only: with a space after the title, or left to the platform to fill in
+	}
+	return nil
 }
 
 // sameOptions reports whether a library item would give the post the options it has.

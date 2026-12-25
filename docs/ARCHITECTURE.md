@@ -39,6 +39,8 @@ PostPilot/
 │   │   └── ui_dashboard.go             # Embedded HTML Dashboard
 │   ├── platform/                       # SECONDARY ADAPTERS
 │   │   ├── registry.go                 # BuildFromConfig: đăng ký mọi adapter nền tảng
+│   │   ├── rest/                       # HTTP client dùng chung cho các adapter mới: không redirect, không lộ địa chỉ trong lỗi
+│   │   ├── youtube/                    # YouTube Data API v3: kết nối kênh, tải video theo phiên; youtubetest = YouTube giả cho test
 │   │   └── facebook/                   # Meta Graph API v20.0 implementing PublisherPort & ConnectorPort
 │   │       ├── adapter.go              # PublisherAdapter (implements domain.PublisherPort)
 │   │       ├── connector.go            # Kết nối Page (implements domain.ConnectorPort)
@@ -333,7 +335,7 @@ stateDiagram-v2
   - `QUEUED` quá 10 phút và trễ hơn 24 giờ → `FAILED`, có cảnh báo. Chưa gửi gì nên vẫn sửa và đăng lại được. Bài chỉ chờ hỏi lại nền tảng (`NOT_CONFIRMED`) thì vẫn được đẩy lại job.
 - **Chưa rõ kết quả** (`posts.outcome_unknown`, trả ra API là `publication_unconfirmed`). Yêu cầu đăng đã gửi đi nhưng không có câu trả lời rõ ràng, nên bài có thể đã công khai. Hệ thống không tự thử lại; không sửa, đổi lịch hay gỡ lịch được. Người có quyền duyệt kiểm tra trên kênh rồi đăng lại bằng `resend=true`, hoặc huỷ bài.
 - **Nền tảng hoàn tất sau** (TikTok, YouTube). Bài ở `AWAITING_PLATFORM` không sửa, huỷ hay đăng lại được. Vòng hỏi lại ([`internal/worker/polling.go`](../internal/worker/polling.go)) chạy ở worker mỗi 15 giây, tối đa 8 workspace cùng lúc, mỗi lượt tối đa 10 bài hoặc 1 phút:
-  - `Store.ClaimPoll` giữ bài trong 2 phút (`next_poll_at`), nên hai worker không hỏi cùng một bài và một worker chết tự mất quyền giữ.
+  - `Store.ClaimPoll` giữ bài trong 3 phút (`next_poll_at`), nên hai worker không hỏi cùng một bài và một worker chết tự mất quyền giữ.
   - Hỏi mỗi 30 giây trong 10 phút đầu, mỗi 2 phút đến hết giờ đầu, sau đó mỗi 10 phút. Sau 24 giờ hỏi thêm một lần, rồi chuyển `FAILED`, chưa rõ kết quả.
   - Kênh mất kết nối thì chỉ chờ, không gọi nền tảng; kết nối lại trong 24 giờ thì hỏi tiếp.
 - **Publish handle** (`posts.encrypted_publish_handle`) là mã nhận dạng lần đăng đang mở ở nền tảng, ví dụ `publish_id` hay địa chỉ upload. Còn handle thì mọi lượt sau chỉ hỏi hoặc tiếp tục lần đăng đó, không tạo lần đăng mới, nên `publish-now` không cần `resend=true`. Khi nền tảng không xác nhận sau 24 giờ hoặc từ chối hẳn (`publication_state = NOT_CONFIRMED`), chỉ người có quyền duyệt đi tiếp được: hỏi lại, hoặc `resend=true` để hỏi lại rồi đăng mới nếu vẫn không xác nhận. Nền tảng từng từ chối mà nay xử lý tiếp thì bài về `AWAITING_PLATFORM` với 24 giờ mới. Worker bỏ handle cũ và đánh dấu `outcome_unknown` trong một câu lệnh (`Store.DropPublishHandle`), ngay trước khi mở lần đăng mới. Bị chặn trước lúc đó (kênh mất kết nối, thiếu tệp, đang tạm hoãn) thì bài giữ nguyên. Giá trị của handle là bí mật: worker xoá chúng, và các phần dài của địa chỉ (đường dẫn, tham số), khỏi lỗi, `publish_logs`, log và thông báo.
@@ -343,6 +345,7 @@ stateDiagram-v2
   - Hết giờ chờ thì mỗi workspace có một bài hỏi trước, các bài khác của workspace đó chờ thêm 1 phút; bài đó dừng trước khi gọi nền tảng thì bài sau hỏi ngay. Workspace này không chờ workspace kia. Bị từ chối tiếp vì giới hạn thì cả phạm vi chờ gấp đôi lần trước, tối đa 1 giờ. Bấm *Thử lại ngay* khi chưa hết giờ chờ mà vẫn bị từ chối thì chờ lại đúng bằng lần trước. Nền tảng nhận một bài mới, hoặc 1 giờ không từ chối, thì tính lại từ đầu.
   - Lần thử kế tiếp muộn hơn 24 giờ kể từ giờ hẹn hoặc giờ duyệt thì bài hỏng hẳn, có cảnh báo. Phải chờ hơn 1 giờ thì báo Telegram, một lần cho mỗi đợt chờ.
   - Hạn mức dùng chung cho mọi workspace (`domain.SharedQuota`): mỗi workspace chỉ dùng được một phần. Số lượt đã bắt đầu đăng đếm trong `postpilot:share:<nền tảng>:<kỳ>:<workspace>`.
+- **Video YouTube** ([`internal/platform/youtube`](../internal/platform/youtube)) đi trong đúng một phiên tải lên. Địa chỉ phiên được lưu làm publish handle trước byte đầu tiên, và từ đó chỉ dùng phiên này. Phiên luôn trả lời được đã nhận bao nhiêu byte và mã của video khi đã đủ, nên mất mạng, worker chết hay token hết hạn giữa chừng không tạo ra video thứ hai. `PUBLISHED` nghĩa là YouTube đã xử lý xong: trước đó người xem chưa thấy gì.
 - **Hàng đợi tải tệp.** Nền tảng mà worker tự gửi tệp (`SendsFiles`) có hàng đợi riêng `postpilot:queue:upload`: vòng lặp FAST hoặc HEAVY nhận phải job như vậy thì chuyển sang đó, nên video đang tải lên không giữ chỗ của bài Facebook. `posts.queue_tier` không đổi.
 - **Tệp của bài.** Với nền tảng chỉ nhận tệp trong PostPilot (`OwnMediaOnly`), worker tìm tệp theo `public_url` trong đúng workspace trước mỗi lần đăng mới. Tệp bị ghi lại sau khi duyệt thì bài dừng hẳn. Nền tảng mà worker tự gửi tệp (`SendsFiles`) đọc tệp qua `PublishRequest.OpenMedia`, không qua địa chỉ công khai.
 - **Đúng tài khoản.** Tài khoản đứng sau một token có thể đổi sang kênh khác. Với nền tảng khai báo `AccountMoves`, worker hỏi nền tảng token đang dùng kênh nào trước mỗi lần đăng mới. Khác kênh đã kết nối thì không gửi gì bằng token đó và kênh thành `EXPIRED`; chưa ghi được, hoặc kênh vừa được kết nối lại, thì bài thử lại sau. Mọi nghi ngờ khác để cho chính lần đăng trả lời. Bài vượt phần hạn mức của workspace thì dừng trước câu hỏi này.
@@ -359,9 +362,13 @@ stateDiagram-v2
 
 ---
 
+### Tuỳ chọn riêng của nền tảng
+
+`platform_options` giữ những gì chỉ một nền tảng cần, ví dụ tiêu đề và chế độ hiển thị của YouTube. Bài đăng chỉ có tuỳ chọn của nền tảng mình; bài soạn sẵn có thể có của nhiều nền tảng. Domain không biết các trường này, trừ `YOUTUBE.title` mà phần tìm trong kho cần: adapter khai báo `domain.PostRules` để đọc, chuẩn hoá và kiểm tra, cùng với giới hạn của nền tảng về nội dung. Kiểm tra chạy khi tạo, sửa, lên lịch từ thư viện, và một lần nữa ngay trước khi đăng.
+
 ## 6. Sơ Đồ Thực Thể Cơ Sở Dữ Liệu (PostgreSQL ER Diagram)
 
-Cơ sở dữ liệu PostgreSQL 16 được quản lý qua các bản migration `000001` → `000007`. Sơ đồ dưới đây mô tả lõi publishing; migration `000004` bổ sung `users`, `organizations`, `organization_members`, `organization_invitations`, `channel_groups`, `channel_group_items`, `channel_group_permissions`, `post_approvals`, `audit_logs` cùng cột `organization_id`/`batch_id`/review trên `posts`; `000005` thêm `oauth_states`; `000006` thêm `post_batches` (lô bài: `name`, `kind` BULK|FANOUT, `schedule_plan` JSONB, `item_count`) được `posts.batch_id` tham chiếu mềm, và chỉ mục `idx_posts_org_channel_sched (organization_id, channel_id, scheduled_at)` phục vụ lịch theo khoảng thời gian và phát hiện trùng giờ; `000007` thêm `library_items` (bài soạn sẵn: `title`, `channel_id` tuỳ chọn, nội dung/media, `publish_count`, `last_published_at`, `archived_at` = xoá mềm) và hai cột trên `posts`: `library_item_id` (FK `ON DELETE SET NULL`) cùng `delete_after_publish`; `000016` thêm `publish_run`, `outcome_unknown` và chỉ mục `idx_posts_in_flight` cho lượt đăng và phục hồi; `000017` thêm `encrypted_publish_handle`, `awaiting_since`, `next_poll_at` cho nền tảng hoàn tất sau:
+Cơ sở dữ liệu PostgreSQL 16 được quản lý qua các bản migration `000001` → `000007`. Sơ đồ dưới đây mô tả lõi publishing; migration `000004` bổ sung `users`, `organizations`, `organization_members`, `organization_invitations`, `channel_groups`, `channel_group_items`, `channel_group_permissions`, `post_approvals`, `audit_logs` cùng cột `organization_id`/`batch_id`/review trên `posts`; `000005` thêm `oauth_states`; `000006` thêm `post_batches` (lô bài: `name`, `kind` BULK|FANOUT, `schedule_plan` JSONB, `item_count`) được `posts.batch_id` tham chiếu mềm, và chỉ mục `idx_posts_org_channel_sched (organization_id, channel_id, scheduled_at)` phục vụ lịch theo khoảng thời gian và phát hiện trùng giờ; `000007` thêm `library_items` (bài soạn sẵn: `title`, `channel_id` tuỳ chọn, nội dung/media, `publish_count`, `last_published_at`, `archived_at` = xoá mềm) và hai cột trên `posts`: `library_item_id` (FK `ON DELETE SET NULL`) cùng `delete_after_publish`; `000016` thêm `publish_run`, `outcome_unknown` và chỉ mục `idx_posts_in_flight` cho lượt đăng và phục hồi; `000017` thêm `encrypted_publish_handle`, `awaiting_since`, `next_poll_at` cho nền tảng hoàn tất sau; `000019` và `000020` thêm `platform_options` vào `posts` và `library_items`:
 
 ```mermaid
 erDiagram
@@ -371,7 +378,7 @@ erDiagram
 
     channels {
         uuid id PK
-        varchar platform "FACEBOOK | LINKEDIN | TWITTER | TIKTOK"
+        varchar platform "FACEBOOK | YOUTUBE | …"
         varchar external_id "External Platform ID (UK with platform)"
         varchar name
         varchar category
@@ -396,6 +403,7 @@ erDiagram
         text link_url
         varchar media_type "NONE | LINK | IMAGE | ALBUM | VIDEO | REEL"
         jsonb media_urls "Mảng URL ảnh/video"
+        jsonb platform_options "tuỳ chọn của nền tảng của bài, ví dụ tiêu đề YouTube"
         varchar status "DRAFT | PENDING_APPROVAL | REJECTED | SCHEDULED | QUEUED | PROCESSING | AWAITING_PLATFORM | PUBLISHED | FAILED | CANCELLED"
         varchar queue_tier "FAST | HEAVY"
         timestamptz scheduled_at
