@@ -75,7 +75,7 @@ func TestPublishNowAtALimit(t *testing.T) {
 		}, "đã hết lượt hôm nay"},
 		{"the share of the workspace", func(t *testing.T, f *publishFixture, _ time.Time) {
 			for range 2 {
-				if _, err := f.redis.CountShare(f.ctx, "FACEBOOK:today:"+domain.DefaultOrganizationID, time.Hour); err != nil {
+				if _, err := f.redis.TakeShare(f.ctx, "FACEBOOK:today:"+domain.DefaultOrganizationID, 100, time.Hour); err != nil {
 					t.Fatal(err)
 				}
 			}

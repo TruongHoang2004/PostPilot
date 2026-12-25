@@ -23,6 +23,7 @@ const (
 	RateKeyPrefix  = "postpilot:ratelimit:channel:"
 
 	HoldKeyPrefix  = "postpilot:hold:"
+	FirstKeyPrefix = "postpilot:first:"
 	ShareKeyPrefix = "postpilot:share:"
 )
 
@@ -243,16 +244,23 @@ func (c *Client) DeleteChannelRateLimit(ctx context.Context, channelExternalID s
 // Hold is why a name is held, and until when. The zero Hold: it is not.
 type Hold struct {
 	Until  time.Time
-	Reason string // as operators read it
+	Reason string        // as operators read it
+	Wait   time.Duration // the longest wait since the name was last forgotten
 }
 
-// Hold marks a name as held, replacing an earlier mark. It disappears when the hold ends.
+// Stands reports whether the hold has not ended yet.
+func (h Hold) Stands() bool { return h.Until.After(time.Now()) }
+
+// holdMemory is how long a hold is remembered after its end.
+const holdMemory = time.Hour
+
+// Hold marks a name as held, replacing an earlier mark.
 func (c *Client) Hold(ctx context.Context, name string, hold Hold) error {
-	left := time.Until(hold.Until)
+	left := time.Until(hold.Until) + holdMemory
 	if left <= 0 {
 		return nil
 	}
-	key, value := HoldKeyPrefix+name, strconv.FormatInt(hold.Until.Unix(), 10)+" "+hold.Reason
+	key, value := HoldKeyPrefix+name, fmt.Sprintf("%d %d %s", hold.Until.Unix(), hold.Wait/time.Second, hold.Reason)
 	if c.useMemoryFallback {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -265,6 +273,61 @@ func (c *Client) Hold(ctx context.Context, name string, hold Hold) error {
 
 // Held returns the hold on one of the names that ends last.
 func (c *Client) Held(ctx context.Context, names ...string) (Hold, error) {
+	holds, err := c.lastHolds(ctx, names)
+	return latest(holds), err
+}
+
+func latest(holds map[string]Hold) (last Hold) {
+	for _, hold := range holds {
+		if hold.Stands() && hold.Until.After(last.Until) {
+			last = hold
+		}
+	}
+	return last
+}
+
+// Enter is Held for someone who wants to use the names; the zero Hold: go on. Whether a name can be used again after a
+// hold is not known yet, so one tries and the others wait for pause, until the name is forgotten or held again. Everybody
+// has to give the names in the same order: of two that try, each would keep the other from going on.
+func (c *Client) Enter(ctx context.Context, pause time.Duration, names ...string) (Hold, error) {
+	holds, err := c.lastHolds(ctx, names)
+	if hold := latest(holds); err != nil || hold.Stands() {
+		return hold, err
+	}
+	for _, name := range names {
+		ended, held := holds[name]
+		if !held {
+			continue
+		}
+		if first, err := c.first(ctx, FirstKeyPrefix+name, pause); err != nil || !first {
+			return Hold{Until: time.Now().UTC().Add(pause), Reason: ended.Reason}, err
+		}
+	}
+	return Hold{}, nil
+}
+
+// first reports whether nobody else has asked for the key within the time before.
+func (c *Client) first(ctx context.Context, key string, within time.Duration) (bool, error) {
+	if c.useMemoryFallback {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if until, err := time.Parse(time.RFC3339Nano, c.memKV[key]); err == nil && until.After(time.Now()) {
+			return false, nil
+		}
+		c.memKV[key] = time.Now().Add(within).Format(time.RFC3339Nano)
+		return true, nil
+	}
+	resp, err := c.execCommand(ctx, 3*time.Second, "SET", key, "1", "PX", strconv.FormatInt(within.Milliseconds(), 10), "NX")
+	return resp != nil, err
+}
+
+// LastHold returns the last hold on a name, also one that has ended within the last hour.
+func (c *Client) LastHold(ctx context.Context, name string) (Hold, error) {
+	holds, err := c.lastHolds(ctx, []string{name})
+	return holds[name], err
+}
+
+func (c *Client) lastHolds(ctx context.Context, names []string) (map[string]Hold, error) {
 	command := []string{"MGET"}
 	for _, name := range names {
 		command = append(command, HoldKeyPrefix+name)
@@ -279,31 +342,58 @@ func (c *Client) Held(ctx context.Context, names ...string) (Hold, error) {
 	} else {
 		resp, err := c.execCommand(ctx, 3*time.Second, command...)
 		if err != nil {
-			return Hold{}, err
+			return nil, err
 		}
 		values, _ = resp.([]any)
 	}
-	var latest Hold
+	holds := map[string]Hold{}
 	for i, value := range values {
 		text, _ := value.(string)
 		if text == "" {
 			continue
 		}
-		end, reason, _ := strings.Cut(text, " ")
-		seconds, err := strconv.ParseInt(end, 10, 64)
-		if err != nil {
-			return Hold{}, fmt.Errorf("redis: %s holds no time", command[i+1])
+		end, rest, _ := strings.Cut(text, " ")
+		length, reason, _ := strings.Cut(rest, " ")
+		until, err := strconv.ParseInt(end, 10, 64)
+		wait, err2 := strconv.ParseInt(length, 10, 64)
+		if err != nil || err2 != nil {
+			return nil, fmt.Errorf("redis: %s is no hold", command[i+1])
 		}
-		if until := time.Unix(seconds, 0).UTC(); until.After(time.Now()) && until.After(latest.Until) {
-			latest = Hold{Until: until, Reason: reason}
+		hold := Hold{Until: time.Unix(until, 0).UTC(), Reason: reason, Wait: time.Duration(wait) * time.Second}
+		if time.Since(hold.Until) < holdMemory { // the in-memory client never removes one
+			holds[names[i]] = hold
 		}
 	}
-	return latest, nil
+	return holds, nil
 }
 
-// Release ends the hold on a name.
+// Release ends the hold on a name now, and the next one may try. It stays remembered.
 func (c *Client) Release(ctx context.Context, name string) error {
-	key := HoldKeyPrefix + name
+	hold, err := c.LastHold(ctx, name)
+	if err != nil || hold.Until.IsZero() {
+		return err
+	}
+	if hold.Stands() {
+		hold.Until = time.Now()
+		if err := c.Hold(ctx, name, hold); err != nil {
+			return err
+		}
+	}
+	return c.remove(ctx, FirstKeyPrefix+name)
+}
+
+// Forget removes what is remembered of the holds on the names that have ended.
+func (c *Client) Forget(ctx context.Context, names ...string) error {
+	holds, err := c.lastHolds(ctx, names)
+	for name, hold := range holds {
+		if !hold.Stands() {
+			err = errors.Join(err, c.remove(ctx, HoldKeyPrefix+name))
+		}
+	}
+	return err
+}
+
+func (c *Client) remove(ctx context.Context, key string) error {
 	if c.useMemoryFallback {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -331,29 +421,37 @@ func (c *Client) Share(ctx context.Context, name string) (int, error) {
 	return strconv.Atoi(text)
 }
 
-// CountShare counts one more use of a share and returns how many there are. A new counter lives for keep.
-func (c *Client) CountShare(ctx context.Context, name string, keep time.Duration) (int, error) {
+// TakeShare counts one more use of a share that may be used most times, and reports whether one was left. A new counter
+// lives for keep.
+func (c *Client) TakeShare(ctx context.Context, name string, most int, keep time.Duration) (left bool, err error) {
 	key := ShareKeyPrefix + name
 	if c.useMemoryFallback {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		n, _ := strconv.Atoi(c.memKV[key])
+		if n >= most {
+			return false, nil
+		}
 		c.memKV[key] = strconv.Itoa(n + 1)
-		return n + 1, nil
+		return true, nil
 	}
-	// The counter gets its end before its first value, so that none can stay for ever. INCR keeps the end.
+	// The counter gets its end before its first value, so that none can stay for ever. INCR and DECR keep the end.
 	if _, err := c.execCommand(ctx, 3*time.Second, "SET", key, "0", "PX", strconv.FormatInt(keep.Milliseconds(), 10), "NX"); err != nil {
-		return 0, err
+		return false, err
 	}
 	resp, err := c.execCommand(ctx, 3*time.Second, "INCR", key)
 	if err != nil {
-		return 0, err
+		return false, err
 	}
 	n, ok := resp.(int64)
 	if !ok {
-		return 0, fmt.Errorf("redis: unexpected INCR answer %v", resp)
+		return false, fmt.Errorf("redis: unexpected INCR answer %v", resp)
 	}
-	return int(n), nil
+	if n <= int64(most) {
+		return true, nil
+	}
+	_, _ = c.execCommand(ctx, 3*time.Second, "DECR", key) // a count that stays too high matters only after a raise
+	return false, nil
 }
 
 // execCommand executes a Redis command complying with the RESP2 protocol over TCP socket.

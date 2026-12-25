@@ -41,41 +41,58 @@ func (p *Processor) limitText(r *run, err error) string {
 	return throttledReason(p.wording(r.channel))
 }
 
-func (p *Processor) limitEnd(limit domain.Limit) time.Time {
-	return time.Now().UTC().Add(min(max(limit.Wait, p.limits.HoldMin), p.limits.HoldMax))
+func (p *Processor) limitWait(limit domain.Limit) time.Duration {
+	return min(max(limit.Wait, p.limits.HoldMin), p.limits.HoldMax)
 }
 
 // limited ends a start that the platform has refused because of a limit, and lets the others that share the limit wait.
+// If it refuses again after such a wait, they wait twice as long, up to Limits.WaitStep: a platform that does not tell how
+// long its limit lasts would be asked every minute, and every time counts against the share of the workspace.
 func (p *Processor) limited(ctx context.Context, r *run, limit domain.Limit, end *ending) *ending {
-	hold := redis.Hold{Until: p.limitEnd(limit), Reason: p.limitText(r, end.err)}
 	name := channelHold(r.channel)
 	if limit.Scope == domain.LimitPlatform {
 		name = platformHold(r.channel)
 	}
 	storing, cancel := p.outliving(ctx)
 	defer cancel()
-	if err := p.redis.Hold(storing, name, hold); err != nil {
+	last, err := p.redis.LastHold(storing, name)
+	if err != nil {
+		p.logger.Warn("Cannot see how long the platform was held before", "hold", name, "error", err)
+	}
+	wait := p.limitWait(limit)
+	if !last.Stands() {
+		wait = max(wait, min(2*last.Wait, p.limits.WaitStep))
+	}
+	hold := redis.Hold{Until: time.Now().UTC().Add(wait), Reason: p.limitText(r, end.err), Wait: max(wait, last.Wait)}
+	if last.Until.After(hold.Until) {
+		hold = last // of another start, refused at the same time
+	} else if err := p.redis.Hold(storing, name, hold); err != nil {
 		p.logger.Warn("A limit could not be shared; other posts will find out themselves", "hold", name, "error", err)
 	}
 	p.logger.Warn("The platform takes no further publication for now", "hold", name, "until", hold.Until)
-	return p.waitUntil(r, end, p.notAtOnce(r, hold.Until), hold.Reason)
+	return p.waitUntil(r, end, hold.Until, hold.Reason)
 }
 
-// notAtOnce moves the next try of a post further away the longer the platform has refused it, up to Limits.WaitStep: a
-// platform that does not tell how long its limit lasts would be asked every minute.
-func (p *Processor) notAtOnce(r *run, until time.Time) time.Time {
-	now := time.Now().UTC()
-	if later := now.Add(min(now.Sub(r.post.Due()), p.limits.WaitStep)); later.After(until) {
-		return later
+// takesAgain is called when the platform has everything of a post or has published it. If this run has started it, the
+// platform takes posts, and its next refusal is a new one.
+func (p *Processor) takesAgain(ctx context.Context, r *run) {
+	if desc, _ := p.registry.Describe(r.channel.Platform); !desc.HasLimits || !r.started {
+		return
 	}
-	return until
+	ctx, cancel := p.outliving(ctx)
+	defer cancel()
+	if err := p.redis.Forget(ctx, channelHold(r.channel), platformHold(r.channel)); err != nil {
+		p.logger.Warn("Cannot forget how long the platform was held", "post_id", r.post.ID, "error", err)
+	}
 }
 
-// held ends an attempt before it sends anything if the channel or the platform has to wait; nil: neither has to.
+// held ends an attempt before it sends anything if the channel or the platform has to wait; nil: neither has to. When a
+// wait is over, one post asks for all: the refused starts of a dozen worker loops could use up the share of the day.
 func (p *Processor) held(ctx context.Context, r *run) *ending {
-	hold, err := p.redis.Held(ctx, channelHold(r.channel), platformHold(r.channel))
+	hold, err := p.redis.Enter(ctx, p.limits.HoldMin, channelHold(r.channel), platformHold(r.channel))
 	if err != nil {
 		p.logger.Warn("Cannot see whether the platform is held", "post_id", r.post.ID, "error", err)
+		return nil
 	}
 	if hold.Until.IsZero() {
 		return nil
@@ -95,6 +112,9 @@ func shareOf(quota domain.SharedQuota, platform domain.PlatformType, organizatio
 	return share{strings.Join([]string{string(domain.NormalizePlatform(platform)), period, strings.ToLower(organizationID)}, ":"), publications, ends.UTC()}
 }
 
+// counted is how long the counter is kept: until the clocks of all processes agree that the period is over.
+func (s share) counted(now time.Time) time.Duration { return s.ends.Add(24 * time.Hour).Sub(now) }
+
 func shareReason(desc domain.PlatformDescriptor) string {
 	return "workspace đã dùng hết lượt đăng " + desc.DisplayName + " hôm nay"
 }
@@ -107,11 +127,11 @@ func (p *Processor) overShare(ctx context.Context, r *run, publisher domain.Publ
 		return nil
 	}
 	share := shareOf(quota, r.channel.Platform, r.post.OrganizationID)
-	started, err := p.redis.CountShare(ctx, share.name, time.Until(share.ends)+24*time.Hour)
+	left, err := p.redis.TakeShare(ctx, share.name, share.publications, share.counted(time.Now()))
 	if err != nil {
 		p.logger.Warn("Cannot count the publications of the workspace", "post_id", r.post.ID, "error", err)
 	}
-	if started <= share.publications {
+	if left || err != nil {
 		return nil
 	}
 	reason := shareReason(publisher.Describe())

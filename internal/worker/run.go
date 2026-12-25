@@ -18,6 +18,7 @@ type run struct {
 	channel domain.Channel
 	attempt int // the number of this attempt, from 1
 
+	started bool                 // this run has started the publication, instead of going on with one
 	handle  domain.PublishHandle // what is stored of the open publication; empty: none
 	moved   bool                 // this run has changed it: the publication goes on
 	anew    bool                 // the stored publication is to be given up right before another one starts
@@ -130,7 +131,9 @@ func (p *Processor) publish(ctx context.Context, queued *domain.Post, anew bool)
 	case r.stuck() && !end.store.DropHandle:
 		learntNothing(r, end)
 	case end.pending:
-		return p.await(ctx, r)
+		err := p.await(ctx, r)
+		p.takesAgain(ctx, r)
+		return err
 	case end.refused && end.store.NextRetryAt == nil:
 		end.store.Message = domain.NotConfirmedBecause(end.store.Message)
 	}
@@ -147,12 +150,14 @@ func (p *Processor) attempt(ctx, running context.Context, r *run, stopRenewing f
 	if end != nil {
 		return end, nil
 	}
+	r.started = len(r.handle) == 0
 	outcome, err := p.call(running, r, publisher, token)
 	if isPublished(outcome) {
 		stopRenewing()
 		rec, err := p.storePublished(ctx, r, outcome.ExternalPostID) // first of all: a process that ends now would lose it
 		p.recordUsage(ctx, r, outcome)
 		p.recordSteps(ctx, r, outcome)
+		p.takesAgain(ctx, r)
 		if rec.Changed {
 			p.announce(ctx, r, publisher, token, outcome.ExternalPostID, commentsHeld(rec, err))
 		}
@@ -448,9 +453,12 @@ func unknown(running context.Context, r *run, err error) *ending {
 func (p *Processor) stillOpen(running context.Context, r *run, platErr domain.PublisherError, end *ending) *ending {
 	end.open = true
 	if limit, ok := limitOf(end.err); ok {
-		// Only this post waits: whether the platform takes other publications is another question.
+		// Only this post waits: whether the platform takes other publications is another question. The longer it is
+		// late, the longer it waits, up to Limits.WaitStep.
 		end.alert = alertUnknown
-		return p.waitUntil(r, end, p.notAtOnce(r, p.limitEnd(limit)), p.limitText(r, end.err))
+		now := time.Now().UTC()
+		wait := max(p.limitWait(limit), min(now.Sub(r.post.Due()), p.limits.WaitStep))
+		return p.waitUntil(r, end, now.Add(wait), p.limitText(r, end.err))
 	}
 	if platErr != nil {
 		end.store.Code = platErr.ErrorCode()

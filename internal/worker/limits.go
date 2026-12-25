@@ -29,7 +29,7 @@ type Limits struct {
 	PollPause time.Duration // a limited platform is asked again after this long at the latest
 
 	HoldMin, HoldMax time.Duration // bounds of the wait a platform asks for when it takes no further publication
-	WaitStep         time.Duration // a post that is refused again and again is tried at least this often
+	WaitStep         time.Duration // a platform that refuses again and again is asked at least this often
 	TellWait         time.Duration // the operators hear about a post that waits for its platform longer than this after it was due
 
 	DirectRuns int           // runs at once for requests that wait for the result (?sync=true), per process

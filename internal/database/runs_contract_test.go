@@ -523,6 +523,34 @@ func TestPublishedWins(t *testing.T) {
 	})
 }
 
+// A post that is tried again stands in line since its new time, not since the first one: posts that wait for their
+// platform would come before all others for hours.
+func TestDuePostsStandInLineSinceTheyAreDue(t *testing.T) {
+	onBothStores(t, func(t *testing.T, e *credEnv) {
+		page, now := e.page(), time.Now().UTC()
+		due := func(ago time.Duration) *domain.Post {
+			return e.duePost(page, func(p *domain.Post) { p.ScheduledAt = now.Add(-ago) })
+		}
+		again := func(first, ago time.Duration) *domain.Post {
+			p, next := due(first), now.Add(-ago)
+			e.force(p.ID, domain.PostStatusFailed, "run", false)
+			e.planned(p.ID, 0, &next)
+			return p
+		}
+		want := []string{again(5*time.Hour, 40*time.Minute).ID, due(30 * time.Minute).ID, again(9*time.Hour, 20*time.Minute).ID, due(10 * time.Minute).ID}
+		again(9*time.Hour, -time.Minute) // not yet
+		for i, id := range want {
+			claimed, err := e.store.ClaimDuePosts(e.ctx, now, 1)
+			if err != nil || len(claimed) != 1 || claimed[0].ID != id {
+				t.Fatalf("claim %d: %+v %v, want %s of %v", i+1, claimed, err, id, want)
+			}
+		}
+		if claimed, err := e.store.ClaimDuePosts(e.ctx, now, 1); err != nil || len(claimed) != 0 {
+			t.Fatalf("claimed %+v %v", claimed, err)
+		}
+	})
+}
+
 // Every way into QUEUED makes a new run; every edit does too, so no older job fits the post again.
 func TestQueuedPostsGetANewRun(t *testing.T) {
 	onBothStores(t, func(t *testing.T, e *credEnv) {

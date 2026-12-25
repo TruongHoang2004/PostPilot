@@ -516,9 +516,9 @@ func listPostsQuery(statusFilter string, limit int) domain.PostQuery {
 	return q
 }
 
-// ClaimDuePosts implements Tenant-Fair Scheduling using:
-// ROW_NUMBER() OVER (PARTITION BY organization_id ORDER BY scheduled_at ASC)
-// combined with FOR UPDATE SKIP LOCKED.
+// ClaimDuePosts implements Tenant-Fair Scheduling using ROW_NUMBER() per organization combined with FOR UPDATE SKIP
+// LOCKED. The posts stand in line since they are due: one that is tried again since its new time. Otherwise posts that
+// wait for their platform would come before all others at every scan.
 func (s *PostgresStore) ClaimDuePosts(ctx context.Context, now time.Time, batchSize int) ([]domain.Post, error) {
 	if err := requireOrganization(ctx); err != nil {
 		return nil, err
@@ -529,7 +529,7 @@ func (s *PostgresStore) ClaimDuePosts(ctx context.Context, now time.Time, batchS
 	query := `
 	WITH due_candidates AS (
 		SELECT id, organization_id,
-		       ROW_NUMBER() OVER (PARTITION BY organization_id ORDER BY scheduled_at ASC) as rnum
+		       ROW_NUMBER() OVER (PARTITION BY organization_id ORDER BY CASE status WHEN 'FAILED' THEN next_retry_at ELSE scheduled_at END) as rnum
 		FROM posts
 		WHERE organization_id = $3 AND ((status = 'SCHEDULED' AND scheduled_at <= $1)
 		   OR (status = 'FAILED' AND retry_count < max_retries AND next_retry_at IS NOT NULL AND next_retry_at <= $1))
@@ -540,7 +540,7 @@ func (s *PostgresStore) ClaimDuePosts(ctx context.Context, now time.Time, batchS
 		JOIN due_candidates dc ON dc.id = p.id
 		WHERE p.organization_id = $3 AND ((p.status = 'SCHEDULED' AND p.scheduled_at <= $1)
 		   OR (p.status = 'FAILED' AND p.retry_count < p.max_retries AND p.next_retry_at IS NOT NULL AND p.next_retry_at <= $1))
-		ORDER BY dc.rnum ASC, p.scheduled_at ASC
+		ORDER BY dc.rnum
 		LIMIT $2
 		FOR UPDATE OF p SKIP LOCKED
 	)
@@ -2089,12 +2089,17 @@ func (m *InMemoryStore) ClaimDuePosts(ctx context.Context, now time.Time, batchS
 		}
 	}
 
-	// Sort each tenant's posts by ScheduledAt ascending
+	dueSince := func(p *domain.Post) time.Time {
+		if p.Status == domain.PostStatusFailed {
+			return *p.NextRetryAt
+		}
+		return p.ScheduledAt
+	}
 	orgKeys := make([]string, 0, len(byOrg))
 	for orgID, list := range byOrg {
 		orgKeys = append(orgKeys, orgID)
 		sort.Slice(list, func(i, j int) bool {
-			return list[i].ScheduledAt.Before(list[j].ScheduledAt)
+			return dueSince(list[i]).Before(dueSince(list[j]))
 		})
 	}
 	sort.Strings(orgKeys)

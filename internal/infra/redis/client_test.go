@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,13 +132,14 @@ func (s *server) answer(args []string) string {
 		last := list[len(list)-1]
 		s.lists[key] = list[:len(list)-1]
 		return fmt.Sprintf("*2\r\n$%d\r\n%s\r\n$%d\r\n%s\r\n", len(key), key, len(last), last)
-	case "INCR":
+	case "INCR", "DECR":
 		n, err := strconv.Atoi(old)
 		if exists && err != nil {
 			return "-ERR value is not an integer or out of range\r\n"
 		}
-		s.values[key] = strconv.Itoa(n + 1)
-		return fmt.Sprintf(":%d\r\n", n+1)
+		n += map[string]int{"INCR": 1, "DECR": -1}[args[0]]
+		s.values[key] = strconv.Itoa(n)
+		return fmt.Sprintf(":%d\r\n", n)
 	}
 	return "-ERR unknown command\r\n"
 }
@@ -154,7 +156,7 @@ func TestHold(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *Client) {
 		ctx := t.Context()
 		in := func(after time.Duration, reason string) Hold {
-			return Hold{Until: time.Unix(time.Now().Add(after).Unix(), 0).UTC(), Reason: reason}
+			return Hold{Until: time.Unix(time.Now().Add(after).Unix(), 0).UTC(), Reason: reason, Wait: 90 * time.Second}
 		}
 		want := func(want Hold, names ...string) {
 			t.Helper()
@@ -195,30 +197,156 @@ func TestHold(t *testing.T) {
 	})
 }
 
-func TestCountShare(t *testing.T) {
+// A hold is remembered for an hour after its end, unless it is forgotten.
+func TestLastHold(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *Client) {
+		ctx := t.Context()
+		set := func(name string, after time.Duration) Hold {
+			t.Helper()
+			h := Hold{Until: time.Unix(time.Now().Add(after).Unix(), 0).UTC(), Reason: "đã hết lượt hôm nay", Wait: 4 * time.Minute}
+			if err := c.Hold(ctx, name, h); err != nil {
+				t.Fatal(err)
+			}
+			return h
+		}
+		want := func(name string, want Hold) {
+			t.Helper()
+			if got, err := c.LastHold(ctx, name); err != nil || got != want {
+				t.Fatalf("%s: %+v, %v, want %+v", name, got, err, want)
+			}
+		}
+		want("nothing", Hold{})
+		stands, over := set("stands", time.Hour), set("over", -59*time.Minute)
+		set("long over", -61*time.Minute)
+		want("stands", stands)
+		want("over", over)
+		want("long over", Hold{})
+
+		released := set("released", time.Hour)
+		if err := c.Release(ctx, "released"); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := c.LastHold(ctx, "released"); err != nil || got.Stands() || time.Since(got.Until) > 5*time.Second || got.Wait != released.Wait || got.Reason != released.Reason {
+			t.Fatalf("released: %+v, %v", got, err)
+		}
+		if err := c.Release(ctx, "over"); err != nil {
+			t.Fatal(err)
+		}
+		want("over", over)
+
+		if err := c.Forget(ctx, "stands", "over", "released", "nothing"); err != nil {
+			t.Fatal(err)
+		}
+		want("stands", stands)
+		want("over", Hold{})
+		want("released", Hold{})
+	})
+}
+
+// After a hold one may try, and the others wait until it is known whether the name can be used again.
+func TestEnter(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *Client) {
+		ctx := t.Context()
+		hold := func(name string, after time.Duration) Hold {
+			t.Helper()
+			h := Hold{Until: time.Unix(time.Now().Add(after).Unix(), 0).UTC(), Reason: "vì " + name}
+			if err := c.Hold(ctx, name, h); err != nil {
+				t.Fatal(err)
+			}
+			return h
+		}
+		want := func(want Hold, names ...string) {
+			t.Helper()
+			got, err := c.Enter(ctx, time.Minute, names...)
+			if off := got.Until.Sub(want.Until).Abs(); err != nil || got.Reason != want.Reason || off > 5*time.Second {
+				t.Fatalf("%v: %+v, %v, want %+v", names, got, err, want)
+			}
+		}
+		wait := func(name string) Hold { return Hold{Until: time.Now().Add(time.Minute), Reason: "vì " + name} }
+		want(Hold{}, "a", "b")
+		want(Hold{}, "a", "b") // never held: everybody may
+		stands := hold("a", time.Hour)
+		want(stands, "a", "b")
+		want(stands, "b", "a")
+		hold("a", -time.Minute)
+		want(Hold{}, "a", "b")
+		want(wait("a"), "a", "b")
+		want(wait("a"), "a")
+		want(Hold{}, "b")
+
+		if err := c.Release(ctx, "a"); err != nil { // a person asks for another try
+			t.Fatal(err)
+		}
+		want(Hold{}, "a")
+		want(wait("a"), "a")
+		if err := c.Forget(ctx, "a"); err != nil {
+			t.Fatal(err)
+		}
+		want(Hold{}, "a")
+		want(Hold{}, "a")
+
+		hold("c", -time.Second)
+		if got, err := c.Enter(ctx, time.Second, "c"); err != nil || got.Stands() {
+			t.Fatalf("%+v, %v", got, err)
+		}
+		time.Sleep(1100 * time.Millisecond) // the one who tried has not come back
+		want(Hold{}, "c")
+
+		for i := range 20 { // exactly one of them all, also when two names have to be asked for
+			names := []string{fmt.Sprintf("account %d", i), fmt.Sprintf("application %d", i)}
+			for _, name := range names {
+				hold(name, -time.Second)
+			}
+			var let atomic.Int32
+			var all sync.WaitGroup
+			for range 10 {
+				all.Go(func() {
+					if got, err := c.Enter(ctx, time.Minute, names...); err != nil {
+						t.Error(err)
+					} else if !got.Stands() {
+						let.Add(1)
+					}
+				})
+			}
+			all.Wait()
+			if let.Load() != 1 {
+				t.Fatalf("round %d: %d try at once", i, let.Load())
+			}
+		}
+	})
+}
+
+// However many ask for a share at once, it is given as often as it may be, and only that is counted.
+func TestTakeShare(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *Client) {
 		var wait sync.WaitGroup
-		seen := make([]bool, 21)
-		var mu sync.Mutex
+		var given atomic.Int32
 		for range 20 {
 			wait.Add(1)
 			go func() {
 				defer wait.Done()
-				n, err := c.CountShare(t.Context(), "a", time.Hour)
-				mu.Lock()
-				defer mu.Unlock()
-				if err != nil || n < 1 || n > 20 || seen[n] {
-					t.Errorf("count %d, %v", n, err)
-					return
+				left, err := c.TakeShare(t.Context(), "a", 12, time.Hour)
+				if err != nil {
+					t.Error(err)
 				}
-				seen[n] = true
+				if left {
+					given.Add(1)
+				}
 			}()
 		}
 		wait.Wait()
-		if n, err := c.CountShare(t.Context(), "b", time.Hour); err != nil || n != 1 {
-			t.Fatalf("another counter starts at %d, %v", n, err)
+		if given.Load() != 12 {
+			t.Errorf("given %d times, want 12", given.Load())
 		}
-		for name, want := range map[string]int{"a": 20, "b": 1, "c": 0} {
+		for name, tc := range map[string]struct {
+			most int
+			want bool
+		}{"a": {13, true}, "b": {1, true}, "c": {0, false}} {
+			if left, err := c.TakeShare(t.Context(), name, tc.most, time.Hour); err != nil || left != tc.want {
+				t.Errorf("%s of %d: %v, %v", name, tc.most, left, err)
+			}
+		}
+		for name, want := range map[string]int{"a": 13, "b": 1, "c": 0, "d": 0} {
 			if n, err := c.Share(t.Context(), name); err != nil || n != want {
 				t.Errorf("share %s was used %d times, %v, want %d", name, n, err, want)
 			}
@@ -233,31 +361,33 @@ func TestHoldsAndSharesExpire(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
-		if _, err := c.CountShare(t.Context(), "clips", 48*time.Hour); err != nil {
+		if _, err := c.TakeShare(t.Context(), "clips", 2, 48*time.Hour); err != nil {
 			t.Fatal(err)
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for key, want := range map[string]time.Duration{"postpilot:hold:channel:1": time.Minute, "postpilot:share:clips": 48 * time.Hour} {
+	for key, want := range map[string]time.Duration{"postpilot:hold:channel:1": time.Hour + time.Minute, "postpilot:share:clips": 48 * time.Hour} {
 		left := time.Until(s.ends[key])
 		if left > want+time.Second || left < want-10*time.Second {
 			t.Errorf("%s ends in %s, want %s", key, left, want)
 		}
 	}
-	if len(s.values) != 2 || s.values["postpilot:share:clips"] != "3" {
+	if len(s.values) != 2 || s.values["postpilot:share:clips"] != "2" {
 		t.Fatalf("stored %v", s.values)
 	}
 }
 
 func TestHoldsAndSharesReportFailures(t *testing.T) {
 	s, c := newServer(t)
-	s.values["postpilot:hold:a"] = "soon"
-	if _, err := c.Held(t.Context(), "a"); err == nil {
-		t.Error("a value that is no time: no error")
+	for _, value := range []string{"soon", "1766600000", "1766600000 a while"} {
+		s.values["postpilot:hold:a"] = value
+		if _, err := c.Held(t.Context(), "a"); err == nil {
+			t.Errorf("%q is no hold: no error", value)
+		}
 	}
 	s.values["postpilot:share:a"] = "many"
-	if _, err := c.CountShare(t.Context(), "a", time.Hour); err == nil {
+	if _, err := c.TakeShare(t.Context(), "a", 5, time.Hour); err == nil {
 		t.Error("counting a value that is no number: no error")
 	}
 	if _, err := c.Share(t.Context(), "a"); err == nil {
@@ -275,14 +405,23 @@ func TestHoldsAndSharesReportFailures(t *testing.T) {
 		if hold, err := client.Held(ctx, "b"); err == nil || !hold.Until.IsZero() {
 			t.Errorf("%s: Held: %+v, %v", name, hold, err)
 		}
+		if hold, err := client.Enter(ctx, time.Minute, "b"); err == nil || !hold.Until.IsZero() {
+			t.Errorf("%s: Enter: %+v, %v", name, hold, err)
+		}
+		if hold, err := client.LastHold(ctx, "b"); err == nil || !hold.Until.IsZero() {
+			t.Errorf("%s: LastHold: %+v, %v", name, hold, err)
+		}
 		if err := client.Release(ctx, "b"); err == nil {
 			t.Errorf("%s: Release: no error", name)
+		}
+		if err := client.Forget(ctx, "b"); err == nil {
+			t.Errorf("%s: Forget: no error", name)
 		}
 		if n, err := client.Share(ctx, "b"); err == nil || n != 0 {
 			t.Errorf("%s: Share: %d, %v", name, n, err)
 		}
-		if n, err := client.CountShare(ctx, "b", time.Hour); err == nil || n != 0 {
-			t.Errorf("%s: CountShare: %d, %v", name, n, err)
+		if left, err := client.TakeShare(ctx, "b", 5, time.Hour); err == nil || left {
+			t.Errorf("%s: TakeShare: %v, %v", name, left, err)
 		}
 		cancel()
 	}
