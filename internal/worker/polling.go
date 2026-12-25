@@ -194,6 +194,9 @@ func (p *Processor) ask(ctx context.Context, awaiting *domain.AwaitingPost) (ann
 	}
 	if end.open {
 		if awaiting.Waited < p.limits.PollFor {
+			if end.handedOver {
+				p.handOver(ctx, r)
+			}
 			if end.err != nil {
 				p.logger.Warn("The platform was asked in vain", "post_id", r.post.ID, "error", end.err)
 			}
@@ -202,8 +205,7 @@ func (p *Processor) ask(ctx context.Context, awaiting *domain.AwaitingPost) (ann
 			}
 			return nil
 		}
-		end = &ending{store: domain.RunFailure{RetryCount: r.attempt, Message: domain.NotConfirmedMessage},
-			err: errNotConfirmed, alert: alertUnknown, reason: errNotConfirmed}
+		end = overdue(r, end.handedOver)
 	}
 	p.recordSteps(ctx, r, outcome)
 	_ = p.fail(ctx, r, end) // logged there

@@ -103,14 +103,22 @@ const (
 // PublicationState is what PostPilot knows about a publication that is open at the platform, beyond the status of the post.
 type PublicationState string
 
-// PublicationNotConfirmed: the platform had 24 hours, or refuses to say more. Only a person can go on: they have it asked
-// again, or have the post sent again.
-const PublicationNotConfirmed PublicationState = "NOT_CONFIRMED"
+const (
+	// PublicationNotConfirmed: the platform had 24 hours, or refuses to say more. Only a person can go on: they have it
+	// asked again, or have the post sent again.
+	PublicationNotConfirmed PublicationState = "NOT_CONFIRMED"
+	// PublicationHandedOver: the platform waits for the owner of the account, who has to post it there.
+	PublicationHandedOver PublicationState = "HANDED_OVER"
+	// PublicationNotPosted: it has waited for them for 24 hours. A person can go on as with NOT_CONFIRMED.
+	PublicationNotPosted PublicationState = "NOT_POSTED"
+)
 
 // The state is read from the last error, which a question that brings nothing new leaves as it is.
 const (
-	NotConfirmed        = "outcome unknown: not confirmed" // how it begins
+	NotConfirmed        = "outcome unknown: not confirmed" // how it begins, that of NOT_POSTED too
 	NotConfirmedMessage = NotConfirmed + " within 24 hours"
+	NotPostedMessage    = NotConfirmed + ": the owner of the account has not posted it within 24 hours"
+	HandedOverMessage   = "handed over: the owner of the account has to post it" // of a waiting post, so it is no error
 )
 
 // NotConfirmedBecause is the last error of a post whose platform refuses to say what became of the publication.
@@ -118,14 +126,29 @@ func NotConfirmedBecause(refusal string) string { return NotConfirmed + ": " + r
 
 // PublicationState returns "" when there is nothing to add to the status.
 func (p *Post) PublicationState() PublicationState {
-	if p.HasPublishHandle() && !p.IsTerminal() && strings.HasPrefix(p.LastErrorMessage, NotConfirmed) {
+	switch {
+	case !p.HasPublishHandle() || p.IsTerminal():
+		return ""
+	case p.LastErrorMessage == NotPostedMessage:
+		return PublicationNotPosted
+	case strings.HasPrefix(p.LastErrorMessage, NotConfirmed):
 		return PublicationNotConfirmed
+	case p.Status == PostStatusAwaitingPlatform && p.LastErrorMessage == HandedOverMessage:
+		return PublicationHandedOver
 	}
 	return ""
 }
 
 // MayGiveUp reports whether a person may have the post sent again although a publication is open: waiting does not help.
-func (p *Post) MayGiveUp() bool { return p.PublicationState() == PublicationNotConfirmed }
+func (p *Post) MayGiveUp() bool {
+	state := p.PublicationState()
+	return state == PublicationNotConfirmed || state == PublicationNotPosted
+}
+
+// WaitedOut reports whether PostPilot has waited for the open publication as long as it does.
+func (p *Post) WaitedOut() bool {
+	return p.MayGiveUp() && (p.LastErrorMessage == NotConfirmedMessage || p.LastErrorMessage == NotPostedMessage)
+}
 
 // Job is the queue message for the run the post is queued in.
 func (p *Post) Job(now time.Time) PublishJobPayload {

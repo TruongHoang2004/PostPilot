@@ -91,10 +91,12 @@ type Store interface {
 	MarkPostAwaiting(ctx context.Context, postID, run string, firstPoll time.Duration) error
 	ClaimPoll(ctx context.Context, lease time.Duration) (*domain.AwaitingPost, error)
 	PlanPoll(ctx context.Context, postID, run string, after time.Duration) error
+	MarkPostHandedOver(ctx context.Context, postID, run string) error
 	MarkPostPublished(ctx context.Context, postID string, pub domain.Publication) (domain.PublishRecord, error)
 	MarkPostFailedOrRetry(ctx context.Context, postID, run string, end domain.RunFailure) error
 	RecoverRuns(ctx context.Context, ages domain.RecoveryAges) ([]domain.RecoveredPost, error)
 	CancelPost(ctx context.Context, postID string) error
+	CancelAwaitingPost(ctx context.Context, postID, run string) error
 	// UnschedulePost cancels like CancelPost but refuses a post that may be public.
 	UnschedulePost(ctx context.Context, postID string) error
 	// ListPostComments returns a post's comments in posting order; SetPostCommentResult records one outcome.

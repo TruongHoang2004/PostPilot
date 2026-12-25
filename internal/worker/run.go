@@ -45,13 +45,14 @@ type ending struct {
 	alert  alert
 	stage  string // of alertFailed
 	tried  int    // of alertFailed
-	reason error  // of alertFailed; of alertUnknown: errInterrupted, errNotConfirmed or nil
+	reason error  // of alertFailed; of alertUnknown: errInterrupted, errNotConfirmed, errNotPosted or nil
 
 	// The publication stays open at the platform, which can be asked about it later: store ends a run, a poll asks again.
-	open    bool
-	pending bool  // open, and the platform has everything: the run ends in AWAITING_PLATFORM
-	refused bool  // open, but the platform refuses to go on with it or to say more, and would again
-	lost    error // open, but this call has found the channel disconnected
+	open       bool
+	pending    bool  // open, and the platform has everything: the run ends in AWAITING_PLATFORM
+	handedOver bool  // pending, and it is the turn of the owner of the account
+	refused    bool  // open, but the platform refuses to go on with it or to say more, and would again
+	lost       error // open, but this call has found the channel disconnected
 }
 
 var (
@@ -122,7 +123,7 @@ func (p *Processor) publish(ctx context.Context, queued *domain.Post, anew bool)
 	defer stopRenewing()
 
 	end, err := p.attempt(ctx, running, r, stopRenewing)
-	if end != nil && end.pending && r.post.LastErrorMessage != domain.NotConfirmedMessage {
+	if end != nil && end.pending && !r.post.WaitedOut() {
 		r.moved = true // if the platform had refused to go on with it, it works on it after all
 	}
 	if anew && end != nil && end.answered() && r.stuck() && running.Err() == nil {
@@ -207,10 +208,14 @@ func (p *Processor) giveUp(ctx context.Context, r *run) *ending {
 	return nil
 }
 
-// learntNothing ends a question about a publication that only a person can go on with: the post stays as it was.
+// learntNothing ends a question about a publication that only a person can go on with, and that has not come out: the post
+// stays as it was.
 func learntNothing(r *run, end *ending) {
 	end.store = domain.RunFailure{RetryCount: r.post.RetryCount, Message: r.post.LastErrorMessage}
-	if end.pending {
+	switch {
+	case end.handedOver: // it had its 24 hours, and now it is known for whom
+		end.store.Message, end.err, end.reason = domain.NotPostedMessage, errNotPosted, errNotPosted
+	case end.pending:
 		end.err, end.reason = errNotConfirmed, errNotConfirmed
 	}
 	if end.alert != alertFailed {
@@ -431,7 +436,7 @@ func (p *Processor) judge(running context.Context, r *run, outcome *domain.Publi
 	case errors.Is(err, domain.ErrOutcomeUnknown), len(r.handle) == 0 && (pending || r.unsaved):
 		return unknown(running, r, err)
 	case pending:
-		return &ending{open: true, pending: true}
+		return &ending{open: true, pending: true, handedOver: outcome.HandedOver}
 	case dead: // nothing came out and nothing will: another attempt starts a new publication
 		end.store.DropHandle = true
 		if limit, ok := limitOf(err); ok {
@@ -649,8 +654,10 @@ func commentsHeld(rec domain.PublishRecord, notStored error) error {
 	return notStored
 }
 
-// announce posts the comments of a post that has just been published, unless they are held, and tells the operators.
+// announce posts the comments of a post that has just been published, unless they are held, and tells the operators. Every
+// post that comes out passes here, whether a run or a question has found it out.
 func (p *Processor) announce(ctx context.Context, r *run, publisher domain.PublisherPort, token string, outcome *domain.PublishResult, held error) {
+	p.remarkExchange(ctx, r, publisher, outcome)
 	p.logger.Info("Successfully published post to channel",
 		"platform", r.channel.Platform, "post_id", r.post.ID, "channel_id", r.channel.ExternalID, "external_post_id", outcome.ExternalPostID)
 	var posted int

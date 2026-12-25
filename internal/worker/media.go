@@ -11,6 +11,7 @@ import (
 
 // A platform with OwnMediaOnly publishes files of the post's workspace only. The worker looks at them again before every
 // publication: it is the last place where a file of another workspace, or one its approver has not seen, could slip in.
+// A platform that fetches a file itself does so a moment later, so handover.go looks once more.
 
 var (
 	errMediaUnread = errors.New("the media files of the post could not be read")
@@ -68,20 +69,41 @@ func exchanged(post *domain.Post, asset domain.MediaAsset, written time.Time) bo
 	return post.ReviewedAt != nil && !asset.CreatedAt.After(*post.ReviewedAt) && written.After(*post.ReviewedAt)
 }
 
+// fileOf finds the file of the run's post that an adapter names by its URL.
+func (p *Processor) fileOf(ctx context.Context, r *run, url string) (domain.MediaAsset, error) {
+	if !slices.Contains(r.post.MediaURLs, url) {
+		return domain.MediaAsset{}, domain.ErrMediaNotFound
+	}
+	assets, err := p.ownMedia(ctx, []string{url})
+	if err != nil {
+		return domain.MediaAsset{}, err
+	}
+	if p.media == nil {
+		return domain.MediaAsset{}, errNoStorage
+	}
+	return assets[0], nil
+}
+
+// mediaAddress is PublishRequest.MediaAddress of a run. The run is in the address: otherwise a cache in front of the
+// storage could still have what was there before the file was written again. The storage ignores the parameter.
+func (p *Processor) mediaAddress(r *run) func(context.Context, string) (string, error) {
+	return func(ctx context.Context, url string) (string, error) {
+		asset, err := p.fileOf(ctx, r, url)
+		if err != nil {
+			return "", err
+		}
+		return p.media.Address(asset.StorageKey) + "?x-start=" + r.id, nil
+	}
+}
+
 // openMedia is PublishRequest.OpenMedia of a run.
 func (p *Processor) openMedia(r *run) func(context.Context, string, int64) (*domain.MediaStream, error) {
 	return func(ctx context.Context, url string, offset int64) (*domain.MediaStream, error) {
-		if !slices.Contains(r.post.MediaURLs, url) {
-			return nil, domain.ErrMediaNotFound
-		}
-		assets, err := p.ownMedia(ctx, []string{url})
+		asset, err := p.fileOf(ctx, r, url)
 		if err != nil {
 			return nil, err
 		}
-		if p.media == nil {
-			return nil, errNoStorage
-		}
-		stream, err := p.media.Open(ctx, assets[0].StorageKey, offset)
+		stream, err := p.media.Open(ctx, asset.StorageKey, offset)
 		if errors.Is(err, domain.ErrMediaNotFound) {
 			return nil, domain.ErrMediaNotFound
 		}
@@ -89,7 +111,7 @@ func (p *Processor) openMedia(r *run) func(context.Context, string, int64) (*dom
 			p.logger.Error("Could not read a media file", "post_id", r.post.ID, "error", err)
 			return nil, errMediaUnread
 		}
-		if exchanged(r.post, assets[0], stream.Modified) {
+		if exchanged(r.post, asset, stream.Modified) {
 			stream.Body.Close()
 			return nil, domain.ErrMediaChanged
 		}

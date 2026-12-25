@@ -40,8 +40,9 @@ func (p *Processor) call(ctx context.Context, r *run, publisher domain.Publisher
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	handle, _ := splitHandle(r.handle)
 	outcome, err := publisher.Publish(ctx, domain.PublishRequest{Channel: r.channel, AccessToken: token, Post: r.post,
-		Handle: maps.Clone(r.handle), OnlyAsk: r.onlyAsk, SaveHandle: p.saveHandle(ctx, r), OpenMedia: p.openMedia(r)})
+		Handle: handle, OnlyAsk: r.onlyAsk, SaveHandle: p.saveHandle(ctx, r), OpenMedia: p.openMedia(r), MediaAddress: p.mediaAddress(r)})
 	return r.secrets.cleanResult(outcome), r.secrets.cleanError(err)
 }
 
@@ -49,26 +50,35 @@ func (p *Processor) call(ctx context.Context, r *run, publisher domain.Publisher
 // means a post nobody can ask about.
 func (p *Processor) saveHandle(ctx context.Context, r *run) func(domain.PublishHandle) error {
 	return func(handle domain.PublishHandle) error {
-		if len(handle) > 0 && !r.unsaved && maps.Equal(r.handle, handle) {
+		known, kept := splitHandle(r.handle)
+		if len(handle) > 0 && !r.unsaved && maps.Equal(known, handle) {
 			return nil // it is stored, and the publication has not gone on
 		}
-		r.secrets.add(handle)
-		sealed, err := p.creds.SealHandle(ctx, r.post, handle)
-		if err == nil {
-			storing, cancel := p.outliving(ctx)
-			defer cancel()
-			err = persist(storing, func(ctx context.Context) error {
-				return p.store.SavePublishHandle(ctx, r.post.ID, r.id, sealed)
-			})
+		if len(handle) > 0 { // an empty one is refused below
+			maps.Copy(kept, handle)
+			handle = kept
 		}
-		if err != nil {
-			r.unsaved = true
-			p.logger.Error("Could not store the publish handle", "post_id", r.post.ID, "error", err)
-			return errHandleNotSaved
-		}
-		r.handle, r.moved, r.unsaved = maps.Clone(handle), true, false
-		return nil
+		return p.storeHandle(ctx, r, handle)
 	}
+}
+
+func (p *Processor) storeHandle(ctx context.Context, r *run, handle domain.PublishHandle) error {
+	r.secrets.add(handle)
+	sealed, err := p.creds.SealHandle(ctx, r.post, handle)
+	if err == nil {
+		storing, cancel := p.outliving(ctx)
+		defer cancel()
+		err = persist(storing, func(ctx context.Context) error {
+			return p.store.SavePublishHandle(ctx, r.post.ID, r.id, sealed)
+		})
+	}
+	if err != nil {
+		r.unsaved = true
+		p.logger.Error("Could not store the publish handle", "post_id", r.post.ID, "error", err)
+		return errHandleNotSaved
+	}
+	r.handle, r.moved, r.unsaved = handle, true, false
+	return nil
 }
 
 // secrets are the handle values of a run in every spelling an answer or an error may repeat them in.

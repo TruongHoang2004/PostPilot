@@ -390,7 +390,7 @@ type world struct {
 
 var quickLimits = worker.Limits{
 	Renew: time.Hour, GiveUp: 2 * time.Hour, Ages: ages, RecoverEvery: time.Hour, RecoverFirst: time.Hour,
-	PollPlaces: 8, PollPosts: 10, PollTurn: time.Minute, PollLease: 3 * time.Minute, PollCall: 5 * time.Second, PollFor: 24 * time.Hour,
+	PollPlaces: 8, PollPosts: 10, PollTurn: time.Minute, PollLease: 3 * time.Minute, PollCall: 5 * time.Second, LookAgain: 200 * time.Millisecond, PollFor: 24 * time.Hour,
 	PollPause: time.Hour, HoldMin: time.Minute, HoldMax: 24 * time.Hour, WaitStep: time.Hour, TellWait: time.Hour,
 	Outcome: time.Second, Stop: 5 * time.Second, DirectRuns: 4, DirectWait: 5 * time.Second,
 	CommentDelays: []time.Duration{0, time.Millisecond},

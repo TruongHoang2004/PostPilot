@@ -57,6 +57,8 @@ func (s *shelf) Open(ctx context.Context, key string, offset int64) (*domain.Med
 	return &domain.MediaStream{MediaInfo: info, Body: io.NopCloser(strings.NewReader(s.files[key][offset:]))}, nil
 }
 
+func (s *shelf) Address(key string) string { return "https://now.example/" + key }
+
 func clipShelf() *shelf {
 	return &shelf{files: map[string]string{"uploads/clip.mp4": "0123456789", "uploads/other.mp4": "another one", "uploads/theirs.mp4": "theirs"}, written: time.Now().Add(-time.Hour)}
 }
@@ -249,6 +251,43 @@ func TestMediaExchangedAtTheLastMoment(t *testing.T) {
 	})
 	if err := f.publishClip(t, storage, post); err == nil || !slices.Equal(got, []error{nil, domain.ErrMediaChanged, domain.ErrMediaChanged}) {
 		t.Fatalf("%v, the adapter got %v", err, got)
+	}
+}
+
+// describedAs is ClipPlat with another description.
+type describedAs struct {
+	clipPlatform
+	desc domain.PlatformDescriptor
+}
+
+func (p *describedAs) Describe() domain.PlatformDescriptor { return p.desc }
+
+// A platform that fetches a file itself may have an exchanged one, and the post can be out before anybody was told.
+func TestExchangeIsNamedWithThePostThatIsOut(t *testing.T) {
+	const warning = "⚠️ Tệp bị thay sau khi duyệt, xem lại video đã đăng"
+	fetches := domain.PlatformDescriptor{OwnMediaOnly: true}
+	for name, tc := range map[string]struct {
+		desc         domain.PlatformDescriptor
+		handle       domain.PublishHandle
+		remark, want string
+	}{
+		"nobody was told":                {desc: fetches, want: warning},
+		"the adapter has a remark":       {desc: fetches, remark: "Riêng tư", want: "Riêng tư\n" + warning},
+		"the operators were told before": {desc: fetches, handle: domain.PublishHandle{toldKey: ""}},
+		"the worker has sent the file":   {desc: domain.PlatformDescriptor{OwnMediaOnly: true, SendsFiles: true}},
+		"it takes files from everywhere": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, storage, approved := newClipFixture(t, nil), clipShelf(), time.Now().Add(time.Minute)
+			storage.written = approved.Add(time.Minute)
+			p := f.processor()
+			p.WithMedia(storage)
+			outcome := &domain.PublishResult{Remark: tc.remark}
+			p.remarkExchange(f.ctx, &run{post: &domain.Post{MediaURLs: []string{clipURL}, ReviewedAt: &approved}, handle: tc.handle}, &describedAs{desc: tc.desc}, outcome)
+			if outcome.Remark != tc.want {
+				t.Errorf("the message has %q, want %q", outcome.Remark, tc.want)
+			}
+		})
 	}
 }
 

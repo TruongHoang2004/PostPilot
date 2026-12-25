@@ -67,7 +67,8 @@ func (b *wholeBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Stat asks about an object without reading it.
+// Stat asks about an object without reading it. An answer without a length is enough: a storage may leave it out for an
+// object with a Content-Encoding, and whoever writes a file again chooses that.
 func (s *S3Service) Stat(ctx context.Context, storageKey string) (domain.MediaInfo, error) {
 	resp, err := s.ask(ctx, http.MethodHead, storageKey, "")
 	if err != nil {
@@ -78,11 +79,16 @@ func (s *S3Service) Stat(ctx context.Context, storageKey string) (domain.MediaIn
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		return domain.MediaInfo{}, domain.ErrMediaNotFound
-	case resp.StatusCode != http.StatusOK || info.Size < 0:
+	case resp.StatusCode != http.StatusOK:
 		return domain.MediaInfo{}, fmt.Errorf("storage read: status %d", resp.StatusCode)
 	}
 	err = describe(resp, &info)
 	return info, err
+}
+
+// Address implements domain.MediaSource.
+func (s *S3Service) Address(storageKey string) string {
+	return s.PublicBaseURL + "/" + escapeObjectPath(storageKey)
 }
 
 // ask sends one signed request. The caller closes the body.

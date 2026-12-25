@@ -19,15 +19,16 @@ func TestProductionLimits(t *testing.T) {
 	)
 	for name, l := range map[string]Limits{"worker": DefaultLimits, "api": APILimits()} {
 		// The longest one: a token, the call, another token because the platform refuses the first, the message about the
-		// channel, and the end of a post that has waited long enough.
-		question := token + l.PollCall + token + telegram + l.Outcome + lockWait
+		// channel, and the end of a post that has waited long enough. Or a video has reached the inbox: its file, the note,
+		// the message, its mark and the plan.
+		question := token + l.PollCall + max(token+telegram+l.Outcome+lockWait, l.LookAgain+lockWait+telegram+l.Outcome+lockWait+lockWait)
 		for rule, ok := range map[string]bool{
 			"a run misses several renewals before it gives up":                       4*l.Renew <= l.GiveUp,
 			"a run has given up and stored its outcome before recovery takes a post": l.GiveUp+l.Outcome < l.Ages.Running,
 			"living runs renew before the first recovery":                            l.RecoverFirst >= l.Ages.Running,
 			"a queued post is not taken for lost before a running one":               l.Ages.Running < l.Ages.Queued && l.Ages.Queued < l.Ages.TooLate,
 			"an outcome is tried again after a wait for a lock":                      l.Outcome > lockWait,
-			"a question ends before another poller may ask it":                       question < l.PollLease,
+			"a question ends before another poller may ask it":                       l.LookAgain >= time.Second && question < l.PollLease,
 			"a turn of polls has places and posts":                                   l.PollPlaces > 0 && l.PollPosts > 0 && l.PollTurn > l.PollCall,
 			"a request is answered before the server closes it":                      l.DirectRuns > 0 && l.DirectWait+l.Outcome < apiAnswer,
 		} {

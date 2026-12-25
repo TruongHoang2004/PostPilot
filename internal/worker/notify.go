@@ -81,6 +81,10 @@ func (p *Processor) notifyFailed(ctx context.Context, post *domain.Post, channel
 // notifyUnknown reports a post that may be public. reason is nil when the platform did not answer clearly.
 func (p *Processor) notifyUnknown(ctx context.Context, post *domain.Post, channel domain.Channel, reason error) {
 	desc := p.wording(channel)
+	if errors.Is(reason, errNotPosted) { // PostPilot knows where it is
+		p.notifyPost(ctx, post, []string{"⚠️ Chưa đăng trong app " + desc.DisplayName + " · " + channel.Name, "Lý do: video nằm trong hộp thư " + desc.DisplayName + " hơn 24 giờ"})
+		return
+	}
 	why := desc.DisplayName + " không trả lời rõ ràng"
 	switch {
 	case reason == nil:
@@ -92,6 +96,17 @@ func (p *Processor) notifyUnknown(ctx context.Context, post *domain.Post, channe
 		why = failureReason(desc, reason)
 	}
 	p.notifyPost(ctx, post, []string{"⚠️ Chưa rõ đã đăng hay chưa · " + channel.Name, "Lý do: " + why, "Kiểm tra " + desc.AccountNoun + " trước khi đăng lại"})
+}
+
+// notifyHandedOver tells the owner of the account that it is their turn. exchanged: what they find there may not be what
+// was approved.
+func (p *Processor) notifyHandedOver(ctx context.Context, post *domain.Post, channel domain.Channel, exchanged bool) error {
+	desc := p.wording(channel)
+	lines := []string{"📥 Đã gửi vào hộp thư " + desc.DisplayName + " · " + channel.Name, "Mở app " + desc.DisplayName + " để đăng"}
+	if exchanged {
+		lines = append(lines, "⚠️ Tệp bị thay sau khi duyệt, xem lại video trước khi đăng")
+	}
+	return p.notifyPost(ctx, post, lines)
 }
 
 // accountChanged says why a channel lost its connection although its token works.
@@ -117,8 +132,8 @@ func disconnectedMessage(frontendURL string, channel domain.Channel, desc domain
 	}
 }
 
-func (p *Processor) notifyPost(ctx context.Context, post *domain.Post, lines []string) {
-	_ = p.notifier.Send(ctx, notifier.Message{
+func (p *Processor) notifyPost(ctx context.Context, post *domain.Post, lines []string) error {
+	return p.notifier.Send(ctx, notifier.Message{
 		Text: strings.Join(lines, "\n"), ButtonText: openPostLabel,
 		ButtonURL: studioLink(p.cfg.FrontendURL, post.OrganizationID, "post", post.ID),
 	})

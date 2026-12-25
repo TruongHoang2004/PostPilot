@@ -88,7 +88,7 @@ var (
 
 // MediaInfo is what the storage says about a file.
 type MediaInfo struct {
-	Size     int64
+	Size     int64     // -1: the storage did not say, only from Stat
 	Modified time.Time // when its content was written
 	Version  string    // another one whenever the content is another one
 	Encoded  bool      // stored with a Content-Encoding: a browser may show another file than the one that is stored
@@ -100,9 +100,11 @@ type MediaStream struct {
 	Body      io.ReadCloser // from the requested offset to the end
 }
 
-// MediaSource reads stored media files without a public address. Its errors never hold an address or a key.
+// MediaSource reads stored media files without their public address. Its errors never hold an address or a key.
 type MediaSource interface {
 	Stat(ctx context.Context, storageKey string) (MediaInfo, error)
 	// Open reads a file from an offset to its end.
 	Open(ctx context.Context, storageKey string, offset int64) (*MediaStream, error)
+	// Address is where others read the file today.
+	Address(storageKey string) string
 }

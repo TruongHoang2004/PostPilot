@@ -41,6 +41,8 @@ func (c *clips) Open(ctx context.Context, key string, offset int64) (*domain.Med
 	return &domain.MediaStream{MediaInfo: info, Body: io.NopCloser(bytes.NewReader(c.data[offset:]))}, err
 }
 
+func (c *clips) Address(key string) string { return "https://now.example/" + key }
+
 // exchange replaces the file by another one of the same size.
 func (c *clips) exchange() {
 	c.mu.Lock()

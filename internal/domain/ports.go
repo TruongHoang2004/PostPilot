@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -82,6 +83,10 @@ type PublishRequest struct {
 	// OpenMedia reads one of the post's media files, named by its URL, from the offset to its end. Close the body. After
 	// ErrMediaNotFound and ErrMediaChanged there is no use in trying again.
 	OpenMedia func(ctx context.Context, url string, offset int64) (*MediaStream, error)
+	// MediaAddress is where a platform can fetch one of the post's media files itself, named by its URL. The two differ:
+	// this one follows a storage that has moved since the upload, and is new for every start, so that no cache answers with
+	// an older file. Whether the file changes before the platform fetches it, nobody can tell here. ErrMediaNotFound as above.
+	MediaAddress func(ctx context.Context, url string) (string, error)
 }
 
 // PublishResult contains the outcome after an adapter publishes a post to the target platform.
@@ -98,6 +103,7 @@ type PublishResult struct {
 
 	// Only from adapters that save a handle:
 	Pending            bool // the platform has everything and is still working
+	HandedOver         bool // with Pending: it waits for the owner of the account, who has to post it there
 	PublishedWithoutID bool // the platform confirms the post is out but gives no id (a private TikTok video)
 	Dead               bool // the platform confirms this publication will never come out; the error says why
 }
@@ -195,6 +201,12 @@ type PublisherPort interface {
 // shown in operator notices.
 type Permalinker interface {
 	PermalinkURL(channel Channel, externalPostID string) string
+}
+
+// OwnerPublisher is an optional capability of a publisher adapter. OwnerPublishes reports whether the platform keeps a post
+// with these options until the owner of the account posts it there: such a post can be cancelled while its platform waits.
+type OwnerPublisher interface {
+	OwnerPublishes(options json.RawMessage) bool
 }
 
 // PublisherRegistry holds the publishing adapters of one process. It is immutable after construction,

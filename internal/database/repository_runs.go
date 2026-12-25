@@ -122,7 +122,7 @@ func (s *PostgresStore) RenewRun(ctx context.Context, postID, run string) error 
 
 // SavePublishHandle stores the sealed handle of the publication the run, or the poll that goes on with it, works on. How an
 // earlier run ended says nothing about it any more: recovery would take a publication that has gone on for one that nobody
-// confirms.
+// confirms. The note on a waiting post, whom its platform waits for, stays.
 func (s *PostgresStore) SavePublishHandle(ctx context.Context, postID, run, sealed string) error {
 	if err := requireOrganization(ctx); err != nil {
 		return err
@@ -130,7 +130,8 @@ func (s *PostgresStore) SavePublishHandle(ctx context.Context, postID, run, seal
 	if run == "" || sealed == "" || !isUUID(postID) {
 		return domain.ErrRunConflict
 	}
-	n, err := s.updatePost(ctx, `UPDATE posts SET encrypted_publish_handle = $1, last_error_code = 0, last_error_message = '', updated_at = NOW()
+	n, err := s.updatePost(ctx, `UPDATE posts SET encrypted_publish_handle = $1, last_error_code = 0,
+			last_error_message = CASE WHEN status = 'PROCESSING' THEN '' ELSE last_error_message END, updated_at = NOW()
 		WHERE id = $2::uuid AND organization_id = $3 AND status IN ('PROCESSING', 'AWAITING_PLATFORM') AND publish_run = $4`,
 		sealed, postID, TenantFromContext(ctx).OrganizationID, run)
 	if err == nil && n == 0 {
@@ -228,6 +229,33 @@ func (s *PostgresStore) PlanPoll(ctx context.Context, postID, run string, after 
 	n, err := s.updatePost(ctx, `UPDATE posts SET next_poll_at = NOW() + $1::double precision * INTERVAL '1 second'
 		WHERE id = $2::uuid AND organization_id = $3 AND status = 'AWAITING_PLATFORM' AND publish_run = $4`,
 		after.Seconds(), postID, TenantFromContext(ctx).OrganizationID, run)
+	if err == nil && n == 0 {
+		return domain.ErrRunConflict
+	}
+	return err
+}
+
+// MarkPostHandedOver notes on a waiting post that its platform waits for the owner of the account.
+func (s *PostgresStore) MarkPostHandedOver(ctx context.Context, postID, run string) error {
+	return s.changeAwaiting(ctx, "last_error_message = $4", postID, run, domain.HandedOverMessage)
+}
+
+// CancelAwaitingPost cancels a post that its platform keeps until the owner of the account posts it. Nobody asks about it
+// any more. If it turns out to be posted all the same, PUBLISHED wins.
+func (s *PostgresStore) CancelAwaitingPost(ctx context.Context, postID, run string) error {
+	return s.changeAwaiting(ctx, "status = 'CANCELLED', encrypted_publish_handle = '', awaiting_since = NULL, next_poll_at = NULL, last_error_message = ''", postID, run)
+}
+
+func (s *PostgresStore) changeAwaiting(ctx context.Context, set, postID, run string, args ...any) error {
+	if err := requireOrganization(ctx); err != nil {
+		return err
+	}
+	if run == "" || !isUUID(postID) {
+		return domain.ErrRunConflict
+	}
+	n, err := s.updatePost(ctx, `UPDATE posts SET `+set+`, updated_at = NOW()
+		WHERE id = $1::uuid AND organization_id = $2 AND status = 'AWAITING_PLATFORM' AND publish_run = $3`,
+		append([]any{postID, TenantFromContext(ctx).OrganizationID, run}, args...)...)
 	if err == nil && n == 0 {
 		return domain.ErrRunConflict
 	}
@@ -468,7 +496,10 @@ func (m *InMemoryStore) SavePublishHandle(ctx context.Context, postID, run, seal
 	if err != nil || sealed == "" {
 		return domain.ErrRunConflict
 	}
-	p.EncryptedPublishHandle, p.LastErrorCode, p.LastErrorMessage, p.UpdatedAt = sealed, 0, "", time.Now().UTC()
+	if p.Status == domain.PostStatusProcessing {
+		p.LastErrorMessage = ""
+	}
+	p.EncryptedPublishHandle, p.LastErrorCode, p.UpdatedAt = sealed, 0, time.Now().UTC()
 	return nil
 }
 
@@ -544,6 +575,32 @@ func (m *InMemoryStore) PlanPoll(ctx context.Context, postID, run string, after 
 		return err
 	}
 	m.awaiting[postID].nextPoll = time.Now().UTC().Add(after)
+	return nil
+}
+
+func (m *InMemoryStore) MarkPostHandedOver(ctx context.Context, postID, run string) error {
+	return m.changeAwaiting(ctx, postID, run, func(p *domain.Post) { p.LastErrorMessage = domain.HandedOverMessage })
+}
+
+func (m *InMemoryStore) CancelAwaitingPost(ctx context.Context, postID, run string) error {
+	return m.changeAwaiting(ctx, postID, run, func(p *domain.Post) {
+		p.Status, p.EncryptedPublishHandle, p.LastErrorMessage = domain.PostStatusCancelled, "", ""
+		delete(m.awaiting, postID)
+	})
+}
+
+func (m *InMemoryStore) changeAwaiting(ctx context.Context, postID, run string, change func(*domain.Post)) error {
+	if err := requireOrganization(ctx); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, err := m.ownRunLocked(ctx, postID, run, domain.PostStatusAwaitingPlatform)
+	if err != nil {
+		return err
+	}
+	change(p)
+	p.UpdatedAt = time.Now().UTC()
 	return nil
 }
 

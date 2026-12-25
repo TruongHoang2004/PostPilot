@@ -72,12 +72,11 @@ func (s *S3Service) GeneratePresignedPutURL(fileName string, expiresSeconds int)
 	if err != nil {
 		return nil, err
 	}
-	publicURL := fmt.Sprintf("%s/%s", s.PublicBaseURL, escapeObjectPath(storageKey))
 
 	return &PresignedUploadResult{
 		StorageKey: storageKey,
 		UploadURL:  uploadURL,
-		PublicURL:  publicURL,
+		PublicURL:  s.Address(storageKey),
 		ExpiresIn:  expiresSeconds,
 	}, nil
 }
