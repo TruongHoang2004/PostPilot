@@ -55,6 +55,8 @@ Khi bạn quản lý từ **100 đến 1.000+ Kênh (`Channel`)** hoặc đăng 
 
 ## 4. Các Lệnh Kiểm tra & Khắc phục Sự cố Thường dùng
 
+PostgreSQL và Redis ở production là container `shared-postgres` và `shared-redis` trên máy dữ liệu; khi chạy local bằng `docker-compose.yml` là `fbposter-postgres` và `fbposter-redis`.
+
 * **Kiểm tra trạng thái các bản Migration:**
   ```bash
   docker compose run --rm migrate /app/fb-migrate status
@@ -65,7 +67,7 @@ Khi bạn quản lý từ **100 đến 1.000+ Kênh (`Channel`)** hoặc đăng 
   ```
 * **Truy vấn trực tiếp các bài viết bị lỗi trong PostgreSQL:**
   ```bash
-  docker exec -it fbposter-postgres psql -U fbposter -d fb_autoposter -c \
+  docker exec -it shared-postgres psql -U fbposter -d fb_autoposter -c \
     "SELECT id, channel_id, status, retry_count, last_error_code, last_error_message FROM posts WHERE status = 'FAILED';"
   ```
 
@@ -85,13 +87,13 @@ Khi nhận "Chưa rõ đã đăng hay chưa": mở kênh và tìm bài. Bài **c
 
 Xem các bài này:
 ```bash
-docker exec -it fbposter-postgres psql -U fbposter -d fb_autoposter -c \
+docker exec -it shared-postgres psql -U fbposter -d fb_autoposter -c \
   "SELECT id, channel_id, status, updated_at, last_error_message FROM posts WHERE (outcome_unknown OR encrypted_publish_handle <> '') AND status IN ('FAILED','QUEUED');"
 ```
 
 Xem các bài nền tảng đang xử lý:
 ```bash
-docker exec -it fbposter-postgres psql -U fbposter -d fb_autoposter -c \
+docker exec -it shared-postgres psql -U fbposter -d fb_autoposter -c \
   "SELECT id, channel_id, awaiting_since, next_poll_at FROM posts WHERE status = 'AWAITING_PLATFORM' ORDER BY awaiting_since;"
 ```
 
@@ -104,22 +106,25 @@ Log `The post is on the platform twice` hoặc `could not be stored` (mức ERRO
 Studio hiện *Tạm hoãn* kèm giờ thử lại. Không cần làm gì: bài tự đăng khi nền tảng nhận lại. Phải chờ hơn 1 giờ thì Telegram báo một lần cho mỗi đợt chờ. Lần thử kế tiếp muộn hơn 24 giờ kể từ giờ hẹn thì bài hỏng hẳn ngay và có cảnh báo.
 
 ```bash
-docker exec -it fbposter-postgres psql -U fbposter -d fb_autoposter -c \
+docker exec -it shared-postgres psql -U fbposter -d fb_autoposter -c \
   "SELECT id, channel_id, next_retry_at, last_error_message FROM posts WHERE status = 'FAILED' AND last_error_code = 429 AND next_retry_at IS NOT NULL ORDER BY next_retry_at;"
-docker exec -it fbposter-redis redis-cli --scan --pattern 'postpilot:hold:*'
+docker exec -it shared-redis redis-cli --scan --pattern 'postpilot:hold:*'
+docker exec -it shared-redis redis-cli GET postpilot:hold:platform:<NỀN TẢNG>
 ```
+
+Số đầu tiên của giá trị là lúc hết chờ (Unix, giây). Khoá còn thêm 1 giờ sau đó, nên có khoá chưa chắc là đang chờ.
 
 Đã xử lý xong nguyên nhân (ví dụ được tăng hạn mức) mà không muốn chờ:
 
 * Một bài, khi chỉ kênh của nó bị giới hạn: bấm *Thử lại ngay*. Các bài khác giữ giờ đã hẹn.
 * Mọi bài của một kênh hoặc cả nền tảng: xoá giờ chờ trong Redis, rồi cho các bài thử lại ngay.
   ```bash
-  docker exec -it fbposter-redis redis-cli DEL postpilot:hold:platform:<NỀN TẢNG>   # một kênh: postpilot:hold:channel:<id kênh>
-  docker exec -it fbposter-postgres psql -U fbposter -d fb_autoposter -c \
+  docker exec -it shared-redis redis-cli DEL postpilot:hold:platform:<NỀN TẢNG>   # một kênh: postpilot:hold:channel:<id kênh>
+  docker exec -it shared-postgres psql -U fbposter -d fb_autoposter -c \
     "UPDATE posts SET next_retry_at = NOW() WHERE status = 'FAILED' AND last_error_code = 429 AND next_retry_at > NOW()
      AND channel_id IN (SELECT id FROM channels WHERE platform = '<NỀN TẢNG>');"   # một kênh: AND channel_id = '<id kênh>'
   ```
-* Lý do là "workspace đã dùng hết lượt đăng…": xoá thêm `postpilot:share:<NỀN TẢNG>:<kỳ>:<workspace>`. Workspace được tính lại từ đầu cho cả kỳ, nên chỉ làm khi nền tảng đã tăng hạn mức.
+* Lý do là "workspace đã dùng hết lượt đăng…": xoá thêm khoá `postpilot:share:<NỀN TẢNG>:<kỳ>:<id workspace>`, tìm bằng `redis-cli --scan --pattern 'postpilot:share:*'`. Workspace được tính lại từ đầu cho cả kỳ, nên chỉ làm khi nền tảng đã tăng hạn mức.
 
 ## Worker không đọc được tệp đã tải lên
 
