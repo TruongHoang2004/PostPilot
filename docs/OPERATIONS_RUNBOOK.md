@@ -148,7 +148,7 @@ YouTube bật khi cả API và worker có `YOUTUBE_CLIENT_ID` và `YOUTUBE_CLIEN
 | `YOUTUBE_UPLOADS_PER_WORKSPACE` | API, worker | Số lượt tải lên mỗi workspace có trong một ngày, mặc định 20. Hai tiến trình phải dùng cùng một số |
 | `YOUTUBE_MAX_VIDEO_MB` | worker | Tệp lớn nhất, mặc định 2048 |
 
-Trên k3s, API và worker cùng đọc secret `postpilot-env`.
+Trên k3s, API và worker cùng đọc secret `postpilot-env`. Thêm biến: chạy `hexta/scripts/update-env.sh --seal postpilot <TÊN_BIẾN>...` trong repo `Hexta-infra`, merge nhánh `seal-secrets/...`, đợi Argo CD đồng bộ xong, rồi `kubectl -n postpilot rollout restart deployment api worker`.
 
 ### Đăng ký ứng dụng Google
 
@@ -158,7 +158,7 @@ Trên k3s, API và worker cùng đọc secret `postpilot-env`.
 4. Tạo OAuth client loại *Web application* với redirect URI ở bảng trên.
 5. Điền biến môi trường rồi khởi động lại API và worker.
 
-Khi Google chưa xác minh ứng dụng, người kết nối thấy cảnh báo của Google và tối đa 100 người kết nối được. YouTube cũng có thể khoá video ở chế độ Riêng tư; tin *Đã đăng* khi đó ghi rõ.
+Khi Google chưa xác minh ứng dụng, người kết nối thấy cảnh báo của Google và tối đa 100 người kết nối được, tính suốt đời project. Video vẫn đăng công khai được: từ 02/11/2026 YouTube [không còn khoá video](https://developers.google.com/youtube/v3/revision_history) của ứng dụng chưa qua kiểm tra.
 
 Người từng cho một ứng dụng MCP truy cập là đồng ý khi PostPilot chỉ có Fanpage; quyền đó cũng dùng được cho kênh YouTube. Muốn mọi người đọc lại trang đồng ý và quyết định lại thì xoá các quyền đã cấp, một lần: sau khi bản có YouTube đã chạy và trước khi kết nối kênh đầu tiên. Ứng dụng MCP sẽ hỏi đăng nhập lại:
 
@@ -171,6 +171,13 @@ docker exec -it shared-postgres psql -U fbposter -d fb_autoposter -c 'DELETE FRO
 Cả project có 100 lượt tải lên mỗi ngày, tính cả lượt bị từ chối, và bắt đầu lại lúc 0 giờ Pacific (14 hoặc 15 giờ Việt Nam). Với 20 lượt mỗi workspace, năm workspace dùng hết. Xin thêm: [form của YouTube](https://support.google.com/youtube/contact/yt_api_form), YouTube sẽ kiểm tra ứng dụng theo [Developer Policies](https://developers.google.com/youtube/terms/developer-policies).
 
 ### Trước khi xin xác minh hoặc thêm hạn mức
+
+[Google yêu cầu](https://support.google.com/cloud/answer/13464321):
+
+* **Trang chủ** giới thiệu PostPilot, mở được khi chưa đăng nhập và có link tới trang Quyền riêng tư. Google không nhận trang chỉ để đăng nhập, mà `https://postpilot.hexta.org` hiện là như vậy.
+* **Tên miền** `hexta.org` đã xác minh trong Google Search Console, bằng một tài khoản là Owner hoặc Editor của project.
+* **Lý do** cần từng scope, và vì sao scope hẹp hơn không đủ.
+* **Video minh hoạ**, để *Không công khai* trên YouTube: trang đồng ý của Google bằng tiếng Anh, thanh địa chỉ có client ID, rồi kết nối kênh và đăng một video.
 
 Ba trang pháp lý của studio mới chỉ nói về Facebook. Developer Policies yêu cầu thêm:
 
@@ -193,7 +200,7 @@ Người dùng gỡ quyền ở phía Google thì kênh thành *Hết hạn* ở
 | tài khoản đang dùng một Kênh khác, cần kết nối lại YouTube | Tài khoản Google đã chuyển sang kênh khác | Kết nối lại, chọn đúng kênh |
 | YouTube chưa nhận đủ video | *Kiểm tra lại* gặp một lần tải lên dở dang; nó chỉ hỏi, không gửi nốt | *Đăng lại*: PostPilot gửi nốt phần còn thiếu, hoặc tải lại từ đầu nếu YouTube đã bỏ lần đó |
 | Mọi kênh hết hạn sau 7 ngày | Consent screen còn ở "Testing" | *Publish app*, rồi kết nối lại |
-| *Đã đăng*, YouTube đang để video ở chế độ Riêng tư | YouTube khoá video của ứng dụng chưa xác minh | Xin xác minh. Video đã đăng phải tự mở trong YouTube Studio |
+| *Đã đăng*, YouTube đang để video ở chế độ Riêng tư | YouTube hoặc cài đặt của kênh giữ video ở chế độ khác với chế độ đã chọn | Xem lý do và đổi chế độ hiển thị trong YouTube Studio |
 
 ### Kiểm tra với kênh thật
 
@@ -223,12 +230,16 @@ PostPilot gửi video vào **hộp thư TikTok** của tài khoản. Người gi
 
 ### Đăng ký ứng dụng TikTok
 
+TikTok phải duyệt ứng dụng thì mọi người mới dùng được. [Tiêu chí duyệt](https://developers.tiktok.com/docs/en/app-review-guidelines): không nhận ứng dụng dùng riêng hay còn đang thử, và trang web khai báo không được là trang đăng nhập hay landing page. Trước khi được duyệt, dùng [Sandbox](https://developers.tiktok.com/docs/en/add-a-sandbox) với tối đa 10 tài khoản TikTok đã thêm vào. TikTok chỉ ghi Sandbox không đăng được video công khai; gửi vào hộp thư thì phải thử mới biết.
+
 1. Tạo ứng dụng ở [TikTok for Developers](https://developers.tiktok.com/), thêm sản phẩm *Login Kit* và *Content Posting API*.
 2. Xin hai scope `user.info.basic` và `video.upload`.
 3. Khai redirect URI ở bảng trên: phải là `https`, không có tham số.
-4. Xác minh tên miền của `R2_PUBLIC_BASE_URL`, vì TikTok tự tải video từ đó. Phải là tên miền riêng, không dùng được `r2.dev`, và không được chuyển hướng. Cache trước tên miền này phải phân biệt tham số của địa chỉ (`x-start`, `x-visit`), như mặc định của Cloudflare; nếu không, người duyệt và TikTok có thể nhận bản cũ của một tệp đã tải lên lại.
-5. Điền biến môi trường rồi khởi động lại API và worker.
-6. Nếu chưa từng bật YouTube: xoá các quyền đã cấp cho ứng dụng MCP trước khi kết nối tài khoản đầu tiên, bằng lệnh ở phần YouTube.
+4. Xác minh tên miền của `R2_PUBLIC_BASE_URL`, vì TikTok tự tải video từ đó. Phải là tên miền riêng, không dùng được `r2.dev`, và không được chuyển hướng. Xác minh `hexta.org` bằng DNS thì mọi tên miền con cũng được tính, kể cả trang web và các trang pháp lý mà TikTok cũng đòi xác minh. Cache trước tên miền này phải phân biệt tham số của địa chỉ (`x-start`, `x-visit`), như mặc định của Cloudflare; nếu không, người duyệt và TikTok có thể nhận bản cũ của một tệp đã tải lên lại.
+5. Tạo Sandbox, thêm các tài khoản thử. Điền key hiện ở trang Sandbox vào biến môi trường rồi khởi động lại API và worker.
+6. Quay video minh hoạ trên đúng tên miền đã khai: kết nối tài khoản, gửi một video, mở nó trong hộp thư TikTok. Tối đa 5 video, mỗi video 50 MB. Gửi ứng dụng đi duyệt.
+7. Được duyệt thì đổi sang key của bản production. Tài khoản nào thành *Hết hạn* thì kết nối lại.
+8. Nếu chưa từng bật YouTube: xoá các quyền đã cấp cho ứng dụng MCP trước khi kết nối tài khoản đầu tiên, bằng lệnh ở phần YouTube.
 
 ### PostPilot báo gì, làm gì
 
@@ -265,6 +276,8 @@ Các migration này chỉ thêm cột có giá trị mặc định và một ind
 
 **Triển khai**: chạy `migrate`, dừng worker cũ, rồi khởi động `api` và worker mới. Không chạy hai phiên bản worker cùng lúc: bản cũ không kiểm tra `publish_run`.
 
+Trên k3s, merge vào `main` là triển khai luôn: CI build image, `Hexta-infra` đổi tag, Argo CD chạy job `migrate` rồi thay API và worker (worker dùng `Recreate`, nên hai bản không chạy cùng lúc). Job `migrate` hỏng thì bản cũ vẫn chạy.
+
 **Rollback** chỉ đổi image và giữ nguyên schema: bản cũ chạy được khi có thêm các cột này. Đừng chạy `migrate down`: mất refresh token, tuỳ chọn YouTube và TikTok của bài và thông tin bài nào có thể đã công khai. Bản cũ không tự phục hồi bài kẹt, không biết bài nào có thể đã công khai và không đăng được YouTube hay TikTok, nên làm đủ các bước theo thứ tự:
 
 1. Gỡ lịch hoặc huỷ các bài YouTube và TikTok đang chờ. Bản cũ sẽ báo hỏng từng bài khi tới giờ:
@@ -272,7 +285,7 @@ Các migration này chỉ thêm cột có giá trị mặc định và một ind
    SELECT p.id, p.status, p.scheduled_at FROM posts p JOIN channels c ON c.id = p.channel_id
    WHERE c.platform IN ('YOUTUBE', 'TIKTOK') AND (p.status = 'AWAITING_PLATFORM' AND c.platform = 'TIKTOK' OR p.status IN ('SCHEDULED', 'QUEUED') OR (p.status = 'FAILED' AND p.next_retry_at IS NOT NULL));
    ```
-2. Dừng `api` và mọi worker.
+2. Dừng `api` và mọi worker. Trên k3s, tắt auto-sync trước, nếu không Argo CD bật lại chúng ngay: bỏ `automated` trong `hexta/argocd/apps/postpilot.yaml` của `Hexta-infra`, push, đợi Argo CD hết báo auto-sync, rồi `kubectl -n postpilot scale deployment api worker --replicas=0`.
 3. Kết thúc các lần đăng dở. Bản cũ hoặc không bao giờ lấy lại chúng, hoặc sẽ đăng lại từ đầu:
    ```sql
    UPDATE posts SET status = 'FAILED', next_retry_at = NULL, outcome_unknown = TRUE, publish_run = gen_random_uuid()::text,
@@ -290,7 +303,7 @@ Các migration này chỉ thêm cột có giá trị mặc định và một ind
    ```sql
    UPDATE posts SET status = 'SCHEDULED' WHERE status = 'QUEUED';
    ```
-7. Đổi sang image cũ và khởi động lại.
+7. Đổi sang image cũ và khởi động lại. Trên k3s: chạy workflow *Release* của `Hexta-infra` với app `postpilot` và tag cũ, rồi bật lại `automated`. Revert ở `main` của PostPilot trước lần merge kế tiếp, vì lần đó sẽ đưa bản mới trở lại.
 
 ## Migration 000007 và bài soạn sẵn
 
