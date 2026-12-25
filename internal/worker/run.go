@@ -20,7 +20,7 @@ type run struct {
 
 	started bool                 // this run has started the publication, instead of going on with one
 	handle  domain.PublishHandle // what is stored of the open publication; empty: none
-	moved   bool                 // this run has changed it: the publication goes on
+	moved   bool                 // the publication goes on: this run has changed it, or the platform works on it after all
 	anew    bool                 // the stored publication is to be given up right before another one starts
 	unsaved bool                 // the last SaveHandle failed
 	secrets secrets
@@ -119,6 +119,9 @@ func (p *Processor) publish(ctx context.Context, queued *domain.Post, anew bool)
 	defer stopRenewing()
 
 	end, err := p.attempt(ctx, running, r, stopRenewing)
+	if end != nil && end.pending && r.post.LastErrorMessage != domain.NotConfirmedMessage {
+		r.moved = true // if the platform had refused to go on with it, it works on it after all
+	}
 	if anew && end != nil && end.answered() && r.stuck() && running.Err() == nil {
 		r.handle, r.anew = nil, true
 		end, err = p.attempt(ctx, running, r, stopRenewing)
@@ -134,6 +137,9 @@ func (p *Processor) publish(ctx context.Context, queued *domain.Post, anew bool)
 		err := p.await(ctx, r)
 		p.takesAgain(ctx, r)
 		return err
+	case r.stuck() && !anew && end.store.NextRetryAt != nil:
+		// It is dead, and the person has only asked: whether another one is started is a decision of its own.
+		end.store.NextRetryAt, end.alert, end.tried = nil, alertFailed, r.attempt
 	case end.refused && end.store.NextRetryAt == nil:
 		end.store.Message = domain.NotConfirmedBecause(end.store.Message)
 	}
@@ -427,7 +433,7 @@ func (p *Processor) judge(running context.Context, r *run, outcome *domain.Publi
 	case errors.As(err, &platErr):
 		return p.refused(running, r, outcome, platErr, end)
 	case outcome == nil || len(outcome.Steps) == 0 || domain.IsNothingPublic(err):
-		if running.Err() != nil {
+		if running.Err() != nil || errors.Is(err, errMediaUnread) {
 			p.planRetry(r, end)
 		}
 		return end
@@ -442,8 +448,8 @@ func unknown(running context.Context, r *run, err error) *ending {
 	switch {
 	case running.Err() != nil:
 		end.reason = errInterrupted
-	case operatorText(err) != "":
-		end.reason = err // the platform's adapter knows more than that the answer was not clear
+	case plainReason(err) != "":
+		end.reason = err // more is known than that the answer was not clear
 	}
 	return end
 }
@@ -475,8 +481,13 @@ func (p *Processor) stillOpen(running context.Context, r *run, platErr domain.Pu
 		end.refused = !platErr.IsTokenInvalid() && !platErr.IsRetryable()
 	}
 	end.alert, end.reason = alertUnknown, nil
-	if running.Err() != nil {
+	switch {
+	case running.Err() != nil:
 		end.reason = errInterrupted
+	case platErr != nil && platErr.IsTokenInvalid():
+		end.reason = errAccessRefused
+	case plainReason(end.err) != "":
+		end.reason = end.err
 	}
 	p.planRetry(r, end)
 	return end

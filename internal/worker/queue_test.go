@@ -54,7 +54,9 @@ func TestJobMovesToTheUploadQueue(t *testing.T) {
 	if post.QueueTier != domain.QueueTierHeavy {
 		t.Fatalf("stored tier %s", post.QueueTier)
 	}
-	if err := p.ProcessJob(f.ctx, post.Job(time.Now())); err != nil || calls != 0 {
+	pushed := post.Job(time.Now())
+	pushed.Anew = true
+	if err := p.ProcessJob(f.ctx, pushed); err != nil || calls != 0 {
 		t.Fatalf("%v, %d calls", err, calls)
 	}
 	f.wantDepths(t, queue, 0, 0, 1)
@@ -62,7 +64,7 @@ func TestJobMovesToTheUploadQueue(t *testing.T) {
 		t.Fatalf("passing on has changed the post: %s, tier %s", got.Status, got.QueueTier)
 	}
 	job, err := queue.DequeuePublishJob(f.ctx, domain.QueueTierUpload, 0)
-	if err != nil || job.QueueTier != domain.QueueTierUpload || job.RunID != post.PublishRun || job.OrganizationID != post.OrganizationID || job.PostID != post.ID {
+	if err != nil || job.QueueTier != domain.QueueTierUpload || job.RunID != post.PublishRun || job.OrganizationID != post.OrganizationID || job.PostID != post.ID || !job.Anew {
 		t.Fatalf("job %+v, %v", job, err)
 	}
 	if err := p.ProcessJob(f.ctx, *job); err != nil || calls != 1 {

@@ -34,8 +34,8 @@ func TestOwnMediaOnly(t *testing.T) {
 	}
 	const refused = "ClipPlat only takes files uploaded to PostPilot (channel own)"
 	at := svc.now().Add(time.Hour)
-	item := func(url string) *domain.LibraryItem {
-		it, err := store.CreateLibraryItem(ctx, &domain.LibraryItem{Title: "t", Content: "hi", MediaType: domain.MediaTypeVideo, MediaURLs: []string{url}})
+	item := func(urls []string) *domain.LibraryItem {
+		it, err := store.CreateLibraryItem(ctx, &domain.LibraryItem{Title: "t", Content: "hi", MediaType: domain.MediaTypeVideo, MediaURLs: urls})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -45,20 +45,20 @@ func TestOwnMediaOnly(t *testing.T) {
 	if ferr != nil {
 		t.Fatal(ferr)
 	}
-	ways := map[string]func(url string, channels ...string) *Error{
-		"create": func(url string, channels ...string) *Error {
-			_, ferr := svc.Create(ctx, Targets{ChannelIDs: channels}, Draft{Content: "hi", MediaType: "VIDEO", MediaURLs: []string{url}, ScheduledAt: at}, Options{})
+	ways := map[string]func(urls []string, channels ...string) *Error{
+		"create": func(urls []string, channels ...string) *Error {
+			_, ferr := svc.Create(ctx, Targets{ChannelIDs: channels}, Draft{Content: "hi", MediaType: "VIDEO", MediaURLs: urls, ScheduledAt: at}, Options{})
 			return ferr
 		},
-		"bulk": func(url string, channels ...string) *Error {
-			_, ferr := svc.CreateBulk(ctx, &BulkRequest{Targets: Targets{ChannelIDs: channels}, Items: []BulkItem{{Content: "hi", MediaType: "VIDEO", MediaURLs: []string{url}, ScheduledAt: &at}}})
+		"bulk": func(urls []string, channels ...string) *Error {
+			_, ferr := svc.CreateBulk(ctx, &BulkRequest{Targets: Targets{ChannelIDs: channels}, Items: []BulkItem{{Content: "hi", MediaType: "VIDEO", MediaURLs: urls, ScheduledAt: &at}}})
 			if ferr != nil && len(ferr.Message) > 10 {
 				ferr.Message = ferr.Message[len("items[0]: "):]
 			}
 			return ferr
 		},
-		"library": func(url string, channels ...string) *Error {
-			_, ferr := svc.ScheduleLibraryItem(ctx, item(url).ID, Targets{ChannelIDs: channels}, LibrarySchedule{ScheduledAt: at})
+		"library": func(urls []string, channels ...string) *Error {
+			_, ferr := svc.ScheduleLibraryItem(ctx, item(urls).ID, Targets{ChannelIDs: channels}, LibrarySchedule{ScheduledAt: at})
 			return ferr
 		},
 	}
@@ -66,17 +66,17 @@ func TestOwnMediaOnly(t *testing.T) {
 	for name, write := range ways {
 		t.Run(name, func(t *testing.T) {
 			before := count()
-			for _, url := range []string{theirs, "https://elsewhere.example/a.mp4", mine + "?v=1"} {
-				wantFail(t, write(url, clips.ID), http.StatusBadRequest, refused)
-				wantFail(t, write(url, video, clips.ID), http.StatusBadRequest, refused) // one bad target of several
+			for _, urls := range [][]string{{theirs}, {"https://elsewhere.example/a.mp4"}, {mine + "?v=1"}, {mine, theirs}} {
+				wantFail(t, write(urls, clips.ID), http.StatusBadRequest, refused)
+				wantFail(t, write(urls, video, clips.ID), http.StatusBadRequest, refused) // one bad target of several
 			}
 			if count() != before || len(queue.jobs) != 0 {
 				t.Fatalf("%d posts, %d jobs were written", count()-before, len(queue.jobs))
 			}
-			if ferr := write(theirs, video); ferr != nil {
+			if ferr := write([]string{theirs}, video); ferr != nil {
 				t.Fatalf("other platforms take any URL: %v", ferr)
 			}
-			if ferr := write(mine, clips.ID, video); ferr != nil {
+			if ferr := write([]string{mine}, clips.ID, video); ferr != nil {
 				t.Fatal(ferr)
 			}
 		})
@@ -91,6 +91,6 @@ func TestOwnMediaOnly(t *testing.T) {
 	})
 	t.Run("the database does not answer", func(t *testing.T) {
 		svc.WithStore(mediaLookupFails{store})
-		wantFail(t, ways["create"](mine, clips.ID), http.StatusInternalServerError, "storage error while looking up media files")
+		wantFail(t, ways["create"]([]string{mine}, clips.ID), http.StatusInternalServerError, "storage error while looking up media files")
 	})
 }

@@ -105,6 +105,43 @@ func TestErrorsWithoutWordsOfTheAdapter(t *testing.T) {
 	}
 }
 
+// When nobody knows whether a post came out, operators read what is known about the cause.
+func TestReasonOfAnUnknownOutcome(t *testing.T) {
+	const words = "BusyA chỉ nhận bài trong giờ hành chính"
+	open, last := domain.PublishHandle{"session": "a session of the platform"}, domain.RunFailure{RetryCount: 2}
+	for name, tc := range map[string]struct {
+		handle domain.PublishHandle // open before the run, which is the last one
+		before domain.RunFailure
+		answer *domain.PublishResult
+		err    error
+		reason string
+	}{
+		"started, no answer":               {nil, last, nil, domain.ErrOutcomeUnknown, "BusyA không trả lời rõ ràng"},
+		"started, words of the adapter":    {nil, last, nil, errors.Join(domain.ErrOutcomeUnknown, limitError{text: words}), words},
+		"open, no answer":                  {open, last, nil, errors.New("connection reset"), "BusyA không trả lời rõ ràng"},
+		"open, words of the adapter":       {open, last, nil, limitError{text: words}, words},
+		"open, its file cannot be read":    {open, last, nil, errMediaUnread, "chưa đọc được tệp của bài"},
+		"open, asked again, still working": {open, notConfirmed, &domain.PublishResult{Pending: true}, nil, "BusyA chưa xác nhận sau 24 giờ"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLimitFixture(t)
+			f.a.answer = func(domain.PublishRequest) (*domain.PublishResult, error) { return tc.answer, tc.err }
+			post := f.run(t, f.ended(t, f.a1, tc.before, tc.handle, nil))
+			f.wantTexts(t, "⚠️ Chưa rõ đã đăng hay chưa · a1\nLý do: "+tc.reason+"\nKiểm tra Kênh trước khi đăng lại")
+			if post.Status != domain.PostStatusFailed || post.NextRetryAt != nil {
+				t.Fatalf("%s, next %v", post.Status, post.NextRetryAt)
+			}
+		})
+	}
+	t.Run("open, access refused although connected", func(t *testing.T) {
+		f := newClipsFixture(t, "stale", false)
+		post := (&limitFixture{messageFixture: f.messageFixture}).ended(t, f.channel, last, open, nil)
+		_ = f.processor().ProcessPostByID(f.ctx, post.ID)
+		f.wantTexts(t, "⚠️ Chưa rõ đã đăng hay chưa · Kênh A\nLý do: Clips từ chối quyền truy cập của Studio\nKiểm tra Studio trước khi đăng lại")
+		f.wantStatus(t, domain.TokenStatusActive)
+	})
+}
+
 func TestWorkerConstructorsRefuseANilRegistry(t *testing.T) {
 	for name, build := range map[string]func(){
 		"processor": func() { NewProcessor(nil, nil, nil, nil, nil, nil, nil) },

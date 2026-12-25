@@ -38,6 +38,14 @@ func (refusal) IsRateLimited() bool    { return false }
 func (e refusal) IsTokenInvalid() bool { return e.token }
 func (e refusal) IsRetryable() bool    { return e.retryable }
 
+// limited is a refusal because of a limit.
+type limited struct {
+	refusal
+	limit domain.Limit
+}
+
+func (e limited) PublisherLimit() (domain.Limit, bool) { return e.limit, true }
+
 func stepWith(id string, err error) (*domain.PublishResult, error) {
 	return &domain.PublishResult{ExternalPostID: id, Steps: []domain.PublishStepOutcome{{Action: "PUBLISH", Error: err}}}, err
 }

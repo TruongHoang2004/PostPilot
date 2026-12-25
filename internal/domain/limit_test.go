@@ -49,6 +49,18 @@ func TestWaitingPost(t *testing.T) {
 			if post.Status != PostStatusFailed {
 				return
 			}
+			post.MediaURLs = []string{"https://cdn.example/a.jpg"}
+			soonAfter := Post{ID: "soon after", ChannelID: "ch1", Status: PostStatusScheduled, ScheduledAt: next.Add(10 * time.Minute)}
+			theirs := Post{ID: "of another page", ChannelID: "ch2", Status: PostStatusScheduled, ScheduledAt: next.Add(time.Hour), MediaURLs: post.MediaURLs}
+			near := EvaluatePageHealth(PageHealthInput{Channel: activePage(), Posts: []Post{post, soonAfter}, OtherPosts: []Post{theirs}, Now: healthNow, Location: hcm(t)})
+			if (near.ShortGaps == 1) != tc.waits || (len(near.SharedContent) == 1) != tc.waits {
+				t.Errorf("%d short gaps, shared %+v", near.ShortGaps, near.SharedContent)
+			}
+			post.ChannelID, theirs.ChannelID = "ch2", "ch1"
+			if other := EvaluatePageHealth(PageHealthInput{Channel: activePage(), Posts: []Post{theirs}, OtherPosts: []Post{post}, Now: healthNow, Location: hcm(t)}); (len(other.SharedContent) == 1) != tc.waits {
+				t.Errorf("shared with the post of another page: %+v", other.SharedContent)
+			}
+			post.ChannelID = "ch1"
 			report := EvaluatePageHealth(PageHealthInput{Channel: activePage(), Posts: []Post{post}, Now: healthNow, Location: hcm(t), PagesOnAccount: 1})
 			var planned, failed int
 			for _, day := range report.Days {

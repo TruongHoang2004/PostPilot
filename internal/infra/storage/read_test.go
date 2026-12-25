@@ -137,6 +137,8 @@ func TestOpenRefusesWhatIsNotThePart(t *testing.T) {
 		"size not told":  {4, write(206, "bytes 4-9/*", "456789")},
 		"range not told": {4, write(206, "", "456789")},
 		"whole file without size": {0, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Last-Modified", written.Format(http.TimeFormat))
+			w.Header().Set("ETag", `"1"`)
 			w.(http.Flusher).Flush()
 			_, _ = io.WriteString(w, "0123456789")
 		}},
@@ -347,6 +349,13 @@ func TestErrorsNeverQuoteTheAnswer(t *testing.T) {
 				t.Fatalf("signatures refused: %v", bucket.refused)
 			}
 		})
+	}
+}
+
+// A storage that takes the connection and does not answer ends the reading, also without a deadline of the caller.
+func TestStorageHasToAnswer(t *testing.T) {
+	if wait := readClient.Transport.(*http.Transport).ResponseHeaderTimeout; wait != 30*time.Second {
+		t.Fatalf("waits %s for an answer", wait)
 	}
 }
 

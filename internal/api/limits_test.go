@@ -145,6 +145,11 @@ func TestResendOfAnOpenPublication(t *testing.T) {
 			if err := f.store.MarkPostFailedOrRetry(f.ctx, open.ID, open.PublishRun, domain.RunFailure{NewRun: "ended", RetryCount: 1, Message: tc.message}); err != nil {
 				t.Fatal(err)
 			}
+			var shown struct{ Post map[string]any }
+			decode(t, doJSON(t, f.Server, f.h, "GET", "/api/v1/posts/"+post.ID, "", ""), &shown)
+			if state, ok := shown.Post["publication_state"]; ok != (tc.message != domain.RecoveredOpenMessage) || ok && state != "NOT_CONFIRMED" {
+				t.Fatalf("clients read %v", shown.Post)
+			}
 			p.answer = domain.PublishResult{ExternalPostID: "321_9"}
 			code, got := f.publishNow(t, post.ID, tc.query)
 			if !tc.anew { // asked in this process, with the result as the answer
@@ -181,6 +186,32 @@ func TestResendOfAnOpenPublication(t *testing.T) {
 	}
 }
 
+// While the platform is held no other publication could start: the person hears it at once. A question can be asked.
+func TestResendAtALimit(t *testing.T) {
+	f, p := newLimitsFixture(t)
+	p.answer = domain.PublishResult{Pending: true}
+	post := f.post(t, domain.PostStatusScheduled)
+	f.publishNow(t, post.ID, "")
+	open := f.read(t, post.ID)
+	if err := f.store.MarkPostFailedOrRetry(f.ctx, open.ID, open.PublishRun, domain.RunFailure{NewRun: "ended", RetryCount: 1, Message: domain.NotConfirmedMessage}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.redis.Hold(f.ctx, "platform:FACEBOOK", redis.Hold{Until: p.ends}); err != nil {
+		t.Fatal(err)
+	}
+	before := row(t, f.read(t, post.ID))
+	if code, got := f.publishNow(t, post.ID, "&resend=true"); code != http.StatusConflict || got["waiting_until"] != p.ends.Format(time.RFC3339) || got["publication_unconfirmed"] != true {
+		t.Fatalf("%d %v", code, got)
+	}
+	if after := row(t, f.read(t, post.ID)); after != before || len(p.requests) != 1 || len(f.resends(t)) != 0 {
+		t.Fatalf("the refusal has changed the post\n got %s\nwant %s", after, before)
+	}
+	p.answer = domain.PublishResult{ExternalPostID: "321_9"}
+	if code, got := f.publishNow(t, post.ID, ""); code != http.StatusOK || len(p.requests) != 2 {
+		t.Fatalf("asked: %d %v", code, got)
+	}
+}
+
 // A question sends nothing: the post keeps the time by which people look for it on the platform. Sent again, it is due now.
 func TestAskedPostKeepsItsTime(t *testing.T) {
 	for query, moved := range map[string]bool{"": false, "&resend=true": true} {
@@ -197,6 +228,27 @@ func TestAskedPostKeepsItsTime(t *testing.T) {
 		after := f.read(t, post.ID)
 		if after.PublishRun == "ended" || !after.MayGiveUp() || after.ScheduledAt.Equal(due) == moved || moved && time.Since(after.ScheduledAt) > time.Minute {
 			t.Errorf("%q: due %s, before %s: %s", query, after.ScheduledAt, due, row(t, after))
+		}
+	}
+}
+
+func TestQueueDepths(t *testing.T) {
+	f, _ := newLimitsFixture(t)
+	want := map[string]float64{"fast_queue_depth": 1, "heavy_queue_depth": 2, "upload_queue_depth": 3}
+	for tier, jobs := range map[string]float64{domain.QueueTierFast: 1, domain.QueueTierHeavy: 2, domain.QueueTierUpload: 3} {
+		for range int(jobs) {
+			if err := f.redis.EnqueuePublishJob(f.ctx, domain.PublishJobPayload{PostID: "p", QueueTier: tier}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, path := range []string{"/healthz", "/api/v1/stats"} {
+		var got map[string]any
+		decode(t, doJSON(t, f.Server, f.h, "GET", path, "", ""), &got)
+		for name, jobs := range want {
+			if got[name] != jobs {
+				t.Errorf("%s: %s is %v, want %v", path, name, got[name], jobs)
+			}
 		}
 	}
 }

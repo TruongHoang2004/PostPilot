@@ -180,14 +180,8 @@ func failureReason(desc domain.PlatformDescriptor, err error) string {
 		return desc.DisplayName + " từ chối quyền truy cập của " + desc.AccountNoun
 	case errors.Is(err, errThrottled):
 		return throttledReason(desc)
-	case errors.Is(err, domain.ErrMediaNotFound):
-		return "không tìm thấy tệp của bài trong PostPilot"
-	case errors.Is(err, domain.ErrMediaChanged):
-		return "tệp của bài bị thay sau khi duyệt"
-	case errors.Is(err, errMediaUnread):
-		return "chưa đọc được tệp của bài"
-	case errors.Is(err, errNoStorage):
-		return "PostPilot chưa cấu hình nơi lưu tệp"
+	case mediaReason(err) != "":
+		return mediaReason(err)
 	case errors.Is(err, errQueuedTooLong):
 		return "kẹt hơn 24 giờ, chưa gửi lên " + desc.DisplayName
 	case errors.Is(err, errCommentsHeld):
@@ -222,10 +216,34 @@ func failureReason(desc domain.PlatformDescriptor, err error) string {
 	return fmt.Sprintf("%s (mã %d)", snippet(msg), code)
 }
 
-// storedReason is what is kept of a failure for the authors of the post, who do not read these messages: the adapter's
-// words for people, if it has any, and what happened exactly.
+// mediaReason is what is wrong with the files of a post; "": nothing.
+func mediaReason(err error) string {
+	switch {
+	case errors.Is(err, domain.ErrMediaNotFound):
+		return "không tìm thấy tệp của bài trong PostPilot"
+	case errors.Is(err, domain.ErrMediaChanged):
+		return "tệp của bài bị thay sau khi duyệt"
+	case errors.Is(err, errMediaUnread):
+		return "chưa đọc được tệp của bài"
+	case errors.Is(err, errNoStorage):
+		return "PostPilot chưa cấu hình nơi lưu tệp"
+	}
+	return ""
+}
+
+// plainReason is the part of a failure that was written for people: about the files of the post, or by the adapter; "" if
+// there is none.
+func plainReason(err error) string {
+	if reason := mediaReason(err); reason != "" {
+		return reason
+	}
+	return operatorText(err)
+}
+
+// storedReason is what is kept of a failure for the authors of the post, who do not read these messages: the words for
+// people, if there are any, and what happened exactly.
 func storedReason(err error) string {
-	if own := operatorText(err); own != "" {
+	if own := plainReason(err); own != "" {
 		return explained(own, err)
 	}
 	return err.Error()

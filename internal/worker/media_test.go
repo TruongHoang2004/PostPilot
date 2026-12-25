@@ -57,10 +57,14 @@ func (s *shelf) Open(ctx context.Context, key string, offset int64) (*domain.Med
 }
 
 func clipShelf() *shelf {
-	return &shelf{files: map[string]string{"uploads/clip.mp4": "0123456789", "uploads/theirs.mp4": "theirs"}, written: time.Now().Add(-time.Hour)}
+	return &shelf{files: map[string]string{"uploads/clip.mp4": "0123456789", "uploads/other.mp4": "another one", "uploads/theirs.mp4": "theirs"}, written: time.Now().Add(-time.Hour)}
 }
 
-const clipURL = "https://media.example/uploads/clip.mp4"
+const (
+	clipURL   = "https://media.example/uploads/clip.mp4"
+	otherURL  = "https://media.example/uploads/other.mp4"
+	theirsURL = "https://media.example/uploads/theirs.mp4"
+)
 
 type mediaLookupFails struct{ database.Store }
 
@@ -68,7 +72,7 @@ func (mediaLookupFails) FindMediaAssets(context.Context, []string) ([]domain.Med
 	return nil, errors.New("pq: secret detail")
 }
 
-// newClipFixture has a channel of ClipPlat, a file of its workspace at clipURL and a file of another workspace.
+// newClipFixture has a channel of ClipPlat, two files of its workspace and one of another workspace.
 func newClipFixture(t *testing.T, publish func(context.Context, domain.PublishRequest) (*domain.PublishResult, error)) *messageFixture {
 	t.Helper()
 	f := newMessageFixture(t, noGraph(t))
@@ -81,18 +85,17 @@ func newClipFixture(t *testing.T, publish func(context.Context, domain.PublishRe
 	if f.channel, err = f.store.UpsertChannel(f.ctx, &domain.Channel{Platform: "CLIPPLAT", ExternalID: "c1", Name: "Clips", EncryptedAccessToken: enc, TokenStatus: domain.TokenStatusActive, IsActive: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.store.CreateMediaAsset(f.ctx, &domain.MediaAsset{StorageKey: "uploads/clip.mp4", PublicURL: clipURL, MimeType: "video/mp4", FileSizeBytes: 1}); err != nil {
-		t.Fatal(err)
-	}
 	stranger := domain.WithTenantContext(context.Background(), &domain.TenantContext{OrganizationID: "11111111-1111-4111-8111-111111111111"})
-	if _, err := f.store.CreateMediaAsset(stranger, &domain.MediaAsset{StorageKey: "uploads/theirs.mp4", PublicURL: "https://media.example/uploads/theirs.mp4", MimeType: "video/mp4"}); err != nil {
-		t.Fatal(err)
+	for url, owner := range map[string]context.Context{clipURL: f.ctx, otherURL: f.ctx, theirsURL: stranger} {
+		if _, err := f.store.CreateMediaAsset(owner, &domain.MediaAsset{StorageKey: strings.TrimPrefix(url, "https://media.example/"), PublicURL: url, MimeType: "video/mp4", FileSizeBytes: 1}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return f
 }
 
-func clip(url string) func(*domain.Post) {
-	return func(p *domain.Post) { p.MediaType, p.MediaURLs = domain.MediaTypeVideo, []string{url} }
+func clip(urls ...string) func(*domain.Post) {
+	return func(p *domain.Post) { p.MediaType, p.MediaURLs = domain.MediaTypeVideo, urls }
 }
 
 func (f *messageFixture) publishClip(t *testing.T, storage *shelf, post *domain.Post) error {
@@ -123,7 +126,8 @@ func TestAdapterReadsTheFilesOfThePost(t *testing.T) {
 	f := newClipFixture(t, func(ctx context.Context, req domain.PublishRequest) (*domain.PublishResult, error) {
 		read(ctx, req, clipURL, 0)
 		read(ctx, req, clipURL, 7)
-		read(ctx, req, "https://media.example/uploads/theirs.mp4", 0) // no file of this post
+		read(ctx, req, otherURL, 0) // of the workspace, but not of this post
+		read(ctx, req, theirsURL, 0)
 		storage.err = errors.New("dial tcp 10.0.0.1:443: refused")
 		read(ctx, req, clipURL, 0)
 		return &domain.PublishResult{ExternalPostID: "v1"}, nil
@@ -131,7 +135,7 @@ func TestAdapterReadsTheFilesOfThePost(t *testing.T) {
 	if err := f.publishClip(t, storage, f.postIn(t, domain.PostStatusScheduled, 0, clip(clipURL))); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"0123456789", "789", domain.ErrMediaNotFound.Error(), errMediaUnread.Error()}; !slices.Equal(got, want) {
+	if want := []string{"0123456789", "789", domain.ErrMediaNotFound.Error(), domain.ErrMediaNotFound.Error(), errMediaUnread.Error()}; !slices.Equal(got, want) {
 		t.Fatalf("read %q, want %q", got, want)
 	}
 }
@@ -152,6 +156,8 @@ func TestMediaThatIsNotPublished(t *testing.T) {
 	}
 	unfinished := clipShelf()
 	delete(unfinished.files, "uploads/clip.mp4")
+	oneOfTwo := clipShelf()
+	delete(oneOfTwo.files, "uploads/other.mp4")
 	exchangedNow, broken := clipShelf(), clipShelf()
 	exchangedNow.written = time.Now().Add(time.Minute)
 	broken.err = errors.New("storage read: status 503")
@@ -161,13 +167,15 @@ func TestMediaThatIsNotPublished(t *testing.T) {
 		want    error
 		reason  string
 	}{
-		"another workspace's": {clip("https://media.example/uploads/theirs.mp4"), clipShelf(), domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
-		"from the web":        {clip("https://elsewhere.example/clip.mp4"), clipShelf(), domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
-		"with a query":        {clip(clipURL + "?v=2"), clipShelf(), domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
-		"never uploaded":      {clip(clipURL), unfinished, domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
-		"exchanged":           {approved(-30 * time.Second), exchangedNow, domain.ErrMediaChanged, "tệp của bài bị thay sau khi duyệt"},
-		"no storage":          {clip(clipURL), nil, errNoStorage, "PostPilot chưa cấu hình nơi lưu tệp"},
-		"storage down":        {clip(clipURL), broken, errMediaUnread, "chưa đọc được tệp của bài"},
+		"another workspace's":         {clip(theirsURL), clipShelf(), domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
+		"one is another workspace's":  {clip(clipURL, theirsURL), clipShelf(), domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
+		"from the web":                {clip("https://elsewhere.example/clip.mp4"), clipShelf(), domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
+		"with a query":                {clip(clipURL + "?v=2"), clipShelf(), domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
+		"never uploaded":              {clip(clipURL), unfinished, domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
+		"one of two was not uploaded": {clip(clipURL, otherURL), oneOfTwo, domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
+		"exchanged":                   {approved(-30 * time.Second), exchangedNow, domain.ErrMediaChanged, "tệp của bài bị thay sau khi duyệt"},
+		"no storage":                  {clip(clipURL), nil, errNoStorage, "PostPilot chưa cấu hình nơi lưu tệp"},
+		"storage down":                {clip(clipURL), broken, errMediaUnread, "chưa đọc được tệp của bài"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f.texts = nil
@@ -221,21 +229,59 @@ func TestExchangedMedia(t *testing.T) {
 	}
 }
 
-// The file is exchanged between the check and the reading.
+// The file is exchanged while the adapter reads it part by part: it does not get a further part.
 func TestMediaExchangedAtTheLastMoment(t *testing.T) {
 	storage := clipShelf()
-	var got error
+	var got []error
 	f := newClipFixture(t, func(ctx context.Context, req domain.PublishRequest) (*domain.PublishResult, error) {
-		storage.written = time.Now().Add(time.Hour)
-		_, got = req.OpenMedia(ctx, clipURL, 0)
-		return nil, got
+		for _, offset := range []int64{0, 0, 7} {
+			_, err := req.OpenMedia(ctx, clipURL, offset)
+			got = append(got, err)
+			storage.written = time.Now().Add(time.Hour)
+		}
+		return nil, got[2]
 	})
 	at := time.Now().Add(time.Minute)
 	post := f.postIn(t, domain.PostStatusScheduled, 0, func(p *domain.Post) {
 		p.MediaType, p.MediaURLs, p.ReviewedAt, p.ReviewedBy = domain.MediaTypeVideo, []string{clipURL}, &at, "approver"
 	})
-	if err := f.publishClip(t, storage, post); err == nil || !errors.Is(got, domain.ErrMediaChanged) {
+	if err := f.publishClip(t, storage, post); err == nil || !slices.Equal(got, []error{nil, domain.ErrMediaChanged, domain.ErrMediaChanged}) {
 		t.Fatalf("%v, the adapter got %v", err, got)
+	}
+}
+
+// What the worker's own check has not seen comes up when the adapter opens the file: the post ends the same way.
+func TestMediaThatCannotBeOpened(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*shelf)
+		reason string
+		want   attempt
+	}{
+		"storage down": {func(s *shelf) { s.err = errors.New("storage read: status 503") }, "chưa đọc được tệp của bài", attempt{retries: 1, next: time.Minute}},
+		"gone":         {func(s *shelf) { clear(s.files) }, "không tìm thấy tệp của bài trong PostPilot", attempt{retries: 1}},
+		"exchanged":    {func(s *shelf) { s.written = time.Now().Add(time.Hour) }, "tệp của bài bị thay sau khi duyệt", attempt{retries: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage := clipShelf()
+			var cause error
+			f := newClipFixture(t, func(ctx context.Context, req domain.PublishRequest) (*domain.PublishResult, error) {
+				tc.change(storage)
+				_, cause = req.OpenMedia(ctx, clipURL, 0)
+				return nil, cause
+			})
+			post := f.postIn(t, domain.PostStatusScheduled, 0, func(p *domain.Post) {
+				at := time.Now()
+				p.MediaType, p.MediaURLs, p.ReviewedAt, p.ReviewedBy = domain.MediaTypeVideo, []string{clipURL}, &at, "approver"
+			})
+			if err := f.publishClip(t, storage, post); err == nil || cause == nil {
+				t.Fatalf("%v, the adapter got %v", err, cause)
+			}
+			tc.want.status, tc.want.message = domain.PostStatusFailed, tc.reason+" ("+cause.Error()+")"
+			if tc.want.next == 0 {
+				tc.want.texts = []string{"❌ Đăng lỗi · Clips\nKhâu: Kiểm tra nội dung\nLý do: " + tc.reason}
+			}
+			f.wantAttempt(t, post.ID, tc.want)
+		})
 	}
 }
 

@@ -74,6 +74,7 @@ export interface PlatformDescriptor {
   account_noun: string;              // what one channel is called, e.g. "Page"
   media_types: MediaType[];
   comments: boolean;
+  own_media_only?: boolean;          // takes only files uploaded to PostPilot
 }
 
 export type PostStatus =

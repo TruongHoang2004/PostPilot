@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -126,6 +127,62 @@ func TestListPlatforms(t *testing.T) {
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	wantBody(t, rec, 200, `{"platforms":[{"platform":"FACEBOOK","display_name":"Facebook","account_noun":"Page","media_types":["NONE","LINK","IMAGE","ALBUM","VIDEO","REEL"],"comments":true}]}`)
+}
+
+// uploadsPlatform takes only files that were uploaded to PostPilot.
+type uploadsPlatform struct{ videoPlatform }
+
+func (p uploadsPlatform) Describe() domain.PlatformDescriptor {
+	d := p.videoPlatform.Describe()
+	d.OwnMediaOnly, d.SendsFiles, d.HasLimits = true, true, true
+	return d
+}
+
+// Clients learn which files a platform takes, and nothing of how PostPilot works with it.
+func TestListPlatformThatTakesUploads(t *testing.T) {
+	s, h, _ := setupTestServer(t)
+	registry, err := domain.NewPublisherRegistry(uploadsPlatform{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.registry = registry
+	wantBody(t, callAPI(t, s, h, "GET", "/api/v1/platforms", ""), 200,
+		`{"platforms":[{"platform":"TESTPLAT","display_name":"TestPlat","account_noun":"Studio","media_types":["VIDEO"],"comments":false,"own_media_only":true}]}`)
+}
+
+// A platform may use an id that is the id of a Facebook Page, too: neither shows or loses the usage of the other.
+func TestUsageOfAnotherPlatform(t *testing.T) {
+	f := newPublishFixture(t, graphOK, nil)
+	clips, err := f.store.UpsertChannel(f.ctx, &domain.Channel{Platform: "TESTPLAT", ExternalID: f.channel.ExternalID, Name: "clips", EncryptedAccessToken: f.channel.EncryptedAccessToken, TokenStatus: domain.TokenStatusActive, IsActive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for channel, calls := range map[*domain.Channel]int{f.channel: 28, clips: 7} {
+		if err := f.redis.SaveChannelRateLimit(f.ctx, channel.RateLimitKey(), domain.RateLimitUsage{CallCount: calls}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	usage := func() map[string]int {
+		var list struct{ Channels []domain.Channel }
+		decode(t, doJSON(t, f.Server, f.h, "GET", "/api/v1/channels", "", ""), &list)
+		found := map[string]int{}
+		for _, c := range list.Channels {
+			found[string(c.Platform)] = c.RateLimitCallCount
+		}
+		return found
+	}
+	if got := usage(); !maps.Equal(got, map[string]int{"FACEBOOK": 28, "TESTPLAT": 7}) {
+		t.Fatalf("usage %v", got)
+	}
+	if rec := doJSON(t, f.Server, f.h, "DELETE", "/api/v1/channels/"+clips.ID, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if left, err := f.redis.GetChannelRateLimit(f.ctx, clips.RateLimitKey()); err != nil || left.CallCount != 0 {
+		t.Fatalf("usage of the deleted channel: %+v, %v", left, err)
+	}
+	if got := usage(); !maps.Equal(got, map[string]int{"FACEBOOK": 28}) {
+		t.Fatalf("usage %v", got)
+	}
 }
 
 func TestNewServerRefusesANilRegistry(t *testing.T) {

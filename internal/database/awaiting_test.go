@@ -295,6 +295,7 @@ func TestResultsOfAPoll(t *testing.T) {
 		"6 network":              {answer: reset, want: ends{status: waits, retries: 1, handle: true, pollIn: 30 * time.Second}},
 		"6 network after a day":  {waited: day, answer: reset, want: late},
 		"6 refusal":              {answer: reply(domain.PublishResult{}, refusal{code: 9}), want: ends{status: waits, retries: 1, handle: true, pollIn: 30 * time.Second}},
+		"6 limited":              {answer: reply(domain.PublishResult{}, limited{refusal{code: 4, retryable: true}, domain.Limit{Wait: 5 * time.Minute}}), want: ends{status: waits, retries: 1, handle: true, pollIn: 5 * time.Minute}},
 		"6 token refused":        {answer: reply(domain.PublishResult{}, refusal{code: 190, token: true}), want: ends{status: waits, retries: 1, handle: true, notice: noticeLost, pollIn: 30 * time.Second}},
 		"6 token renewed":        {page: refreshable, answer: reply(domain.PublishResult{}, refusal{code: 11, token: true}), want: ends{status: waits, retries: 1, handle: true, pollIn: 30 * time.Second}},
 		"handle not saved again": {answer: saving(domain.PublishHandle{}, reset), want: ends{status: waits, retries: 1, handle: true, pollIn: 30 * time.Second}},

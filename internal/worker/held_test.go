@@ -32,13 +32,14 @@ func limitedFor(s domain.LimitScope, wait time.Duration) error {
 // busyPlatform is a platform with limits. It counts the publications that were started and those that were continued.
 type busyPlatform struct {
 	name             domain.PlatformType
+	ownMedia         bool
 	answer           func(domain.PublishRequest) (*domain.PublishResult, error)
 	started, resumed []string // channel external ids
 }
 
 func (p *busyPlatform) Platform() domain.PlatformType { return p.name }
 func (p *busyPlatform) Describe() domain.PlatformDescriptor {
-	return domain.PlatformDescriptor{Platform: p.name, DisplayName: "Busy" + string(p.name), AccountNoun: "Kênh", MediaTypes: []string{domain.MediaTypeNone}, HasLimits: true}
+	return domain.PlatformDescriptor{Platform: p.name, DisplayName: "Busy" + string(p.name), AccountNoun: "Kênh", MediaTypes: []string{domain.MediaTypeNone}, OwnMediaOnly: p.ownMedia, HasLimits: true}
 }
 func (p *busyPlatform) Publish(_ context.Context, req domain.PublishRequest) (*domain.PublishResult, error) {
 	calls := &p.started
@@ -709,6 +710,23 @@ func TestWorkspaceShare(t *testing.T) {
 	quota.period, quota.ends = "2026-12-26", time.Now().Add(27*time.Hour)
 	if post := f.publish(t, f.a1, nil); post.Status != domain.PostStatusPublished {
 		t.Fatalf("the next period: %s %s", post.Status, post.LastErrorMessage)
+	}
+}
+
+// A post that never gets to its platform uses up nothing.
+func TestShareCountsStartsOnly(t *testing.T) {
+	f := newLimitFixture(t)
+	f.a.ownMedia = true
+	f.use(t, &sharingPlatform{busyPlatform: f.a, share: 1, period: "p", ends: time.Now().Add(time.Hour)})
+	f.channel = f.a1
+	p := f.limitedProcessor().WithMedia(clipShelf())
+	if err := p.ProcessPostByID(f.ctx, f.postIn(t, domain.PostStatusScheduled, 0, clip(clipURL)).ID); !errors.Is(err, domain.ErrMediaNotFound) {
+		t.Fatalf("without its file: %v", err)
+	}
+	for range 2 { // the second one is beyond the share
+		if err := p.ProcessPostByID(f.ctx, f.postIn(t, domain.PostStatusScheduled, 0, nil).ID); len(f.a.started) != 1 {
+			t.Fatalf("%d starts, %v", len(f.a.started), err)
+		}
 	}
 }
 

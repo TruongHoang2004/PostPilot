@@ -96,7 +96,7 @@ func (p *Processor) openMedia(r *run) func(context.Context, string, int64) (*dom
 
 // withoutMedia ends an attempt whose files cannot be published. Nothing was sent to the platform.
 func (p *Processor) withoutMedia(r *run, err error) *ending {
-	end := &ending{store: domain.RunFailure{RetryCount: r.post.RetryCount, Message: explained(failureReason(p.wording(r.channel), err), err)},
+	end := &ending{store: domain.RunFailure{RetryCount: r.post.RetryCount, Message: storedReason(err)},
 		err: err, alert: alertFailed, stage: stageContent, tried: 1, reason: err}
 	if errors.Is(err, errMediaUnread) {
 		end.store.RetryCount, end.tried = r.attempt, r.attempt

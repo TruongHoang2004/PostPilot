@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // describedPublisher is an adapter with an arbitrary descriptor and no optional capability.
@@ -19,6 +20,11 @@ type commentingPublisher struct{ describedPublisher }
 func (commentingPublisher) Comment(context.Context, CommentRequest) (*CommentResult, error) {
 	return &CommentResult{}, nil
 }
+
+// quotaPublisher has a quota that all workspaces share.
+type quotaPublisher struct{ describedPublisher }
+
+func (quotaPublisher) WorkspaceShare(time.Time) (int, string, time.Time) { return 1, "p", time.Time{} }
 
 func validDescriptor() PlatformDescriptor {
 	return PlatformDescriptor{Platform: PlatformTikTok, DisplayName: "TikTok", AccountNoun: "Account", MediaTypes: []string{MediaTypeVideo, MediaTypeReel}}
@@ -45,6 +51,7 @@ func TestRegistryRefusesInconsistentAdapters(t *testing.T) {
 		"duplicate media type":   {described(func(d *PlatformDescriptor) { d.MediaTypes = []string{MediaTypeVideo, MediaTypeVideo} })},
 		"comments without port":  {described(func(d *PlatformDescriptor) { d.Comments = true })},
 		"port without comments":  {commentingPublisher{good}},
+		"quota without limits":   {quotaPublisher{good}},
 		"valid then invalid one": {stubPublisher{PlatformFacebook}, described(func(d *PlatformDescriptor) { d.DisplayName = "" })},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -52,6 +59,12 @@ func TestRegistryRefusesInconsistentAdapters(t *testing.T) {
 				t.Fatalf("want an error and no registry, got %v, %v", reg, err)
 			}
 		})
+	}
+}
+
+func TestRegistryTakesAQuotaWithLimits(t *testing.T) {
+	if _, err := NewPublisherRegistry(quotaPublisher{described(func(d *PlatformDescriptor) { d.HasLimits = true })}); err != nil {
+		t.Fatal(err)
 	}
 }
 

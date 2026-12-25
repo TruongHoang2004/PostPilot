@@ -61,6 +61,9 @@ func TestAskedAndSentAgain(t *testing.T) {
 	doubted.unknown = true
 	asked, started := []string{"ask secret-1"}, []string{"ask secret-1", "start"}
 	refused := reply(domain.PublishResult{}, refusal{code: 400})
+	refusedForNow, refusedToken := reply(domain.PublishResult{}, refusal{code: 503, retryable: true}), reply(domain.PublishResult{}, refusal{code: 190, token: true})
+	limitedRefusal := limited{refusal{code: 4, retryable: true}, domain.Limit{Scope: domain.LimitChannel, Wait: 10 * time.Minute}}
+	renewable := func(w *world) { w.connect(w.page.ExternalID, cred{access: "old", refresh: "refresh-1"}) }
 	for name, tc := range map[string]struct {
 		anew    bool
 		unknown bool // sent again before
@@ -77,6 +80,10 @@ func TestAskedAndSentAgain(t *testing.T) {
 		"asked: it went on":       {answers: []publishScript{saving(second, reset)}, want: ends{status: failed, retries: 2, retryIn: 5 * time.Minute, message: "connection reset", handle: true}, calls: asked},
 		"asked: not known":        {answers: []publishScript{forgotten}, want: ends{status: failed, retries: 2, message: unsure + "status: publication outcome unknown", unknown: true, notice: noticeUnknown}, calls: asked},
 		"asked: dead":             {answers: []publishScript{died(refusal{code: 8})}, want: ends{status: failed, retries: 2, code: 8, message: "refused (8)", notice: noticeFailed}, calls: asked},
+		"asked: dead, retryable":  {answers: []publishScript{died(refusal{code: 9, retryable: true}), isOut}, want: ends{status: failed, retries: 2, code: 9, message: "refused (9)", notice: noticeFailed}, calls: asked},
+		"asked: dead, limited":    {answers: []publishScript{died(limitedRefusal), isOut}, want: ends{status: failed, retries: 1, code: 429, message: "refused (4)", notice: noticeFailed}, calls: asked},
+		"asked: refused for now":  {answers: []publishScript{refusedForNow}, want: kept, calls: asked},
+		"asked: token refused":    {change: renewable, answers: []publishScript{refusedToken}, want: kept, calls: asked},
 		"asked: disconnected":     {change: func(w *world) { disconnect(w, "") }, answers: []publishScript{isOut}, want: func() ends { e := kept; e.notice = noticeFailed; return e }()},
 		"asked: wrong key":        {change: wrongKey, answers: []publishScript{isOut}, want: kept},
 		"sent: it is out":         {anew: true, answers: []publishScript{isOut}, want: public, calls: asked},
@@ -84,6 +91,9 @@ func TestAskedAndSentAgain(t *testing.T) {
 		"sent: refused":           {anew: true, answers: []publishScript{refused, saving(second, isOut)}, want: public, calls: started},
 		"sent: not known":         {anew: true, answers: []publishScript{forgotten, isOut}, want: public, calls: started},
 		"sent: dead":              {anew: true, answers: []publishScript{died(refusal{code: 8}), isOut}, want: public, calls: started},
+		"sent: dead, limited":     {anew: true, answers: []publishScript{died(limitedRefusal), isOut}, want: ends{status: failed, retries: 1, code: 429, message: "refused (4)", retryIn: 10 * time.Minute}, calls: asked},
+		"sent: refused for now":   {anew: true, answers: []publishScript{refusedForNow, isOut}, want: kept, calls: asked},
+		"sent: token refused":     {anew: true, change: renewable, answers: []publishScript{refusedToken, isOut}, want: kept, calls: asked},
 		"sent: it goes on":        {anew: true, answers: []publishScript{saving(second, stillWorking)}, want: waits, calls: asked},
 		"sent: fault":             {anew: true, answers: []publishScript{reset}, want: kept, calls: asked},
 		"sent: disconnected":      {anew: true, change: func(w *world) { disconnect(w, "") }, answers: []publishScript{isOut}, want: func() ends { e := kept; e.notice = noticeFailed; return e }()},
@@ -109,6 +119,28 @@ func TestAskedAndSentAgain(t *testing.T) {
 					t.Fatalf("the state is gone: %s", w.state(post.ID))
 				}
 				p.Stop()
+			})
+		})
+	}
+}
+
+// A publication the platform had refused to go on with, and works on after all, gets its 24 hours, and no second one
+// beside it. The one that was not confirmed for 24 hours has had them: see TestAskedAndSentAgain.
+func TestRefusedAndGoesOnAfterAll(t *testing.T) {
+	for name, anew := range map[string]bool{"asked": false, "sent again": true} {
+		t.Run(name, func(t *testing.T) {
+			onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
+				w := newWorld(t)
+				post := w.stuck(domain.NotConfirmedBecause("refused (400)"), false)
+				w.site.publish = stillWorking
+				w.person(post.ID, anew)
+				w.wantEnd(post.ID, ends{status: domain.PostStatusAwaitingPlatform, retries: 1, handle: true, pollIn: 30 * time.Second})
+				w.site.publish = isOut
+				w.age(time.Minute)
+				w.poll(w.healthy())
+				if got := w.read(post.ID); got.Status != domain.PostStatusPublished || !slices.Equal(w.calls(), []string{"ask secret-1", "ask secret-1"}) {
+					t.Fatalf("%s after %q", w.state(post.ID), w.calls())
+				}
 			})
 		})
 	}
