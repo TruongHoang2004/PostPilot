@@ -435,8 +435,9 @@ func TestRevokeRemovedChannel(t *testing.T) {
 			}
 			go func() { ended <- svc.Close(e.ctx) }()
 			select {
-			case <-ended:
+			case err := <-ended:
 				t.Error("the process did not wait")
+				ended <- err
 			case <-time.After(50 * time.Millisecond):
 			}
 		}
