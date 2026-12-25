@@ -12,7 +12,7 @@ import { PostCommentList, toCommentViews } from "./PostCommentList";
 import { PostStatusBadge } from "./PostStatusBadge";
 import { useDialog } from "@/context/DialogContext";
 import { AUTHOR_ROLES, clickResult, formatDayLong, formatTime, formatTimeAndDay, isActiveStatus, isEditable, isWaiting, lastError, mediaLabels, nextTryText, postStateLabel, SendAction, sendActions, showsError, willDeleteAfterPublish } from "@/lib/schedule";
-import { platformName } from "@/lib/platforms";
+import { platformName, publicLink, stepFailed } from "@/lib/platforms";
 
 interface PostDetailModalProps {
   postId: string | null;
@@ -182,7 +182,8 @@ export function PostDetailModal({ postId, refreshToken, onClose, onRefresh, onEd
   const cancellable = post && ["SCHEDULED", "FAILED"].includes(post.status);
   const mediaUrls = post?.media_urls || [];
   const comments = toCommentViews(post?.comments);
-  const pageName = post?.channel_name || "Fanpage";
+  const pageName = post?.channel_name || "Kênh";
+  const link = publicLink(post?.platform, post?.external_post_id);
   const when = post && new Date(post.status === "PUBLISHED" && post.published_at ? post.published_at : post.scheduled_at);
   const isVideo = (url: string) => /\.(mp4|mov|webm|m4v)/i.test(url) || ((post?.media_type === "VIDEO" || post?.media_type === "REEL") && url === mediaUrls[0]);
 
@@ -214,7 +215,7 @@ export function PostDetailModal({ postId, refreshToken, onClose, onRefresh, onEd
                   <div className="detail-page">
                     <span className="dispatch-avatar" aria-hidden="true">{pageName.slice(0, 1).toUpperCase()}</span>
                     <div><strong>{pageName}</strong><p><CalendarClock size={13} aria-hidden="true" />{post.status === "PUBLISHED" ? "Đã đăng" : "Hẹn đăng"} {formatTime(when)}, {formatDayLong(when)}</p></div>
-                    {post.external_post_id && <a className="dispatch-button" href={`https://facebook.com/${post.external_post_id}`} target="_blank" rel="noreferrer">Xem trên Facebook<ExternalLink size={14} aria-hidden="true" /></a>}
+                    {link && <a className="dispatch-button" href={link} target="_blank" rel="noreferrer">Xem trên {platformName(post.platform)}<ExternalLink size={14} aria-hidden="true" /></a>}
                   </div>
 
                   <p className="detail-content">{post.content || <span className="dispatch-muted">Không có văn bản</span>}</p>
@@ -235,17 +236,16 @@ export function PostDetailModal({ postId, refreshToken, onClose, onRefresh, onEd
                   <div><dt>Định dạng</dt><dd>{mediaLabels[post.media_type] || post.media_type}</dd></div>
                   <div><dt>Hàng đợi</dt><dd>{post.queue_tier}</dd></div>
                   <div><dt>Số lần thử lại</dt><dd>{post.retry_count} / {post.max_retries}</dd></div>
-                  {post.last_error_code ? <div><dt>Mã lỗi Meta</dt><dd>{post.last_error_code}</dd></div> : null}
+                  {post.last_error_code ? <div><dt>Mã lỗi</dt><dd>{post.last_error_code}</dd></div> : null}
                   {post.batch_name && <div><dt>Lô bài</dt><dd>{post.batch_name}</dd></div>}
                   <div><dt>ID bài PostPilot</dt><dd>{post.id}</dd></div>
-                  {post.external_post_id && <div><dt>ID bài Facebook</dt><dd>{post.external_post_id}</dd></div>}
+                  {post.external_post_id && <div><dt>ID bài {platformName(post.platform)}</dt><dd>{post.external_post_id}</dd></div>}
                 </dl>
                 <h3>Nhật ký đăng bài ({logs.length})</h3>
                 {logs.length === 0 ? <p className="dispatch-muted text-xs">Chưa có nhật ký.</p>
                   : <ol className="detail-logs">{logs.map(log => {
-                    const ok = log.http_status >= 200 && log.http_status < 300;
                     return <li key={log.id}>
-                      <div><span className={`dispatch-status ${ok ? "success" : "danger"}`}>HTTP {log.http_status || "ERR"}</span><strong>{log.action || "Đăng bài"}</strong><span className="dispatch-muted">Lần thử {log.attempt_number} · {log.duration_ms}ms · {formatDate(log.created_at)}</span></div>
+                      <div><span className={`dispatch-status ${stepFailed(log) ? "danger" : "success"}`}>HTTP {log.http_status || "ERR"}</span><strong>{log.action || "Đăng bài"}</strong><span className="dispatch-muted">Lần thử {log.attempt_number} · {log.duration_ms}ms · {formatDate(log.created_at)}</span></div>
                       {(log.response_body || log.error_code) && <code>{log.error_code ? `[Code ${log.error_code}] ` : ""}{log.response_body || log.request_summary}</code>}
                     </li>;
                   })}</ol>}

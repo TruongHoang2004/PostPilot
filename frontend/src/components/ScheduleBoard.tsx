@@ -148,7 +148,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   const withChannel = (preferred: string, action: (channelId: string) => void) => {
     const channelId = preferred || channelFilter || (channels.length === 1 ? channels[0].id : "");
     if (channelId) action(channelId);
-    else if (channels.length === 0) refuse("Hãy kết nối một Fanpage trước.");
+    else if (channels.length === 0) refuse("Hãy kết nối một kênh trước.");
     else setChoose(() => action);
   };
   const timeFor = (cell: Cell, source: Date | null, channelId: string) => {
@@ -269,7 +269,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   const postCard = (post: Post, size: "small" | "tall" | "wide", cell: Cell) => {
     const at = postDate(post);
     const state = postStateLine(post);
-    const page = post.channel_name || channels.find(c => c.id === post.channel_id)?.name || "Fanpage";
+    const page = post.channel_name || channels.find(c => c.id === post.channel_id)?.name || "Kênh";
     return card({ kind: "post", id: post.id }, postContent(post), `${formatTime(at)} · ${state}${size === "wide" ? ` · ${page}` : ""}`, postTone(post), isEditable(post) || canUnschedule(post), size, cell);
   };
 
@@ -357,7 +357,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
       <div><button type="button" className="dispatch-button" onClick={() => setTiming(null)}>Huỷ</button><button type="submit" className="dispatch-button primary" disabled={busy}>Lưu giờ</button></div>
     </form></Modal>}
     {choose && <Modal labelledBy="board-channel-heading" onClose={() => setChoose(null)}><section className="dispatch-panel dispatch-create-org">
-      <h2 id="board-channel-heading">Đăng lên Fanpage nào?</h2>
+      <h2 id="board-channel-heading">Đăng lên kênh nào?</h2>
       <div className="board-choose">{channels.map(c => <button key={c.id} type="button" className="dispatch-button" onClick={() => { const next = choose; setChoose(null); next(c.id); }}>{c.name}</button>)}</div>
     </section></Modal>}
   </div>;

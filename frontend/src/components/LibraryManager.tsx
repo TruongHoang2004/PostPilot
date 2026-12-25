@@ -113,7 +113,7 @@ export function LibraryManager({ channels, posts, refreshToken, onChanged, onCre
       {canCreatePost && <button className="dispatch-button primary library-new" onClick={() => onCreate()}><Plus size={16} aria-hidden="true" />Thêm vào kho</button>}
     </div>
     <div className="library-filters">
-      <label className="dispatch-field">Fanpage<Select aria-label="Fanpage" value={channel} onChange={setChannel}><option value="">Tất cả Fanpage</option>{channels.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></label>
+      <label className="dispatch-field">Kênh<Select aria-label="Kênh" value={channel} onChange={setChannel}><option value="">Tất cả kênh</option>{channels.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></label>
       <label className="dispatch-field schedule-search">Tìm bài viết<div><Search size={16} aria-hidden="true" /><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Tiêu đề hoặc nội dung…" /></div></label>
     </div>
     {error && <div className="dispatch-error" role="alert">{error}<button onClick={() => void load("user")}>Thử lại</button></div>}
@@ -130,7 +130,7 @@ export function LibraryManager({ channels, posts, refreshToken, onChanged, onCre
             <h2>{item.title || item.content.slice(0, 70) || mediaLabels[item.media_type]}</h2>
             {item.title && <p className="library-card-text">{item.content}</p>}
             {!item.title && item.content.length > 70 && <p className="library-card-text">{item.content.slice(70)}</p>}
-            <p className="library-card-meta"><span className="chip static">{mediaLabels[item.media_type] || item.media_type}</span><span>{item.channel_name || "Mọi Fanpage"}</span>{item.publish_count > 0 && <span>Đã đăng {item.publish_count} lần{item.last_published_at ? ` · gần nhất ${formatWhen(item.last_published_at)}` : ""}</span>}</p>
+            <p className="library-card-meta"><span className="chip static">{mediaLabels[item.media_type] || item.media_type}</span><span>{item.channel_name || "Mọi kênh"}</span>{item.publish_count > 0 && <span>Đã đăng {item.publish_count} lần{item.last_published_at ? ` · gần nhất ${formatWhen(item.last_published_at)}` : ""}</span>}</p>
             {itemArchived && <p className="library-card-archived">Chuyển vào Đã đăng lúc {formatWhen(item.archived_at)}</p>}
           </div>
           <div className="library-card-actions">

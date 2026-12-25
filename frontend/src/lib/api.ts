@@ -80,15 +80,17 @@ async function handleResponse<T>(res: Response): Promise<T> {
     if (res.status === 401) expireMatchingSession(responseTokens.get(res));
     let errorMsg = `HTTP Error ${res.status}`;
     let waitingUntil: string | undefined, reason: string | undefined; // the platform takes no post before, and why
+    let openPosts: number | undefined;                                 // posts of a channel that are on their way
     try {
       const data = await res.json();
       if (data.error) errorMsg = data.error;
       waitingUntil = data.waiting_until;
       reason = data.reason;
+      openPosts = data.open_posts;
     } catch {
       // ignore
     }
-    throw Object.assign(new Error(errorMsg), { waitingUntil, reason });
+    throw Object.assign(new Error(errorMsg), { waitingUntil, reason, openPosts });
   }
   return res.json() as Promise<T>;
 }
@@ -372,12 +374,13 @@ export const api = {
     return handleResponse<Channel>(res);
   },
 
-  async deleteChannel(channelID: string): Promise<{ message: string; channel_id: string }> {
-    const res = await fetchWithIdentity(`${API_BASE}/api/v1/channels/${channelID}`, {
+  /** abandon also gives up the posts that are on their way. access_revoked is false when the platform may still accept what PostPilot held. */
+  async deleteChannel(channelID: string, abandon = false): Promise<{ message: string; channel_id: string; access_revoked?: boolean }> {
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/channels/${channelID}${abandon ? "?abandon=true" : ""}`, {
       method: "DELETE",
       headers: getHeaders(),
     });
-    return handleResponse<{ message: string; channel_id: string }>(res);
+    return handleResponse<{ message: string; channel_id: string; access_revoked?: boolean }>(res);
   },
 
   async verifyChannelToken(channelID: string): Promise<VerifyTokenResponse> {
@@ -442,8 +445,9 @@ export const api = {
     await handleResponse(res);
   },
 
-  async getFBOAuthLoginUrl(): Promise<string> {
-    const res = await fetchWithIdentity(`${API_BASE}/api/v1/auth/facebook/login`, {
+  /** The page on which a platform asks whether PostPilot may publish on its accounts. */
+  async getConnectUrl(platform: PlatformType): Promise<string> {
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/auth/${platform.toLowerCase()}/login`, {
       cache: "no-store",
       headers: getHeaders(),
     });

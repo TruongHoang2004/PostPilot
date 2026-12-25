@@ -25,7 +25,7 @@ interface LibrarySchedulerDialogProps {
 
 const snippet = (item: LibraryItem) => (item.title || item.content || mediaLabels[item.media_type] || "Bài viết").trim();
 
-/** Calendar click flow: pick a library post, confirm the time and Fanpages, optionally soft-delete it after publishing. */
+/** Calendar click flow: pick a library post, confirm the time and channels, optionally soft-delete it after publishing. */
 export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, onClose, onDone, onOpenLibrary }: LibrarySchedulerDialogProps) {
   const { alert, toast } = useDialog();
   const { channelGroups, canCreatePost, channelRoles, canManageOrg, currentOrg } = useOrg();
@@ -93,7 +93,7 @@ export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, 
   const submit = async () => {
     const problem = !canCreatePost ? "Vai trò hiện tại chỉ được xem, không lên lịch bài."
       : !selected ? "Chọn một bài trong kho để lên lịch."
-      : !targetIsComplete(target) ? "Chọn Fanpage hoặc nhóm Fanpage để đăng."
+      : !targetIsComplete(target) ? "Chọn kênh hoặc nhóm kênh để đăng."
       : !when ? "Chọn ngày và giờ đăng."
       : when.getTime() < Date.now() ? "Giờ đăng đã qua. Hãy chọn một thời điểm trong tương lai."
       : null;
@@ -122,7 +122,7 @@ export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, 
             {items.map(item => <li key={item.id}><button type="button" aria-pressed={item.id === selected?.id} className="library-option" onClick={() => choose(item)}>
               <strong>{snippet(item).slice(0, 80)}</strong>
               <span>{(item.title ? item.content : "").slice(0, 100)}</span>
-              <small>{mediaLabels[item.media_type] || item.media_type} · {item.channel_name || "Mọi Fanpage"}{item.publish_count > 0 ? ` · đã đăng ${item.publish_count} lần` : ""}</small>
+              <small>{mediaLabels[item.media_type] || item.media_type} · {item.channel_name || "Mọi kênh"}{item.publish_count > 0 ? ` · đã đăng ${item.publish_count} lần` : ""}</small>
             </button></li>)}
           </ul>}
           {hasMore && <p className="dispatch-note">Chỉ hiển thị 100 bài đầu tiên — hãy gõ từ khoá để thu hẹp danh sách.</p>}
@@ -134,7 +134,7 @@ export function LibrarySchedulerDialog({ dateKey, channels, posts, initialItem, 
           <TargetPicker channels={channels} channelGroups={channelGroups} value={target} onChange={setTarget} idPrefix="library-schedule" />
           <SchedulePicker id="library-schedule-time" label="Giờ đăng" pastNote="Giờ đã qua. Hãy chọn một thời điểm trong tương lai." value={scheduledAt} onChange={v => { timeTouched.current = true; setScheduledAt(v); }} posts={posts} channelIds={channelIds} prefs={prefs} onPrefsChange={updatePrefs} allowEmpty={false} />
           <label className="library-delete-option"><input type="checkbox" checked={deleteAfter} onChange={event => setDeleteAfter(event.target.checked)} /><span><strong><Trash2 size={14} aria-hidden="true" />Xoá khỏi kho sau khi đăng</strong></span></label>
-          {isEditorOnApprovalGroup && <p className="dispatch-note warning">Fanpage này cần phê duyệt: bài sẽ được gửi vào hộp phê duyệt thay vì lên lịch ngay.</p>}
+          {isEditorOnApprovalGroup && <p className="dispatch-note warning">Kênh này cần phê duyệt: bài sẽ được gửi vào hộp phê duyệt thay vì lên lịch ngay.</p>}
           <div className="composer-actions"><button type="button" className="dispatch-button" onClick={requestClose} disabled={submitting}>Huỷ</button><button className="dispatch-button primary" disabled={submitting || !selected || !canCreatePost}><CalendarClock size={16} aria-hidden="true" />{submitting ? "Đang lên lịch…" : isEditorOnApprovalGroup ? "Gửi duyệt" : "Lên lịch"}</button></div>
         </form>
       </div>

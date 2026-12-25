@@ -6,6 +6,7 @@ import { Channel, LibraryItem, MediaType, Post, PostPatch } from "@/lib/types";
 import { api } from "@/lib/api";
 import { fromLocalInputValue, isWaiting, nextTryText, postDate, toLocalInputValue, validateMedia } from "@/lib/schedule";
 import { loadSchedulePrefs, SchedulePrefs } from "@/lib/preferences";
+import { platformName } from "@/lib/platforms";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
 import { CommentView, PostCommentList } from "./PostCommentList";
@@ -73,7 +74,7 @@ export function PostComposer({ channels, posts, onSuccess, edit, onClose }: Post
 
   const validate = (): string | null => {
     if (!canCreatePost) return "Vai trò hiện tại chỉ được xem, không tạo bài.";
-    if (!editPost && !targetIsComplete(target)) return "Chọn Fanpage hoặc nhóm Fanpage để đăng.";
+    if (!editPost && !targetIsComplete(target)) return "Chọn kênh hoặc nhóm kênh để đăng.";
     if (uploading) return "Tệp đang tải lên, vui lòng đợi.";
     if (commentsState === "loading") return "Đang tải bình luận của bài, vui lòng đợi.";
     return validateMedia(mediaType, urls, content);
@@ -87,7 +88,7 @@ export function PostComposer({ channels, posts, onSuccess, edit, onClose }: Post
     const problem = validate();
     if (problem) { alert({ title: "Chưa thể gửi", message: problem, variant: "warning" }); return; }
     if (publishNow && !submitForApproval) {
-      const ok = await confirm({ title: "Đăng ngay", message: `Bài viết sẽ vào hàng đợi và đăng ngay lên ${channelIds.length} Fanpage. Tiếp tục?`, confirmText: "Đăng ngay", variant: "info" });
+      const ok = await confirm({ title: "Đăng ngay", message: `Bài viết sẽ vào hàng đợi và đăng ngay lên ${channelIds.length} kênh. Tiếp tục?`, confirmText: "Đăng ngay", variant: "info" });
       if (!ok) return;
     }
     const when = fromLocalInputValue(scheduledAt);
@@ -159,7 +160,7 @@ export function PostComposer({ channels, posts, onSuccess, edit, onClose }: Post
     } finally { setSubmitting(false); }
   };
 
-  /** Keeps the current content as a library post (not bound to any Fanpage), or updates the one being edited. */
+  /** Keeps the current content as a library post (not bound to any channel), or updates the one being edited. */
   const saveToLibrary = async () => {
     if (!canCreatePost) { alert({ title: "Chưa thể lưu", message: "Vai trò hiện tại chỉ được xem, không tạo bài.", variant: "warning" }); return; }
     const problem = uploading ? "Tệp đang tải lên, vui lòng đợi." : commentsState === "loading" ? "Đang tải bình luận của bài, vui lòng đợi." : validateMedia(mediaType, urls, content);
@@ -177,14 +178,14 @@ export function PostComposer({ channels, posts, onSuccess, edit, onClose }: Post
     } finally { setSubmitting(false); }
   };
 
-  const pageName = editPost ? editPost.channel_name || channels.find(c => c.id === editPost.channel_id)?.name || "Fanpage" : "";
+  const pageName = editPost ? editPost.channel_name || channels.find(c => c.id === editPost.channel_id)?.name || "Kênh" : "";
   const previewName = editPost ? pageName : libraryItem && !targetIsComplete(target) ? "Bài trong kho" : targetLabel(target, channels, channelGroups);
   const ids = edit ? "edit" : "compose";   // the create page stays mounted (hidden) while something is edited
   const heading = rejected ? "Sửa và gửi duyệt lại" : editPost ? "Sửa bài đã lên lịch" : libraryItem ? "Sửa bài trong kho" : "Soạn bài";
   const when = fromLocalInputValue(scheduledAt);
   const disabled = submitting || uploading || !canCreatePost;
   const hasTarget = targetIsComplete(target);
-  const libraryOnly = !editPost && !hasTarget;   // no Fanpage chosen: the draft can only go to the library
+  const libraryOnly = !editPost && !hasTarget;   // no channel chosen: the draft can only go to the library
   const schedule = (review: boolean) => libraryItem ? scheduleLibraryPost(review) : handleSubmit(false, review);
   const postActions = editPost || libraryOnly ? null : isEditorOnApprovalGroup
     ? <button type="button" className="dispatch-button primary" disabled={disabled} onClick={() => schedule(true)}><Clock size={16} />{submitting ? "Đang gửi…" : "Gửi duyệt"}</button> : <>
@@ -226,7 +227,7 @@ export function PostComposer({ channels, posts, onSuccess, edit, onClose }: Post
     {previewOpen && <Modal labelledBy={`${ids}-preview-heading`} onClose={() => setPreviewOpen(false)}>
       <section className="dispatch-panel composer-preview">
         <div className="dispatch-section-heading"><h2 id={`${ids}-preview-heading`}>Xem trước bài viết</h2><button type="button" className="dispatch-icon-button" onClick={() => setPreviewOpen(false)} aria-label="Đóng"><X size={20} /></button></div>
-      <div className="flex items-center gap-3 mt-6"><span className="dispatch-avatar">{previewName.slice(0, 1).toUpperCase()}</span><div className="min-w-0"><h2 className="text-sm font-semibold break-words">{previewName}</h2><p className="dispatch-muted text-xs mt-1">{channelIds.length > 1 ? `${channelIds.length} Fanpage` : "Facebook · Bài viết"}</p></div></div>
+      <div className="flex items-center gap-3 mt-6"><span className="dispatch-avatar">{previewName.slice(0, 1).toUpperCase()}</span><div className="min-w-0"><h2 className="text-sm font-semibold break-words">{previewName}</h2><p className="dispatch-muted text-xs mt-1">{channelIds.length > 1 ? `${channelIds.length} kênh` : `${platformName(channels.find(c => c.id === channelIds[0])?.platform)} · Bài viết`}</p></div></div>
       <p className="composer-preview-content">{content || "Nội dung bạn viết sẽ xuất hiện tại đây."}</p>
       {["IMAGE", "ALBUM"].includes(mediaType) && urls.map(url => <img key={url} className="composer-preview-media" src={url} alt="Ảnh đính kèm" />)}
       {["VIDEO", "REEL"].includes(mediaType) && urls[0] && <video className="composer-preview-media" src={urls[0]} controls preload="metadata" />}

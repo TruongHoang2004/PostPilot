@@ -41,7 +41,7 @@ export function Sidebar({ health, pendingApprovalsCount = 0, loading, autoRefres
   const go = (tab: NavigationTab) => { setOpen(false); onTabChange(tab); };
   const tabs: { id: NavigationTab; name: string; icon: LucideIcon }[] = [
     { id: "history", name: "Lịch đăng", icon: CalendarDays }, { id: "library", name: "Kho nội dung", icon: FileText },
-    { id: "approvals", name: "Phê duyệt", icon: CheckCircle2 }, { id: "pages", name: "Fanpage", icon: Flag }, { id: "team", name: "Đội nhóm", icon: Users }, { id: "activity", name: "Nhật ký hoạt động", icon: History },
+    { id: "approvals", name: "Phê duyệt", icon: CheckCircle2 }, { id: "pages", name: "Kênh", icon: Flag }, { id: "team", name: "Đội nhóm", icon: Users }, { id: "activity", name: "Nhật ký hoạt động", icon: History },
   ];
   const composing = activeTab === "studio";
   const createButton = <button className="dispatch-button primary dispatch-create" aria-current={composing ? "page" : undefined} onClick={() => go("studio")}><Plus size={16} aria-hidden="true" />Tạo bài</button>;

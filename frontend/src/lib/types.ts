@@ -27,7 +27,7 @@ export interface SystemStats {
 
 export type TokenStatus = 'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'RATE_LIMITED' | 'WARNING';
 
-export type PlatformType = 'FACEBOOK' | 'LINKEDIN' | 'TWITTER' | 'TIKTOK';
+export type PlatformType = 'FACEBOOK' | 'YOUTUBE' | 'TIKTOK' | 'LINKEDIN' | 'TWITTER';
 
 export interface ChannelConnection {
   id: string;
@@ -51,7 +51,7 @@ export interface Channel {
   category?: string;
   masked_token?: string;
   connection_id?: string;
-  connected_account_id?: string;     // Facebook account that connected the Page
+  connected_account_id?: string;     // account that connected the channel
   connected_account_name?: string;
   connected_by_user_id?: string;     // PostPilot user who connected it
   token_status: TokenStatus;
@@ -199,6 +199,8 @@ export interface VerifyTokenResponse {
   is_valid: boolean;
   debug_info?: TokenDebugInfo;
   error?: string;
+  account_changed?: boolean; // the account acts on another channel than the connected one
+  last_checked_at?: string;  // the platform was not asked now: this is when it was
 }
 
 // Multi-Tenant, RBAC & Approval Types
@@ -424,7 +426,7 @@ export interface LibraryQuery {
 
 export interface LibraryInput {
   title?: string;
-  channel_id?: string;       // "" clears the preferred Fanpage on update
+  channel_id?: string;       // "" clears the preferred channel on update
   content?: string;
   link_url?: string;
   media_type?: MediaType;

@@ -1,5 +1,66 @@
-import { PlatformType } from "./types";
+import { PlatformType, PublishLog, VerifyTokenResponse } from "./types";
 
-const names: Record<PlatformType, string> = { FACEBOOK: "Facebook", LINKEDIN: "LinkedIn", TWITTER: "X", TIKTOK: "TikTok" };
+const names: Record<PlatformType, string> = { FACEBOOK: "Facebook", YOUTUBE: "YouTube", TIKTOK: "TikTok", LINKEDIN: "LinkedIn", TWITTER: "X" };
 /** The platform as people know it. */
 export const platformName = (platform?: PlatformType): string => names[platform || "FACEBOOK"] || String(platform);
+
+/** Only Facebook has numbers about its Pages. */
+export const hasStatistics = (platform?: PlatformType): boolean => (platform || "FACEBOOK") === "FACEBOOK";
+
+/** Where people see a published post; empty when its platform has no such address. */
+export function publicLink(platform: PlatformType | undefined, externalId?: string): string {
+  if (!externalId) return "";
+  switch (platform || "FACEBOOK") {
+    case "FACEBOOK": return `https://facebook.com/${externalId}`;
+    case "YOUTUBE": return `https://www.youtube.com/watch?v=${encodeURIComponent(externalId)}`;
+  }
+  return "";
+}
+
+/** A step of the log went wrong: no answer, or a refusal. Other numbers are normal, e.g. YouTube's 308 during an upload. */
+export const stepFailed = (log: Pick<PublishLog, "http_status" | "error_code">): boolean => !log.http_status || log.http_status >= 400 || Boolean(log.error_code);
+
+const CONNECTING = "postpilot_connecting";
+/** Remembers where the browser is sent to: the address it comes back to does not say it. */
+export function noteConnecting(platform: PlatformType) {
+  try { sessionStorage.setItem(CONNECTING, platform); } catch { /* the result is told without a name then */ }
+}
+export function takeConnecting(): PlatformType | null {
+  try {
+    const platform = sessionStorage.getItem(CONNECTING);
+    sessionStorage.removeItem(CONNECTING);
+    return platform && platform in names ? platform as PlatformType : null;
+  } catch { return null; }
+}
+
+export interface ConnectResult { done?: string; problem?: { title: string; message: string; variant: "warning" | "danger" } }
+/** What people read when a platform has sent them back. */
+export function connectResult(platform: PlatformType | null, params: { get(name: string): string | null }): ConnectResult {
+  const name = platform ? platformName(platform) : "";
+  if (params.get("oauth") === "error") {
+    const message = params.get("message");
+    return { problem: platform === "FACEBOOK" ? { title: "Đăng nhập Facebook thất bại", message: message || "Không thể xác thực Facebook", variant: "danger" }
+      : { title: `Chưa kết nối được ${name}`.trim(), message: message || "Thử lại.", variant: "danger" } };
+  }
+  const skipped = params.get("skipped");
+  return {
+    done: platform === "FACEBOOK" ? `🎉 Đăng nhập Facebook thành công! Đã tự động kết nối và đồng bộ ${params.get("count") || "các"} Fanpage vào hệ thống.` : `Đã kết nối ${name}`.trim() + ".",
+    problem: skipped ? { title: "Một số Fanpage chưa được kết nối", message: `Các Fanpage sau đã được liên kết với một workspace khác nên bị bỏ qua: ${skipped}`, variant: "warning" } : undefined,
+  };
+}
+
+/** What the check of a channel's connection has found out. */
+export function checkResult(result: VerifyTokenResponse): { tone: "success" | "warning" | "danger"; label: string; detail?: string } {
+  if (result.is_valid) return { tone: "success", label: "Kết nối tốt" };
+  if (result.token_status === "ACTIVE") return { tone: "warning", label: "Chưa kiểm tra được", detail: "Thử lại sau." };
+  return {
+    tone: "danger", label: "Kết nối không còn dùng được",
+    detail: result.account_changed ? "Tài khoản đang dùng một kênh khác." : result.error === "token invalid" ? undefined : result.error,
+  };
+}
+
+/** Where a person takes back the access that PostPilot could not take back itself. */
+export function accessLeft(platform?: PlatformType): string {
+  const where = platform === "YOUTUBE" ? "tài khoản Google" : `app ${platformName(platform)}`;
+  return `Đã xoá kênh, nhưng chưa thu hồi được quyền ở ${platformName(platform)}. Gỡ PostPilot trong ${where}.`;
+}

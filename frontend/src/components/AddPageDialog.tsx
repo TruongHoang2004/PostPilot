@@ -1,32 +1,43 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { ChevronDown, X } from "lucide-react";
+import { PlatformDescriptor, PlatformType } from "@/lib/types";
 import { api } from "@/lib/api";
+import { noteConnecting, platformName } from "@/lib/platforms";
 import { useDialog } from "@/context/DialogContext";
 import { Modal } from "./Modal";
 
 const message = (err: unknown) => err instanceof Error ? err.message : "Không xác định";
 
-/** Sends the browser to Facebook login; every Page the account manages is connected on return. */
-export function useFacebookConnect() {
+/** Sends the browser to the consent page of a platform; on return its account, or every Page of it, is connected. */
+export function usePlatformConnect() {
   const { alert } = useDialog();
-  const [connecting, setConnecting] = useState(false);
-  const connect = async () => {
-    setConnecting(true);
-    try { window.location.href = await api.getFBOAuthLoginUrl(); }
-    catch (err) { setConnecting(false); alert({ title: "Không mở được đăng nhập Facebook", message: message(err), variant: "danger" }); }
+  const [connecting, setConnecting] = useState<PlatformType | null>(null);
+  const connect = async (platform: PlatformType) => {
+    setConnecting(platform);
+    try {
+      const page = await api.getConnectUrl(platform);
+      noteConnecting(platform);
+      window.location.href = page;
+    } catch (err) { setConnecting(null); alert({ title: `Không mở được đăng nhập ${platformName(platform)}`, message: message(err), variant: "danger" }); }
   };
   return { connect, connecting };
 }
 
-/** Every way to connect a Page: Facebook login first, tokens folded away for the rare manual case. */
+/** Every way to connect a channel: the platforms' own pages first, Facebook tokens folded away for the rare manual case. */
 export function AddPageDialog({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
   const { alert, toast } = useDialog();
-  const { connect, connecting } = useFacebookConnect();
+  const { connect, connecting } = usePlatformConnect();
+  const [others, setOthers] = useState<PlatformDescriptor[]>([]);
   const [userToken, setUserToken] = useState("");
   const [page, setPage] = useState({ externalId: "", name: "", category: "", token: "" });
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let closed = false;
+    api.getPlatforms().then(list => { if (!closed) setOthers(list.filter(p => p.platform !== "FACEBOOK")); }).catch(() => undefined);
+    return () => { closed = true; };
+  }, []);
 
   const run = async (title: string, action: () => Promise<string>) => {
     setBusy(true);
@@ -48,8 +59,9 @@ export function AddPageDialog({ onClose, onAdded }: { onClose: () => void; onAdd
 
   return <Modal labelledBy="add-page-heading" onClose={onClose} dismissOnBackdrop={false}>
     <section className="dispatch-panel add-page">
-      <div className="dispatch-section-heading"><h2 id="add-page-heading">Thêm Page</h2><button type="button" className="dispatch-icon-button" onClick={onClose} aria-label="Đóng"><X size={20} /></button></div>
-      <button type="button" className="dispatch-button primary add-page-facebook" onClick={connect} disabled={connecting || busy}>{connecting ? "Đang mở Facebook…" : "Đăng nhập bằng Facebook"}</button>
+      <div className="dispatch-section-heading"><h2 id="add-page-heading">Thêm kênh</h2><button type="button" className="dispatch-icon-button" onClick={onClose} aria-label="Đóng"><X size={20} /></button></div>
+      <button type="button" className="dispatch-button primary add-page-connect" onClick={() => connect("FACEBOOK")} disabled={Boolean(connecting) || busy}>{connecting === "FACEBOOK" ? "Đang mở Facebook…" : "Đăng nhập bằng Facebook"}</button>
+      {others.map(p => <button key={p.platform} type="button" className="dispatch-button add-page-connect" onClick={() => connect(p.platform)} disabled={Boolean(connecting) || busy}>{connecting === p.platform ? `Đang mở ${p.display_name}…` : `Kết nối ${p.display_name}`}</button>)}
 
       <details className="detail-tech">
         <summary>Kết nối bằng User Token<ChevronDown size={16} aria-hidden="true" /></summary>

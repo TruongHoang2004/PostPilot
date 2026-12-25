@@ -702,6 +702,6 @@ html.dark .page-alert { color: #ebd599; background: #40391f; }
 .add-page { padding: 24px; width: min(100%, 520px); display: flex; flex-direction: column; gap: 14px; }
 .add-page .dispatch-section-heading { margin-bottom: 0; }
 .add-page .detail-tech { margin-top: 0; }
-.add-page-facebook { width: 100%; }
+.add-page-connect { width: 100%; }
 .add-page-form { display: flex; flex-direction: column; gap: 14px; padding: 4px 16px 16px; }
 @media (max-width: 780px) { .page-alert { flex-wrap: wrap; } }

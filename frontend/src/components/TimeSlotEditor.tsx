@@ -21,7 +21,7 @@ export function TimeSlotEditor({ prefs, onChange, idPrefix, showGap = true }: Ti
       {prefs.timeSlots.map(slot => <span key={slot} className="chip static">{slot}<button type="button" aria-label={`Bỏ khung giờ ${slot}`} disabled={prefs.timeSlots.length <= 1} onClick={() => onChange({ ...prefs, timeSlots: prefs.timeSlots.filter(s => s !== slot) })}><X size={12} /></button></span>)}
       <span className="picker-add"><input type="time" aria-label="Khung giờ mới" value={value} onChange={e => setValue(e.target.value)} onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); add(); } }} /><button type="button" className="dispatch-icon-button" aria-label="Thêm khung giờ" onClick={add} disabled={prefs.timeSlots.length >= MAX_TIME_SLOTS}><Plus size={16} /></button></span>
     </div>
-    {showGap && <GapSelect prefs={prefs} onChange={onChange} label="Cách nhau tối thiểu giữa hai bài trên cùng Fanpage" className="picker-gap" />}
+    {showGap && <GapSelect prefs={prefs} onChange={onChange} label="Cách nhau tối thiểu giữa hai bài trên cùng kênh" className="picker-gap" />}
   </div>;
 }
 

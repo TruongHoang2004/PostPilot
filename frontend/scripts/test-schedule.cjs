@@ -218,3 +218,63 @@ console.log("PASS: month geometry in a DST timezone");
   assert.equal(boardHours([post("x", new Date(2026, 11, 7, 15, 5).toISOString())], slots).join(","), "9,12,15,19");
 }
 console.log("PASS: board drop times and hour rows");
+
+{
+  const store = new Map();
+  const session = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key) };
+  const context = { exports: {}, sessionStorage: session };
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, "../src/lib/platforms.ts"), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, context);
+  const { accessLeft, checkResult, connectResult, hasStatistics, noteConnecting, platformName, publicLink, stepFailed, takeConnecting } = context.exports;
+  const plain = value => JSON.parse(JSON.stringify(value));
+
+  assert.equal(platformName(undefined), "Facebook", "an older API does not name the platform");
+  assert.equal(platformName("YOUTUBE"), "YouTube");
+  assert.equal(platformName("SOMETHING"), "SOMETHING");
+  assert.ok(hasStatistics("FACEBOOK") && hasStatistics(undefined) && !hasStatistics("YOUTUBE") && !hasStatistics("TIKTOK"));
+
+  assert.equal(publicLink("FACEBOOK", "123_456"), "https://facebook.com/123_456");
+  assert.equal(publicLink(undefined, "123_456"), "https://facebook.com/123_456");
+  assert.equal(publicLink("YOUTUBE", "dQw4w9WgXcQ"), "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+  assert.equal(publicLink("YOUTUBE", "a&b=c"), "https://www.youtube.com/watch?v=a%26b%3Dc");
+  assert.equal(publicLink("TIKTOK", "7"), "");
+  assert.equal(publicLink("YOUTUBE", ""), "");
+  assert.equal(publicLink("FACEBOOK", undefined), "");
+
+  for (const [what, log, failed] of [
+    ["Facebook published", { http_status: 200 }, false], ["YouTube wants the rest", { http_status: 308 }, false], ["YouTube has it", { http_status: 201, error_code: 0 }, false],
+    ["TikTok refuses with HTTP 200", { http_status: 200, error_code: 403 }, true], ["Facebook is down", { http_status: 500 }, true], ["refused", { http_status: 400, error_code: 100 }, true],
+    ["no answer", { http_status: 0 }, true],
+  ]) assert.equal(stepFailed(log), failed, what);
+
+  const back = (platform, query) => plain(connectResult(platform, new URLSearchParams(query)));
+  assert.deepEqual(back("YOUTUBE", "oauth=success&count=1"), { done: "Đã kết nối YouTube." });
+  assert.deepEqual(back("YOUTUBE", "oauth=error&message=Tài khoản Google này chưa có kênh YouTube."), { problem: { title: "Chưa kết nối được YouTube", message: "Tài khoản Google này chưa có kênh YouTube.", variant: "danger" } });
+  assert.deepEqual(back("FACEBOOK", "oauth=success&count=3"), { done: "🎉 Đăng nhập Facebook thành công! Đã tự động kết nối và đồng bộ 3 Fanpage vào hệ thống." });
+  assert.deepEqual(back("FACEBOOK", "oauth=success&count=1&skipped=Shop B"), { done: "🎉 Đăng nhập Facebook thành công! Đã tự động kết nối và đồng bộ 1 Fanpage vào hệ thống.",
+    problem: { title: "Một số Fanpage chưa được kết nối", message: "Các Fanpage sau đã được liên kết với một workspace khác nên bị bỏ qua: Shop B", variant: "warning" } });
+  assert.deepEqual(back("FACEBOOK", "oauth=error"), { problem: { title: "Đăng nhập Facebook thất bại", message: "Không thể xác thực Facebook", variant: "danger" } });
+  assert.deepEqual(back(null, "oauth=success&count=1"), { done: "Đã kết nối." });
+  assert.deepEqual(back(null, "oauth=error&message=x"), { problem: { title: "Chưa kết nối được", message: "x", variant: "danger" } });
+
+  noteConnecting("YOUTUBE");
+  assert.equal(takeConnecting(), "YOUTUBE");
+  assert.equal(takeConnecting(), null, "the note is for one return only");
+  store.set("postpilot_connecting", "<b>");
+  assert.equal(takeConnecting(), null);
+  context.sessionStorage = { getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); } };
+  noteConnecting("YOUTUBE");
+  assert.equal(takeConnecting(), null, "a browser without storage");
+
+  assert.equal(accessLeft("YOUTUBE"), "Đã xoá kênh, nhưng chưa thu hồi được quyền ở YouTube. Gỡ PostPilot trong tài khoản Google.");
+  assert.equal(accessLeft("TIKTOK"), "Đã xoá kênh, nhưng chưa thu hồi được quyền ở TikTok. Gỡ PostPilot trong app TikTok.");
+
+  const checked = result => plain(checkResult({ channel_id: "c", ...result }));
+  const gone = { tone: "danger", label: "Kết nối không còn dùng được" };
+  assert.deepEqual(checked({ is_valid: true, token_status: "ACTIVE" }), { tone: "success", label: "Kết nối tốt" });
+  assert.deepEqual(checked({ is_valid: false, token_status: "EXPIRED", error: "token invalid" }), gone, "the label says it already");
+  assert.deepEqual(checked({ is_valid: false, token_status: "EXPIRED" }), gone, "the stored state, without a new check");
+  assert.deepEqual(checked({ is_valid: false, token_status: "EXPIRED", error: "token invalid", account_changed: true }), { ...gone, detail: "Tài khoản đang dùng một kênh khác." });
+  assert.deepEqual(checked({ is_valid: false, token_status: "ACTIVE", error: "token verification unavailable; check connection and retry" }), { tone: "warning", label: "Chưa kiểm tra được", detail: "Thử lại sau." }, "nothing is known, so nothing is said about the connection");
+  assert.deepEqual(checked({ is_valid: false, token_status: "EXPIRED", error: "token verification unavailable; check connection and retry" }), { ...gone, detail: "token verification unavailable; check connection and retry" }, "a Page is disconnected then, as before");
+}
+console.log("PASS: names, links, log lines and results of connecting for each platform");

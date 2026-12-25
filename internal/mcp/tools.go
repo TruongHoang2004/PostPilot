@@ -178,7 +178,7 @@ func commentList(desc string) map[string]any {
 
 func postFields() map[string]any {
 	return map[string]any{
-		"channel_id":          str("Target channel (Facebook Page) id. Use list_channels to find ids."),
+		"channel_id":          str("Target channel id. Use list_channels to find ids."),
 		"channel_ids":         strList("Several target channels; creates one post per channel (fan-out batch)."),
 		"channel_group_id":    str("Target a whole channel group (fan-out)."),
 		"content":             str("Post text (max 63206 characters)."),
@@ -196,7 +196,7 @@ func allTools() []Tool {
 	idProp := func(what string) map[string]any { return map[string]any{"id": str(what)} }
 	return []Tool{
 		// ---- read-only ----
-		{Name: "list_channels", Description: "List connected channels (Facebook Pages) in the current workspace, with token status. Channel ids are needed to create posts.",
+		{Name: "list_channels", Description: "List the channels connected to the current workspace, such as Facebook Pages, with platform and token status. Channel ids are needed to create posts.",
 			method: http.MethodGet, path: "/api/v1/channels"},
 		{Name: "list_channel_groups", Description: "List channel groups (named sets of channels) in the workspace.",
 			method: http.MethodGet, path: "/api/v1/channel-groups"},
@@ -284,7 +284,7 @@ func allTools() []Tool {
 				"submit_for_approval":  boolean("Send into the approval queue."), "max_retries": integer("Retry budget."),
 			}, required: []string{"id", "scheduled_at"}},
 		{Name: "publish_now", Write: true, confirm: true,
-			Description: "PUBLISH A POST TO FACEBOOK RIGHT NOW. This is public and cannot be undone by this server. Only use when the user explicitly asked to publish immediately. With sync=true waits up to 50 seconds for the result; without a result yet, read the post again later instead of publishing again. A post in PROCESSING or AWAITING_PLATFORM is refused: it is already on its way. A post with publication_unconfirmed=true may already be public: it is sent again only with resend=true, after the user has checked the channel and asked for it. With publication_state=NOT_CONFIRMED, publishing without resend only asks the platform again and sends nothing. An answer with waiting_until means the platform takes no post before that time: tell the user, do not try again before.",
+			Description: "PUBLISH A POST TO ITS PLATFORM RIGHT NOW. This is public and cannot be undone by this server. Only use when the user explicitly asked to publish immediately. With sync=true waits up to 50 seconds for the result; without a result yet, read the post again later instead of publishing again. A post in PROCESSING or AWAITING_PLATFORM is refused: it is already on its way. A post with publication_unconfirmed=true may already be public: it is sent again only with resend=true, after the user has checked the channel and asked for it. With publication_state=NOT_CONFIRMED, publishing without resend only asks the platform again and sends nothing. An answer with waiting_until means the platform takes no post before that time: tell the user, do not try again before.",
 			method:      http.MethodPost, path: "/api/v1/posts/{id}/publish-now", pathArgs: []string{"id"},
 			query: []string{"sync", "resend"},
 			props: map[string]any{"id": str("Post id."), "sync": boolean("Wait for the publish result."), "resend": boolean("Send again a post that may already be public.")}, required: []string{"id"}},
