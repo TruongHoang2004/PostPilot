@@ -133,7 +133,7 @@ Xem dòng log `uploaded files are read from the object storage` của worker: nh
 | Lý do, ở mọi kênh | Nghĩa là | Các bài |
 | --- | --- | --- |
 | không tìm thấy tệp của bài trong PostPilot | Worker đọc kho khác với API | Hỏng ngay lần đầu; sửa xong bấm *Thử lại ngay* từng bài |
-| chưa đọc được tệp của bài | Không kết nối được kho, hoặc kho từ chối khoá | Tự thử lại, tối đa 3 lần |
+| chưa đọc được tệp của bài | Không kết nối được kho, kho từ chối khoá, hoặc ngừng gửi giữa chừng | Tự thử lại, tối đa 3 lần |
 | PostPilot chưa cấu hình nơi lưu tệp | Worker thiếu biến môi trường của kho | Hỏng ngay lần đầu; sửa xong bấm *Thử lại ngay* từng bài |
 
 ## Triển khai & rollback migration 000016 và 000017
