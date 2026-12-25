@@ -54,7 +54,8 @@ func optionsValue(raw json.RawMessage) (value any, ok bool) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	return value, decoder.Decode(&value) == nil
+	err := decoder.Decode(&value)
+	return value, err == nil
 }
 
 // PostRules is an optional adapter capability: the options of the platform, and its own limits for a post. A platform

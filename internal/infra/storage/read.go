@@ -81,7 +81,8 @@ func (s *S3Service) Stat(ctx context.Context, storageKey string) (domain.MediaIn
 	case resp.StatusCode != http.StatusOK || info.Size < 0:
 		return domain.MediaInfo{}, fmt.Errorf("storage read: status %d", resp.StatusCode)
 	}
-	return info, describe(resp, &info)
+	err = describe(resp, &info)
+	return info, err
 }
 
 // ask sends one signed request. The caller closes the body.

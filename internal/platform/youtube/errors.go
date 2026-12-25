@@ -164,6 +164,5 @@ func retryAfter(header http.Header, now time.Time) time.Duration {
 }
 
 func asAPIError(err error) (*apiError, bool) {
-	var e *apiError
-	return e, errors.As(err, &e)
+	return errors.AsType[*apiError](err)
 }

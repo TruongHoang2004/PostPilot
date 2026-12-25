@@ -216,7 +216,8 @@ func scanCredential(row *sql.Row) (domain.ChannelCredential, error) {
 		return c, err
 	}
 	c.Platform = domain.NormalizePlatform(domain.PlatformType(platform))
-	return c, scanUTC(expires, &c.AccessExpiresAt, refreshExpires, &c.RefreshExpiresAt)
+	err = scanUTC(expires, &c.AccessExpiresAt, refreshExpires, &c.RefreshExpiresAt)
+	return c, err
 }
 
 func readCredential(ctx context.Context, tx *sql.Tx, orgID, channelID string) (domain.ChannelCredential, error) {
