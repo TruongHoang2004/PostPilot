@@ -39,11 +39,12 @@ type Server struct {
 	token    string // the access token that is accepted
 	refresh  string // the refresh token that is accepted
 	channel  string
-	told     string // the channel in the answer to an upload
+	told     *string // the channel in the answer to an upload; nil: the one the video is on
 	locked   string
 }
 
 type session struct {
+	channel  string // of the token that has started it
 	size     int
 	received []byte
 	metadata map[string]map[string]any
@@ -97,8 +98,8 @@ func (y *Server) Disconnect() {
 // Move lets the account act on another channel.
 func (y *Server) Move(channel string) { y.change(func() { y.channel = channel }) }
 
-// Tell sets the channel that the answers to uploads name.
-func (y *Server) Tell(channel string) { y.change(func() { y.told = channel }) }
+// Tell sets the channel that the answers to uploads name, whatever is true; "": none.
+func (y *Server) Tell(channel string) { y.change(func() { y.told = &channel }) }
 
 // Lock gives all new videos this visibility, whatever their authors want.
 func (y *Server) Lock(privacy string) { y.change(func() { y.locked = privacy }) }
@@ -326,11 +327,15 @@ func asJSON(v any) *Fault {
 	return &Fault{Status: http.StatusOK, Body: string(body), Header: map[string]string{"Content-Type": "application/json"}}
 }
 
+// videoType is the type YouTube wants for a file whose own type is not known; the others begin with video/.
+const videoType = "application/octet-stream"
+
 // start opens a session. A refused one uses up the quota as well.
 func (y *Server) start(r *http.Request) (reply *Fault) {
 	size, _ := strconv.Atoi(r.Header.Get("X-Upload-Content-Length"))
 	s := &session{size: size}
-	if json.NewDecoder(r.Body).Decode(&s.metadata) != nil || size <= 0 || r.URL.RawQuery != "uploadType=resumable&part=snippet,status" {
+	if json.NewDecoder(r.Body).Decode(&s.metadata) != nil || size <= 0 || r.URL.RawQuery != "uploadType=resumable&part=snippet,status" ||
+		r.Header.Get("Content-Type") != "application/json; charset=UTF-8" || r.Header.Get("X-Upload-Content-Type") != videoType {
 		return &Fault{Status: http.StatusBadRequest, Body: "bad start"}
 	}
 	title, description, privacy := fmt.Sprint(s.metadata["snippet"]["title"]), fmt.Sprint(s.metadata["snippet"]["description"]), fmt.Sprint(s.metadata["status"]["privacyStatus"])
@@ -347,7 +352,7 @@ func (y *Server) start(r *http.Request) (reply *Fault) {
 			reply = Refusal(http.StatusBadRequest, "invalidVideoMetadata")
 		default:
 			id := sessionID(len(y.sessions) + 1)
-			y.sessions[id] = s
+			s.channel, y.sessions[id] = y.channel, s
 			reply = &Fault{Status: http.StatusOK, Header: map[string]string{"Location": y.URL + "/upload/youtube/v3/videos?uploadType=resumable&upload_id=" + id}}
 		}
 	})
@@ -374,7 +379,7 @@ func (y *Server) send(r *http.Request, f *Fault) (reply *Fault) {
 				return
 			}
 		}
-		if from != len(s.received) || r.ContentLength != int64(s.size-from) {
+		if from != len(s.received) || r.ContentLength != int64(s.size-from) || r.Header.Get("Content-Type") != videoType {
 			reply = &Fault{Status: http.StatusBadRequest, Body: "bad offset"}
 		}
 	})
@@ -407,7 +412,11 @@ func (y *Server) send(r *http.Request, f *Fault) (reply *Fault) {
 // receipt is the answer of a session: the video, or how much has arrived. The lock is held.
 func (y *Server) receipt(s *session) *Fault {
 	if s.video != "" {
-		return &Fault{Status: http.StatusCreated, Body: fmt.Sprintf(`{"kind":"youtube#video","id":%q,"snippet":{"title":"secret","channelId":%q}}`, s.video, y.told)}
+		channel := s.channel
+		if y.told != nil {
+			channel = *y.told
+		}
+		return &Fault{Status: http.StatusCreated, Body: fmt.Sprintf(`{"kind":"youtube#video","id":%q,"snippet":{"title":"secret","channelId":%q}}`, s.video, channel)}
 	}
 	f := &Fault{Status: http.StatusPermanentRedirect}
 	if len(s.received) > 0 {

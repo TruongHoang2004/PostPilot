@@ -20,7 +20,7 @@ const consentPage = "https://accounts.google.com/o/oauth2/v2/auth"
 // scopes: upload publishes, readonly names the channel and tells what became of a video.
 var scopes = []string{"https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly"}
 
-const callTimeout = 20 * time.Second
+const replyLimit = 20 * time.Second
 
 // What people read when a channel could not be connected.
 const (
@@ -78,7 +78,7 @@ func (a *Adapter) token(ctx context.Context, form url.Values) (answer tokenAnswe
 }
 
 func (a *Adapter) oauth(ctx context.Context, path string, form url.Values) (rest.Answer, error) {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	ctx, cancel := context.WithTimeout(ctx, a.reply)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.OAuthBaseURL+path, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -146,7 +146,7 @@ func (a *Adapter) ListAccounts(ctx context.Context, _ domain.OAuthApp, grant dom
 // channel returns the channel a token belongs to; no id: there is none.
 func (a *Adapter) channel(ctx context.Context, token string) (id, name string, err error) {
 	const call = "read the channel"
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	ctx, cancel := context.WithTimeout(ctx, a.reply)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.cfg.APIBaseURL+"/youtube/v3/channels?part=snippet&mine=true", nil)
 	if err != nil {
@@ -196,6 +196,9 @@ func (a *Adapter) VerifyToken(ctx context.Context, token string) (*domain.TokenH
 	id, name, err := a.channel(ctx, token)
 	if refused, ok := asAPIError(err); ok && refused.token {
 		return &domain.TokenHealthResult{}, nil
+	}
+	if err == nil && id == "" { // it is gone, or moved; one such answer does not disconnect the channel
+		err = &apiError{call: "read the channel", detail: "the account has none", text: refusalTexts["youtubeSignupRequired"]}
 	}
 	if err != nil {
 		return nil, err

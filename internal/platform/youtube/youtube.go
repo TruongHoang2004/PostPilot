@@ -44,6 +44,7 @@ type Adapter struct {
 	cfg   Config
 	http  *http.Client
 	now   func() time.Time
+	reply time.Duration // the longest wait for an answer
 	stall time.Duration
 }
 
@@ -65,7 +66,7 @@ func New(cfg Config) (*Adapter, error) {
 	if cfg.Pause == nil {
 		cfg.Pause = pause
 	}
-	return &Adapter{cfg: cfg, http: rest.NewClient(), now: time.Now, stall: stallLimit}, nil
+	return &Adapter{cfg: cfg, http: rest.NewClient(), now: time.Now, reply: replyLimit, stall: stallLimit}, nil
 }
 
 func pause(ctx context.Context, d time.Duration) error {

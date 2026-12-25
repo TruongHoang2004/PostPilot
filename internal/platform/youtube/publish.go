@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
@@ -122,7 +123,7 @@ func (u *upload) open(ctx context.Context, from int64) (*domain.MediaStream, err
 		u.result.Dead = u.sessionOpen // it never becomes a video without the rest of its file
 		return nil, err
 	case err != nil:
-		return nil, &apiError{call: "read the file", detail: "PostPilot cannot read it", text: "chưa đọc được tệp của bài", retry: true}
+		return nil, unreadable("PostPilot cannot read it")
 	}
 	return file, nil
 }
@@ -137,7 +138,7 @@ func (u *upload) startSession(ctx context.Context, video options, size int64) (s
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	ctx, cancel := context.WithTimeout(ctx, u.reply)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.cfg.APIBaseURL+"/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status", bytes.NewReader(metadata))
 	if err != nil {
@@ -184,6 +185,9 @@ func (u *upload) transfer(ctx context.Context, session string, file sentFile, op
 	known, failures := opened != nil, 0 // known: has is what YouTube has said last
 	for n := 0; n < maxTransfers; n++ {
 		sending := known && has < file.size
+		if sending && u.req.OnlyAsk {
+			return &apiError{call: "ask about the upload", detail: fmt.Sprintf("%d of %d bytes have arrived", has, file.size), text: "YouTube chưa nhận đủ video"}
+		}
 		var got receipt
 		var err error
 		if sending {
@@ -239,38 +243,79 @@ func (u *upload) send(ctx context.Context, session string, file sentFile, from i
 			return receipt{}, &apiError{call: "send the video", detail: "the file has changed", text: "tệp của bài bị thay trong lúc tải lên"}
 		}
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	sending, cancel := context.WithCancel(ctx)
 	defer cancel()
-	guard := time.AfterFunc(u.stall, cancel)
-	defer guard.Stop()
+	body := &source{file: opened.Body, run: ctx, limit: u.stall}
+	body.guard = time.AfterFunc(u.stall, func() {
+		body.stop() // net/http would wait for a read that hangs
+		cancel()
+	})
+	defer body.guard.Stop()
 	rest := file.size - from
 	header := http.Header{"Content-Type": {contentType}}
 	if from > 0 {
 		header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, file.size-1, file.size))
 	}
-	body := struct {
-		io.Reader
-		io.Closer
-	}{moving{opened.Body, guard, u.stall}, opened.Body}
-	return u.put(ctx, "YOUTUBE_SEND", "send the video", fmt.Sprintf("%d bytes from %d", rest, from), session, header, body, rest, file.size)
+	return u.put(sending, "YOUTUBE_SEND", "send the video", fmt.Sprintf("%d bytes from %d", rest, from), session, header, body, rest, file.size)
 }
 
-// moving postpones the end of a transfer as long as something moves.
-type moving struct {
-	io.Reader
+// source is the file of a transfer. It postpones the end of the transfer as long as something moves, and knows when it was
+// the storage that did not deliver: for the transfer that looks as if YouTube did not answer.
+type source struct {
+	file  io.ReadCloser
+	run   context.Context // of the attempt: when it has ended, nobody is to blame
 	guard *time.Timer
 	limit time.Duration
+
+	mu      sync.Mutex
+	reading bool
+	closed  bool
+	fault   string // of the storage
 }
 
-func (m moving) Read(p []byte) (int, error) {
-	n, err := m.Reader.Read(p)
-	m.guard.Reset(m.limit)
+func (s *source) Read(p []byte) (int, error) {
+	s.mu.Lock()
+	s.reading = true
+	s.mu.Unlock()
+	n, err := s.file.Read(p)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reading = false
+	if err != nil && err != io.EOF && !s.closed && s.run.Err() == nil {
+		s.fault = "it broke off"
+	}
+	s.guard.Reset(s.limit)
 	return n, err
+}
+
+// Close is also called by net/http, when the transfer has ended: what a read says after that is not about the storage.
+func (s *source) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	return s.file.Close()
+}
+
+// stop ends a transfer in which nothing moves.
+func (s *source) stop() {
+	s.mu.Lock()
+	if s.reading && !s.closed {
+		s.fault = "nothing more came"
+	}
+	s.mu.Unlock()
+	s.Close()
+}
+
+// broken says what was wrong with the storage; "": nothing.
+func (s *source) broken() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fault
 }
 
 // ask asks how much of the file has arrived.
 func (u *upload) ask(ctx context.Context, session string, size int64) (receipt, error) {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	ctx, cancel := context.WithTimeout(ctx, u.reply)
 	defer cancel()
 	header := http.Header{"Content-Range": {fmt.Sprintf("bytes */%d", size)}}
 	return u.put(ctx, "YOUTUBE_ASK", "ask about the upload", "how much has arrived", session, header, http.NoBody, 0, size)
@@ -288,6 +333,9 @@ func (u *upload) put(ctx context.Context, action, call, summary, session string,
 		u.step(action, "Tải video lên YouTube", summary, answer, map[string]any{"received": got.bytes, "of": size}, err)
 	}()
 	if err != nil {
+		if file, ok := body.(*source); ok && file.broken() != "" {
+			return receipt{}, unreadable(file.broken())
+		}
 		return receipt{}, silence(call, err)
 	}
 	switch answer.Status {
@@ -338,7 +386,7 @@ func receivedBytes(header string, size int64) (int64, bool) {
 // status asks what became of a video that has arrived completely.
 func (u *upload) status(ctx context.Context, id string) (err error) {
 	const call = "ask about the video"
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	ctx, cancel := context.WithTimeout(ctx, u.reply)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.cfg.APIBaseURL+"/youtube/v3/videos?"+url.Values{"part": {"status"}, "id": {id}}.Encode(), nil)
 	if err != nil {

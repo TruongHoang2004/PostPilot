@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,6 +43,8 @@ type post struct {
 	saved    int
 	noSave   map[int]bool // saves that fail
 	openFail func(offset int64) error
+	body     func(rest []byte) io.ReadCloser // nil: the storage delivers at once
+	onlyAsk  bool
 	token    string
 }
 
@@ -59,7 +62,7 @@ var errNotSaved = errors.New("not saved")
 
 func (p *post) publish(ctx context.Context) (*domain.PublishResult, error) {
 	p.t.Helper()
-	result, err := p.adapter.Publish(ctx, domain.PublishRequest{AccessToken: p.token, Channel: domain.Channel{ExternalID: youtubetest.Channel}, Post: p.post, Handle: p.handle,
+	result, err := p.adapter.Publish(ctx, domain.PublishRequest{AccessToken: p.token, Channel: domain.Channel{ExternalID: youtubetest.Channel}, Post: p.post, Handle: p.handle, OnlyAsk: p.onlyAsk,
 		SaveHandle: func(h domain.PublishHandle) error {
 			if p.saved++; p.noSave[p.saved] {
 				return errNotSaved
@@ -76,12 +79,66 @@ func (p *post) publish(ctx context.Context) (*domain.PublishResult, error) {
 					return nil, err
 				}
 			}
-			return &domain.MediaStream{MediaInfo: domain.MediaInfo{Size: int64(len(p.file)), Version: p.version}, Body: io.NopCloser(bytes.NewReader(p.file[offset:]))}, nil
+			body := io.NopCloser(bytes.NewReader(p.file[offset:]))
+			if p.body != nil {
+				body = p.body(p.file[offset:])
+			}
+			return &domain.MediaStream{MediaInfo: domain.MediaInfo{Size: int64(len(p.file)), Version: p.version}, Body: body}, nil
 		},
 	})
 	p.checkSecrets(result, err)
 	return result, err
 }
+
+// stallOnce gives up a transfer quickly when nothing moves, and has patience after the first interruption: a busy machine
+// must not break the next one off too.
+func stallOnce(a *Adapter) {
+	a.stall = 100 * time.Millisecond
+	a.cfg.Pause = func(ctx context.Context, _ time.Duration) error {
+		a.stall = time.Minute
+		return ctx.Err()
+	}
+}
+
+// delivery is the storage of a post that is slow, or fails after a part of the file.
+type delivery struct {
+	parts  [][]byte
+	pause  time.Duration // before each part
+	end    error         // after the last part; nil: nothing more comes, until the body is closed
+	closed chan struct{}
+	once   sync.Once
+}
+
+func deliver(end error, pause time.Duration, parts ...[]byte) *delivery {
+	return &delivery{parts: parts, pause: pause, end: end, closed: make(chan struct{})}
+}
+
+func (d *delivery) Read(p []byte) (int, error) {
+	if len(d.parts) == 0 {
+		if d.end == nil {
+			<-d.closed
+			return 0, errors.New("read on a closed body")
+		}
+		return 0, d.end
+	}
+	time.Sleep(d.pause)
+	n := copy(p, d.parts[0])
+	if d.parts[0] = d.parts[0][n:]; len(d.parts[0]) == 0 {
+		d.parts = d.parts[1:]
+	}
+	return n, nil
+}
+
+func (d *delivery) Close() error {
+	d.once.Do(func() { close(d.closed) })
+	return nil
+}
+
+// ending is a file whose first read finds that the run has ended.
+type ending context.CancelFunc
+
+func (e ending) Read([]byte) (int, error) { e(); return 0, context.Canceled }
+func (ending) Close() error               { return nil }
 
 // checkSecrets looks for everything that must not leave the adapter.
 func (p *post) checkSecrets(result *domain.PublishResult, err error) {

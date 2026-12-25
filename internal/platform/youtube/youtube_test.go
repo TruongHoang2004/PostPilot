@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,7 +23,7 @@ var app = domain.OAuthApp{ClientID: "client", ClientSecret: "app-secret", Redire
 
 func TestNew(t *testing.T) {
 	good := Config{UploadsPerWorkspace: 20, MaxVideoBytes: 1}
-	if a, err := New(good); err != nil || a.cfg.APIBaseURL != "https://www.googleapis.com" || a.cfg.OAuthBaseURL != "https://oauth2.googleapis.com" || a.stall != 90*time.Second {
+	if a, err := New(good); err != nil || a.cfg.APIBaseURL != "https://www.googleapis.com" || a.cfg.OAuthBaseURL != "https://oauth2.googleapis.com" || a.stall != 90*time.Second || a.reply != 20*time.Second {
 		t.Fatalf("%+v, %v", a, err)
 	}
 	for name, change := range map[string]func(*Config){
@@ -47,6 +49,45 @@ func TestRegistration(t *testing.T) {
 	got, _ := json.Marshal(registry.Platforms())
 	if want := `[{"platform":"YOUTUBE","display_name":"YouTube","account_noun":"Kênh","media_types":["VIDEO","REEL"],"comments":false,"own_media_only":true}]`; string(got) != want {
 		t.Fatalf("got %s", got)
+	}
+	// What only the worker and the API read: an upload has a queue of its own, and the account is looked at before each one.
+	if d := a.Describe(); !d.SendsFiles || !d.AccountMoves || !d.HasLimits {
+		t.Fatalf("%+v", d)
+	}
+}
+
+// The access token and the video go to an upload address: it has to be one of Google's.
+func TestTrustedAddresses(t *testing.T) {
+	a, _ := New(Config{UploadsPerWorkspace: 20, MaxVideoBytes: 1})
+	u := &upload{Adapter: a}
+	for address, want := range map[string]bool{
+		"https://www.googleapis.com/upload/youtube/v3/videos?upload_id=1": true,
+		"https://youtube.googleapis.com/upload?upload_id=1":               true,
+		"http://www.googleapis.com/upload?upload_id=1":                    false,
+		"http://youtube.googleapis.com/upload?upload_id=1":                false,
+		"https://evilgoogleapis.com/upload":                               false,
+		"https://www.googleapis.com.evil.example/upload":                  false,
+		"https://www.googleapis.com@evil.example/upload":                  false,
+		"https://user:pass@www.googleapis.com/upload":                     false,
+		"https://evil.example/.googleapis.com":                            false,
+		"//www.googleapis.com/upload":                                     false,
+		"/upload":                                                         false,
+		"":                                                                false,
+	} {
+		if got := u.trusted(address); got != want {
+			t.Errorf("%q: %t", address, got)
+		}
+	}
+}
+
+// An absurd number must not become a moment in the past or a wait that has ended.
+func TestAbsurdTimes(t *testing.T) {
+	now := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	if at := (tokenAnswer{}).expiry(now, math.MaxInt64); !at.After(now) {
+		t.Errorf("expires at %v", at)
+	}
+	if wait := retryAfter(http.Header{"Retry-After": {strconv.Itoa(math.MaxInt64)}}, now); wait != 7*24*time.Hour {
+		t.Errorf("wait %v", wait)
 	}
 }
 
@@ -89,6 +130,7 @@ func TestOptions(t *testing.T) {
 		`{"title":"` + strings.Repeat("ế", 101) + `"}`: "title must be at most 100 characters",
 		`{"title":"` + strings.Repeat("😀", 51) + `"}`:  "title must be at most 100 characters",
 		`{"title":"a<b"}`:        "title cannot contain < or >",
+		`{"title":"a>b"}`:        "title cannot contain < or >",
 		`{"privacy":"PUBLIC"}`:   "privacy must be public, unlisted or private",
 		`{"made_for_kids":"no"}`: "made_for_kids has the wrong type",
 		`{"title":7}`:            "title has the wrong type",
@@ -121,6 +163,7 @@ func TestCheckPost(t *testing.T) {
 		"link":              {domain.PostDraft{LinkURL: "https://a.example", Media: []domain.MediaAsset{video}, Options: json.RawMessage(complete)}, "YouTube takes no separate link; put it into the text"},
 		"long text":         {domain.PostDraft{Content: strings.Repeat("ế", 1667), Media: []domain.MediaAsset{video}, Options: json.RawMessage(complete)}, "the text is too long for YouTube: at most 5000 bytes"},
 		"angle bracket":     {domain.PostDraft{Content: "1 < 2", Media: []domain.MediaAsset{video}, Options: json.RawMessage(complete)}, "the text cannot contain < or > on YouTube"},
+		"the other one":     {domain.PostDraft{Content: "2 > 1", Media: []domain.MediaAsset{video}, Options: json.RawMessage(complete)}, "the text cannot contain < or > on YouTube"},
 		"no file":           {domain.PostDraft{Options: json.RawMessage(complete)}, "YouTube takes exactly one video, without a cover"},
 		"cover":             {domain.PostDraft{Media: []domain.MediaAsset{video, {MimeType: "image/png"}}, Options: json.RawMessage(complete)}, "YouTube takes exactly one video, without a cover"},
 		"image":             {domain.PostDraft{Media: []domain.MediaAsset{{MimeType: "image/png"}}, Options: json.RawMessage(complete)}, "YouTube takes video files only"},
@@ -335,8 +378,18 @@ func TestVerifyToken(t *testing.T) {
 	g, a := newGoogle(t)
 	g.reply(200, `{"items":[{"id":"UC123","snippet":{"title":"Kênh Bếp"}}]}`)
 	health, err := a.VerifyToken(t.Context(), accessToken)
-	if err != nil || !health.IsValid || health.AccountName != "Kênh Bếp" || len(health.Scopes) != 2 || !health.Info.IsValid {
+	if err != nil || !health.IsValid || health.AccountID != "UC123" || health.AccountName != "Kênh Bếp" || len(health.Scopes) != 2 || !health.Info.IsValid {
 		t.Fatalf("%+v, %v", health, err)
+	}
+	y, moving := newFakeYouTube(t)
+	y.Move("UC999")
+	if health, err := moving.VerifyToken(t.Context(), accessToken); err != nil || health.AccountID != "UC999" {
+		t.Fatalf("on another channel: %+v, %v", health, err)
+	}
+	g.reply(200, `{"items":[]}`) // no channel: nothing says that the connection works, or that it is lost
+	health, err = a.VerifyToken(t.Context(), accessToken)
+	if e, ok := asAPIError(err); health != nil || !ok || e.token || e.OperatorText() != "tài khoản Google này chưa có kênh YouTube" {
+		t.Fatalf("no channel: %+v, %v", health, err)
 	}
 	g.reply(401, youtubetest.Refusal(401, "authError").Body)
 	if health, err := a.VerifyToken(t.Context(), accessToken); err != nil || health.IsValid {

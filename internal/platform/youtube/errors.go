@@ -120,6 +120,11 @@ func silence(call string, err error) *apiError {
 	return &apiError{call: call, detail: err.Error(), text: textNoAnswer, retry: true}
 }
 
+// unreadable is an error for a file that PostPilot's own storage does not deliver.
+func unreadable(detail string) *apiError {
+	return &apiError{call: "read the file", detail: detail, text: "chưa đọc được tệp của bài", retry: true}
+}
+
 func unclear(call string, status int, detail string) *apiError {
 	return &apiError{call: call, detail: detail, status: status, text: textUnclear, retry: true}
 }
