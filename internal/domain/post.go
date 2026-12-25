@@ -147,20 +147,22 @@ type Post struct {
 	LinkURL           string        `json:"link_url,omitempty"`
 	MediaType         string        `json:"media_type"`
 	MediaURLs         []string      `json:"media_urls"`
-	Status            string        `json:"status"`
-	QueueTier         string        `json:"queue_tier"`
-	ScheduledAt       time.Time     `json:"scheduled_at"`
-	PublishedAt       *time.Time    `json:"published_at,omitempty"`
-	ExternalPostID    string        `json:"external_post_id,omitempty"`
-	SubmittedBy       string        `json:"submitted_by,omitempty"`
-	ReviewedBy        string        `json:"reviewed_by,omitempty"`
-	ReviewedAt        *time.Time    `json:"reviewed_at,omitempty"`
-	RejectionNote     string        `json:"rejection_note,omitempty"`
-	RetryCount        int           `json:"retry_count"`
-	MaxRetries        int           `json:"max_retries"`
-	NextRetryAt       *time.Time    `json:"next_retry_at,omitempty"`
-	LastErrorCode     int           `json:"last_error_code,omitempty"`
-	LastErrorMessage  string        `json:"last_error_message,omitempty"`
+	// PlatformOptions holds the options of the post's own platform only.
+	PlatformOptions  PlatformOptions `json:"platform_options,omitempty"`
+	Status           string          `json:"status"`
+	QueueTier        string          `json:"queue_tier"`
+	ScheduledAt      time.Time       `json:"scheduled_at"`
+	PublishedAt      *time.Time      `json:"published_at,omitempty"`
+	ExternalPostID   string          `json:"external_post_id,omitempty"`
+	SubmittedBy      string          `json:"submitted_by,omitempty"`
+	ReviewedBy       string          `json:"reviewed_by,omitempty"`
+	ReviewedAt       *time.Time      `json:"reviewed_at,omitempty"`
+	RejectionNote    string          `json:"rejection_note,omitempty"`
+	RetryCount       int             `json:"retry_count"`
+	MaxRetries       int             `json:"max_retries"`
+	NextRetryAt      *time.Time      `json:"next_retry_at,omitempty"`
+	LastErrorCode    int             `json:"last_error_code,omitempty"`
+	LastErrorMessage string          `json:"last_error_message,omitempty"`
 	// PublishRun, OutcomeUnknown and EncryptedPublishHandle: see run.go. Clients see publication_unconfirmed instead.
 	PublishRun     string `json:"-"`
 	OutcomeUnknown bool   `json:"-"`

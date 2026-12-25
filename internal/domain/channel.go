@@ -10,6 +10,7 @@ const (
 	PlatformLinkedIn PlatformType = "LINKEDIN"
 	PlatformTwitter  PlatformType = "TWITTER"
 	PlatformTikTok   PlatformType = "TIKTOK"
+	PlatformYouTube  PlatformType = "YOUTUBE"
 )
 
 // NormalizePlatform normalizes the platform identifier, defaulting to FACEBOOK if empty.
