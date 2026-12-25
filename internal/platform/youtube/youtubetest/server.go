@@ -61,13 +61,14 @@ type Video struct {
 
 // Fault is what goes wrong with a call. The zero Fault: the connection breaks before anything is done.
 type Fault struct {
-	Status int // the answer, instead of anything else
-	Body   string
-	Header map[string]string
-	Keep   bool // of a file: the first CutAt bytes arrive before the connection breaks
-	CutAt  int
-	Mute   bool // the call is carried out, and the connection breaks before the answer
-	Hang   bool // with Keep or Mute: the connection stays open, and the caller waits
+	Status  int // the answer, instead of anything else
+	Body    string
+	Header  map[string]string
+	Keep    bool // of a file: the first CutAt bytes arrive before the connection breaks
+	CutAt   int
+	Mute    bool // the call is carried out, and the connection breaks before the answer
+	Hang    bool // with Keep or Mute: the connection stays open, and the caller waits
+	Unnamed bool // the call is carried out, but about a finished video the answer says only that every byte has arrived
 }
 
 // New starts a YouTube that knows one Google account with one channel.
@@ -222,12 +223,12 @@ func (y *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case f.Status > 0:
 		answer(w, f)
 		return
-	case f.Status == 0 && !f.Mute && !f.Keep:
+	case f.Status == 0 && !f.Mute && !f.Keep && !f.Unnamed:
 		y.cut(w, r, f)
 		return
 	}
 	reply := y.carryOut(call, r, f)
-	if f.Status == 0 {
+	if f.Status == 0 && !f.Unnamed {
 		y.cut(w, r, f)
 		return
 	}
@@ -271,7 +272,7 @@ func (y *Server) carryOut(call string, r *http.Request, f *Fault) (reply *Fault)
 			case r.Header.Get("Content-Range") != fmt.Sprintf("bytes */%d", s.size):
 				reply = bad("bad question")
 			default:
-				reply = y.receipt(s)
+				reply = y.receipt(s, f)
 			}
 		})
 	case "STATUS":
@@ -370,7 +371,7 @@ func (y *Server) send(r *http.Request, f *Fault) (reply *Fault) {
 			return
 		}
 		if s.video != "" {
-			reply = y.receipt(s)
+			reply = y.receipt(s, f)
 			return
 		}
 		if span != "" {
@@ -404,23 +405,23 @@ func (y *Server) send(r *http.Request, f *Fault) (reply *Fault) {
 			}
 			y.videos = append(y.videos, &Video{ID: s.video, Content: s.received, Metadata: s.metadata, Status: map[string]string{"uploadStatus": "uploaded", "privacyStatus": privacy}})
 		}
-		reply = y.receipt(s)
+		reply = y.receipt(s, f)
 	})
 	return reply
 }
 
 // receipt is the answer of a session: the video, or how much has arrived. The lock is held.
-func (y *Server) receipt(s *session) *Fault {
-	if s.video != "" {
+func (y *Server) receipt(s *session, f *Fault) *Fault {
+	if s.video != "" && !f.Unnamed {
 		channel := s.channel
 		if y.told != nil {
 			channel = *y.told
 		}
 		return &Fault{Status: http.StatusCreated, Body: fmt.Sprintf(`{"kind":"youtube#video","id":%q,"snippet":{"title":"secret","channelId":%q}}`, s.video, channel)}
 	}
-	f := &Fault{Status: http.StatusPermanentRedirect}
+	part := &Fault{Status: http.StatusPermanentRedirect}
 	if len(s.received) > 0 {
-		f.Header = map[string]string{"Range": fmt.Sprintf("bytes=0-%d", len(s.received)-1)}
+		part.Header = map[string]string{"Range": fmt.Sprintf("bytes=0-%d", len(s.received)-1)}
 	}
-	return f
+	return part
 }

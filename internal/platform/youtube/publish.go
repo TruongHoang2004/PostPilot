@@ -203,14 +203,17 @@ func (u *upload) transfer(ctx context.Context, session string, file sentFile, op
 			_ = u.req.SaveHandle(domain.PublishHandle{keyVideo: got.video})
 			u.result.Pending = true
 			return nil
+		case err == nil && !sending && got.bytes == file.size: // YouTube has everything, and names the video later
+			u.result.Pending = true
+			return nil
 		case err == nil && got.bytes > has:
 			has, known, failures = got.bytes, true, 0
 			continue
-		case err == nil && !sending && got.bytes < file.size: // now it is known where to go on
+		case err == nil && !sending: // now it is known where to go on
 			has, known = got.bytes, true
 			continue
-		case err == nil: // a part arrived and brought nothing, or all is there and YouTube does not finish
-			has, known = got.bytes, sending
+		case err == nil: // a part arrived and brought nothing
+			has = got.bytes
 			failed = &apiError{call: "send the video", detail: "no progress", text: textUnclear, retry: true}
 		case failed == nil || !failed.retry:
 			return err

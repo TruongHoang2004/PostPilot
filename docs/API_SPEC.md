@@ -190,7 +190,7 @@ Thông tin lô bài (`batch`: tên, loại `BULK`/`FANOUT`, `schedule_plan`, `it
 ### `GET /api/v1/posts/{id}`
 Xem chi tiết bài viết (`post`) và toàn bộ lịch sử `publish_logs` (`action`, `http_status`, `error_code`, `error_subcode`, `duration_ms`, `response_body`).
 
-`post.publication_unconfirmed = true` nghĩa là yêu cầu đăng đã gửi đi nhưng không rõ bài đã công khai hay chưa. Bài như vậy không sửa/đổi lịch/gỡ lịch được. Nếu nền tảng đang giữ lần đăng thì PostPilot tự hỏi tiếp, trừ bài `NOT_CONFIRMED` bên dưới. Nếu không thì PostPilot không tự thử lại; chỉ có thể đăng lại với `resend=true` hoặc huỷ.
+`post.publication_unconfirmed = true` nghĩa là yêu cầu đăng đã gửi đi nhưng không rõ bài đã công khai hay chưa. Bài như vậy không sửa/đổi lịch/gỡ lịch được. Nếu nền tảng đang giữ lần đăng thì PostPilot tự hỏi tiếp cho đến khi hết lượt thử, sau đó `publish-now` đi tiếp đúng lần đăng đó; trừ bài `NOT_CONFIRMED` bên dưới. Nếu không thì PostPilot không tự thử lại; chỉ có thể đăng lại với `resend=true` hoặc huỷ.
 
 `post.publication_state = "NOT_CONFIRMED"` nghĩa là nền tảng đang giữ lần đăng nhưng sau 24 giờ vẫn chưa xác nhận, hoặc từ chối trả lời. PostPilot không tự làm gì nữa: người có quyền duyệt cho hỏi lại (`publish-now`, bài giữ nguyên `scheduled_at`) hoặc đăng lại (`publish-now?resend=true`).
 

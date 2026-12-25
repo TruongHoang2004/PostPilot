@@ -244,6 +244,31 @@ func TestOnlyAsk(t *testing.T) {
 	}
 }
 
+// YouTube has the whole file and names the video later. Until then the post waits like one that is being processed.
+func TestVideoIsNamedLater(t *testing.T) {
+	y, a := newFakeYouTube(t)
+	a.cfg.Pause = func(context.Context, time.Duration) error {
+		t.Error("the worker waits")
+		return nil
+	}
+	unnamed := &fault{Unnamed: true}
+	y.Break(func(string, int) *fault { return unnamed })
+	p := newPost(t, a, 5000)
+	for _, p.onlyAsk = range []bool{false, false, true} {
+		if result, err := p.publish(t.Context()); err != nil || !result.Pending || p.handle[keySession] == "" || p.handle[keyVideo] != "" {
+			t.Fatalf("%+v, %v, handle %v", result, err, p.handle)
+		}
+	}
+	unnamed = nil
+	if result, err := p.publish(t.Context()); err != nil || !result.Pending || p.handle[keyVideo] != "video000001" {
+		t.Fatalf("%+v, %v, handle %v", result, err, p.handle)
+	}
+	if want := []string{"START", "SEND", "ASK", "ASK", "ASK", "ASK"}; !slices.Equal(y.Calls(), want) {
+		t.Fatalf("calls %q", y.Calls())
+	}
+	onlyVideo(t, y, p.file)
+}
+
 // The token expires while the last byte is on its way and the answer is lost: the session is asked again, with a new token
 // and not with a second video.
 func TestTokenExpiresAtTheEndOfAnUpload(t *testing.T) {
@@ -460,7 +485,6 @@ func TestRefusedWhileSending(t *testing.T) {
 		"wrong range":  {&fault{Status: 308, Header: map[string]string{"Range": "bytes=5-9"}}, 6, want{text: "YouTube không trả lời rõ ràng", retry: true}},
 		"beyond":       {&fault{Status: 308, Header: map[string]string{"Range": "bytes=0-100"}}, 6, want{text: "YouTube không trả lời rõ ràng", retry: true}},
 		"no id":        {&fault{Status: 200, Body: `{"id":"a b"}`}, 6, want{text: "YouTube không trả lời rõ ràng", retry: true}},
-		"never ending": {&fault{Status: 308, Header: map[string]string{"Range": "bytes=0-99"}}, 7, want{text: "YouTube không trả lời rõ ràng", retry: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			y, a := newFakeYouTube(t)
@@ -925,6 +949,8 @@ func TestOnePostAtMostOneVideo(t *testing.T) {
 				}
 			case 4:
 				return &fault{Status: 201, Body: `{"id":""}`}
+			case 5:
+				return &fault{Unnamed: true}
 			}
 			return nil
 		})
