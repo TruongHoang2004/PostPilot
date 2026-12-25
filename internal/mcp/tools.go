@@ -234,7 +234,7 @@ func allTools() []Tool {
 
 		// ---- write ----
 		{Name: "create_post", Write: true,
-			Description: "Create a post on one or more channels. With scheduled_at it is scheduled; without it a draft is saved. It cannot publish immediately (use publish_now on the created post). " + mediaTypes + " Editors on approval-required groups land in PENDING_APPROVAL automatically. A post with waiting_until is waiting for its platform: do not create it again.",
+			Description: "Create a post on one or more channels. With scheduled_at it is scheduled; without it a draft is saved. It cannot publish immediately (use publish_now on the created post). " + mediaTypes + " On a YOUTUBE channel a post is one VIDEO or REEL uploaded to PostPilot; content is its description (max 5000 bytes), and link_url and comments are refused. Editors on approval-required groups land in PENDING_APPROVAL automatically. A post with waiting_until is waiting for its platform: do not create it again.",
 			method:      http.MethodPost, path: "/api/v1/posts", body: []string{"channel_id", "channel_ids", "channel_group_id", "content", "link_url", "media_type", "media_urls", "comments", "scheduled_at", "max_retries", "submit_for_approval", "platform_options"},
 			props: postFields()},
 		{Name: "update_post", Write: true,

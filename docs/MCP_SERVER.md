@@ -56,6 +56,8 @@ Media: `upload_media` uploads a local image or video to object storage through `
 
 Gated: `publish_now` publishes to the platform of the post immediately and requires `confirm: true`. A post with `publication_unconfirmed: true` may already be public: the tool refuses it (HTTP 409) unless `resend: true` is given after a person has checked the channel. While its platform still holds that publication, `publish_now` goes on with it instead, also without `resend`, and the post may become public. If its `publication_state` is `NOT_CONFIRMED`, `publish_now` without `resend` only asks the platform again, and with `resend` it asks first and sends the post again only if the platform still does not confirm it. With `sync: true` the call waits up to 50 s; a publication that takes longer goes on and the answer says so. A post in `AWAITING_PLATFORM` is still being processed by its platform; PostPilot asks for up to 24 hours, and until then the post cannot be edited, cancelled or published again (HTTP 409). A `FAILED` post with `waiting_until` has not failed: its platform takes no further post for now, and PostPilot tries again by itself at that time. `publish_now` answers HTTP 409 with `waiting_until` and `reason` while the whole platform takes none or the workspace has used up its share. `create_post`, bulk and library scheduling never publish immediately (`publish_now` in their arguments is dropped).
 
+Options of single platforms: `create_post`, `update_post`, `submit_for_approval`, `bulk_preview` and `bulk_create` (per item) take `platform_options`, an object with one entry per platform. A YouTube post needs `{"YOUTUBE": {"title": "…", "privacy": "unlisted", "made_for_kids": false}}`; its `content` is the description of the video. The tools tell the model to ask the person for these values instead of choosing them. In `update_post` and `submit_for_approval` the given object replaces all options of the post; without it they stay. `get_post`, `list_posts` and `list_library` return the options, and `schedule_library_item` uses those of the library item. Fields and limits: [API_SPEC.md](API_SPEC.md#platform_options-tuỳ-chọn-riêng-của-nền-tảng).
+
 API errors (`4xx/5xx`) are returned as tool errors with the status and body so the model can correct itself. Responses over 128 KiB are truncated; use filters and `limit`.
 
 Not exposed: presigned uploads, listing existing media assets, uploading from a remote URL, AI generation, connecting/deleting channels, organization and user admin, Facebook OAuth.
@@ -64,7 +66,7 @@ Not exposed: presigned uploads, listing existing media assets, uploading from a 
 
 - `go test ./internal/mcp` : protocol, read-only mode, confirm gate, re-login, error mapping, `upload_media` registration and refusals (outside root, symlink escape, wrong type, renamed file, empty, directory).
 - `go test ./internal/api -run TestMCPServerAgainstRealAPI` : drives the stdio loop against the real handlers and checks that another organization sees none of the data. `TestMCPUploadMediaAgainstRealAPI` uploads through the real handler to a fake S3 endpoint and creates an IMAGE post with the returned URL.
-- Uploading to real MinIO/R2 storage and publishing to a real Facebook Page through MCP are not covered by automated tests (NOT_RUN).
+- Uploading to real MinIO/R2 storage and publishing to a real Facebook Page or YouTube channel through MCP are not covered by automated tests (NOT_RUN).
 
 ## Remote connector (Claude custom connector)
 

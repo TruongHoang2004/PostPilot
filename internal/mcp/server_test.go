@@ -302,7 +302,10 @@ func TestToolsPassPlatformOptions(t *testing.T) {
 		found := false
 		for _, tool := range allTools() {
 			if schema, _ := json.Marshal(tool.props); tool.Name == name {
-				found = strings.Contains(string(schema), `"platform_options"`) && strings.Contains(string(schema), "ASK THE USER")
+				found = true
+				for _, words := range []string{`"platform_options"`, "ASK THE USER", "title (one line, max 100 characters)", "privacy (public, unlisted or private)", "made_for_kids (true or false", "synthetic_media (true if"} {
+					found = found && strings.Contains(string(schema), words)
+				}
 			}
 		}
 		if !found {
