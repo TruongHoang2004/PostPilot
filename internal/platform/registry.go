@@ -10,6 +10,7 @@ import (
 	"github.com/TruongHoang2004/PostPilot/internal/config"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
+	"github.com/TruongHoang2004/PostPilot/internal/platform/tiktok"
 	"github.com/TruongHoang2004/PostPilot/internal/platform/youtube"
 )
 
@@ -17,6 +18,7 @@ import (
 type Deps struct {
 	Facebook *facebook.Client
 	YouTube  *youtube.Adapter
+	TikTok   *tiktok.Adapter
 }
 
 // NewRegistry registers the adapter of every configured client.
@@ -28,6 +30,9 @@ func NewRegistry(d Deps) (*domain.PublisherRegistry, error) {
 	if d.YouTube != nil {
 		adapters = append(adapters, d.YouTube)
 	}
+	if d.TikTok != nil {
+		adapters = append(adapters, d.TikTok)
+	}
 	if len(adapters) == 0 {
 		return nil, errors.New("no publishing platform configured")
 	}
@@ -38,24 +43,37 @@ func NewRegistry(d Deps) (*domain.PublisherRegistry, error) {
 // the same platforms. The Facebook client is also returned for sign-in, linking and manual Page tokens.
 func BuildFromConfig(cfg *config.Config, logger *slog.Logger) (*domain.PublisherRegistry, *facebook.Client, error) {
 	fbClient := facebook.NewClient(cfg.FBGraphBaseURL, cfg.FBGraphVersion)
-	registry, err := NewRegistry(Deps{Facebook: fbClient, YouTube: youtubeFrom(cfg, logger)})
+	registry, err := NewRegistry(Deps{Facebook: fbClient, YouTube: youtubeFrom(cfg, logger), TikTok: tiktokFrom(cfg, logger)})
 	if err != nil {
 		return nil, nil, err
 	}
 	return registry, fbClient, nil
 }
 
-// youtubeFrom builds the YouTube adapter if YouTube is set up. Wrong settings leave YouTube out: they must not keep the
-// other platforms from publishing.
-func youtubeFrom(cfg *config.Config, logger *slog.Logger) *youtube.Adapter {
+// offered reports whether the application of an optional platform is set up. Half of one is a mistake.
+//
+// Wrong settings leave their platform out: they must not keep the others from publishing.
+func offered(cfg *config.Config, platform domain.PlatformType, name string, logger *slog.Logger) bool {
+	app, _ := cfg.OAuthApp(platform)
 	switch {
-	case cfg.YouTubeClientID == "" && cfg.YouTubeClientSecret == "":
-		return nil
-	case cfg.YouTubeClientID == "":
-		logger.Error("YouTube is left out", "missing", "YOUTUBE_CLIENT_ID")
-		return nil
-	case cfg.YouTubeClientSecret == "":
-		logger.Error("YouTube is left out", "missing", "YOUTUBE_CLIENT_SECRET")
+	case app.ClientID == "" && app.ClientSecret == "":
+		return false
+	case app.ClientID == "":
+		leftOut(logger, name, "missing", app.ClientIDEnv)
+		return false
+	case app.ClientSecret == "":
+		leftOut(logger, name, "missing", app.SecretEnv)
+		return false
+	}
+	return true
+}
+
+func leftOut(logger *slog.Logger, name, why string, what any) {
+	logger.Error(name+" is left out", why, what)
+}
+
+func youtubeFrom(cfg *config.Config, logger *slog.Logger) *youtube.Adapter {
+	if !offered(cfg, domain.PlatformYouTube, "YouTube", logger) {
 		return nil
 	}
 	adapter, err := youtube.New(youtube.Config{
@@ -63,7 +81,19 @@ func youtubeFrom(cfg *config.Config, logger *slog.Logger) *youtube.Adapter {
 		APIBaseURL: cfg.YouTubeAPIBaseURL, OAuthBaseURL: cfg.YouTubeOAuthBaseURL,
 	})
 	if err != nil {
-		logger.Error("YouTube is left out", "error", err)
+		leftOut(logger, "YouTube", "error", err)
+		return nil
+	}
+	return adapter
+}
+
+func tiktokFrom(cfg *config.Config, logger *slog.Logger) *tiktok.Adapter {
+	if !offered(cfg, domain.PlatformTikTok, "TikTok", logger) {
+		return nil
+	}
+	adapter, err := tiktok.New(cfg.TikTokAPIBaseURL)
+	if err != nil {
+		leftOut(logger, "TikTok", "error", err)
 		return nil
 	}
 	return adapter

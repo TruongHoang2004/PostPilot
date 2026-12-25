@@ -611,12 +611,29 @@ func (s *Server) handleCancelPost(w http.ResponseWriter, r *http.Request) {
 	if !s.requireChannelRole(w, r, post.ChannelID, domain.CanCreatePost, "no permission to cancel posts on this channel") {
 		return
 	}
-	if err = s.store.CancelPost(r.Context(), post.ID); err != nil {
+	if s.waitsForOwner(post) {
+		err = s.store.CancelAwaitingPost(r.Context(), post.ID, post.PublishRun)
+	} else {
+		err = s.store.CancelPost(r.Context(), post.ID)
+	}
+	if err != nil {
 		writeJSON(w, 409, map[string]any{"error": err.Error()})
 		return
 	}
 	s.auditPost(r.Context(), "POST_CANCEL", post)
 	writeJSON(w, 200, map[string]any{"message": "Post schedule cancelled successfully", "post_id": post.ID})
+}
+
+// waitsForOwner reports whether the platform holds the post and will not make it public by itself. Such a post can still be
+// cancelled: PostPilot stops asking about it, and what the platform holds stays there.
+func (s *Server) waitsForOwner(post *domain.Post) bool {
+	if post.Status != domain.PostStatusAwaitingPlatform {
+		return false
+	}
+	platform := domain.NormalizePlatform(post.Platform)
+	publisher, err := s.registry.Get(platform)
+	owned, ok := publisher.(domain.OwnerPublisher)
+	return err == nil && ok && owned.OwnerPublishes(post.PlatformOptions[platform])
 }
 
 // handleUnschedulePost takes a post off the calendar and keeps its content as a draft.

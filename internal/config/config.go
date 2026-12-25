@@ -49,6 +49,12 @@ type Config struct {
 	YouTubeAPIBaseURL          string // only for tests: other addresses than Google's
 	YouTubeOAuthBaseURL        string
 
+	// TikTok's Content Posting API. TikTok is offered once both parts of the application are set.
+	TikTokClientKey    string
+	TikTokClientSecret string
+	TikTokRedirectURI  string
+	TikTokAPIBaseURL   string // only for tests: another address than TikTok's
+
 	// Object storage provider: "s3" (default, MinIO/AWS/compatible via S3_*) or "r2" (Cloudflare R2 via R2_*)
 	StorageProvider string
 
@@ -118,6 +124,11 @@ func Load() *Config {
 		YouTubeMaxVideoMB:          getEnvInt("YOUTUBE_MAX_VIDEO_MB", 2048),
 		YouTubeAPIBaseURL:          getEnv("YOUTUBE_API_BASE_URL", ""),
 		YouTubeOAuthBaseURL:        getEnv("YOUTUBE_OAUTH_BASE_URL", ""),
+
+		TikTokClientKey:    strings.TrimSpace(getEnv("TIKTOK_CLIENT_KEY", "")),
+		TikTokClientSecret: strings.TrimSpace(getEnv("TIKTOK_CLIENT_SECRET", "")),
+		TikTokRedirectURI:  getEnv("TIKTOK_REDIRECT_URI", "http://localhost:8080/api/v1/auth/tiktok/callback"),
+		TikTokAPIBaseURL:   getEnv("TIKTOK_API_BASE_URL", ""),
 
 		StorageProvider:   strings.ToLower(strings.TrimSpace(getEnv("STORAGE_PROVIDER", "s3"))),
 		R2AccountID:       strings.TrimSpace(getEnv("R2_ACCOUNT_ID", "")),
@@ -223,6 +234,7 @@ func (c *Config) ValidateWorkerRuntime() error {
 type OAuthAppConfig struct {
 	domain.OAuthApp
 	ClientIDEnv string
+	SecretEnv   string
 	RedirectEnv string
 }
 
@@ -233,7 +245,7 @@ func (c *Config) OAuthApp(platform domain.PlatformType) (app OAuthAppConfig, ok 
 	case domain.PlatformFacebook:
 		app = OAuthAppConfig{
 			OAuthApp:    domain.OAuthApp{ClientID: c.FBAppID, ClientSecret: c.FBAppSecret, RedirectURI: c.FBRedirectURI},
-			ClientIDEnv: "FB_APP_ID", RedirectEnv: "FB_REDIRECT_URI",
+			ClientIDEnv: "FB_APP_ID", SecretEnv: "FB_APP_SECRET", RedirectEnv: "FB_REDIRECT_URI",
 		}
 		if c.FBAppID == "your_facebook_app_id" { // .env.example placeholder
 			app.ClientID, app.ClientSecret = "", ""
@@ -242,7 +254,12 @@ func (c *Config) OAuthApp(platform domain.PlatformType) (app OAuthAppConfig, ok 
 	case domain.PlatformYouTube:
 		return OAuthAppConfig{
 			OAuthApp:    domain.OAuthApp{ClientID: c.YouTubeClientID, ClientSecret: c.YouTubeClientSecret, RedirectURI: c.YouTubeRedirectURI},
-			ClientIDEnv: "YOUTUBE_CLIENT_ID", RedirectEnv: "YOUTUBE_REDIRECT_URI",
+			ClientIDEnv: "YOUTUBE_CLIENT_ID", SecretEnv: "YOUTUBE_CLIENT_SECRET", RedirectEnv: "YOUTUBE_REDIRECT_URI",
+		}, true
+	case domain.PlatformTikTok:
+		return OAuthAppConfig{
+			OAuthApp:    domain.OAuthApp{ClientID: c.TikTokClientKey, ClientSecret: c.TikTokClientSecret, RedirectURI: c.TikTokRedirectURI},
+			ClientIDEnv: "TIKTOK_CLIENT_KEY", SecretEnv: "TIKTOK_CLIENT_SECRET", RedirectEnv: "TIKTOK_REDIRECT_URI",
 		}, true
 	}
 	return OAuthAppConfig{}, false

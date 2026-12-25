@@ -116,9 +116,19 @@ func (w *world) sendNow(p *process, id string) error {
 func (w *world) waiting(change func(*domain.Post)) *domain.Post {
 	w.t.Helper()
 	post := w.duePost(w.page, change)
+	if post.Status == domain.PostStatusPendingApproval {
+		w.approve(post.ID)
+	}
 	w.hold(post.ID, w.sealed(post, secretHandle)) // first: a started worker may ask as soon as the post waits
 	w.force(post.ID, domain.PostStatusAwaitingPlatform, "run", false)
 	return w.read(post.ID)
+}
+
+func (w *world) approve(id string) {
+	w.t.Helper()
+	if _, err := w.store.ReviewPost(w.ctx, id, domain.TenantFromContext(w.ctx).UserID, domain.ApprovalActionApproved, ""); err != nil {
+		w.t.Fatal(err)
+	}
 }
 
 // T2, first table: every row that needs a platform with a handle. The other rows are in internal/worker.

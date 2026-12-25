@@ -202,6 +202,9 @@ func (s *faultyStore) ClaimPoll(ctx context.Context, lease time.Duration) (*doma
 func (s *faultyStore) PlanPoll(ctx context.Context, id, run string, after time.Duration) error {
 	return throughErr(s.f, "PlanPoll", func() error { return s.real.PlanPoll(ctx, id, run, after) })
 }
+func (s *faultyStore) MarkPostHandedOver(ctx context.Context, id, run string) error {
+	return throughErr(s.f, "MarkPostHandedOver", func() error { return s.real.MarkPostHandedOver(ctx, id, run) })
+}
 func (s *faultyStore) MarkPostPublished(ctx context.Context, id string, pub domain.Publication) (domain.PublishRecord, error) {
 	return through(s.f, "MarkPostPublished", func() (domain.PublishRecord, error) { return s.real.MarkPostPublished(ctx, id, pub) })
 }
@@ -386,6 +389,7 @@ type world struct {
 	page  *domain.Channel
 	over  chan struct{}
 	every time.Duration // between two due scans and two rounds of polling of a started process
+	quiet bool          // there is no Telegram
 }
 
 var quickLimits = worker.Limits{
@@ -462,7 +466,11 @@ func (w *world) process(f fault, change ...func(*worker.Limits)) *process {
 		chat.CloseClientConnections()
 	})
 	logger := slog.New(slog.NewTextHandler(w.logs, nil))
-	notif := notifier.NewTelegramNotifier("1:t", "-100", logger).WithAPIBase(chat.URL)
+	bot := "1:t"
+	if w.quiet {
+		bot = ""
+	}
+	notif := notifier.NewTelegramNotifier(bot, "-100", logger).WithAPIBase(chat.URL)
 	cfg := &config.Config{RateLimitThresholdPercent: 80, FastWorkerConcurrency: 1, HeavyWorkerConcurrency: 1, UploadWorkerConcurrency: 1, SchedulerInterval: w.every, TokenCheckInterval: time.Hour, HealthCheckInterval: time.Hour}
 	limits := quickLimits
 	for _, c := range change {

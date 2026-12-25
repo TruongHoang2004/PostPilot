@@ -172,6 +172,12 @@ var runOperations = []runOperation{
 	{"PlanPoll", []string{domain.PostStatusAwaitingPlatform}, func(ctx context.Context, s database.Store, id, run string) error {
 		return s.PlanPoll(ctx, id, run, time.Minute)
 	}},
+	{"MarkPostHandedOver", []string{domain.PostStatusAwaitingPlatform}, func(ctx context.Context, s database.Store, id, run string) error {
+		return s.MarkPostHandedOver(ctx, id, run)
+	}},
+	{"CancelAwaitingPost", []string{domain.PostStatusAwaitingPlatform}, func(ctx context.Context, s database.Store, id, run string) error {
+		return s.CancelAwaitingPost(ctx, id, run)
+	}},
 	{"MarkPostFailedOrRetry", []string{domain.PostStatusQueued, domain.PostStatusProcessing, domain.PostStatusAwaitingPlatform}, func(ctx context.Context, s database.Store, id, run string) error {
 		return s.MarkPostFailedOrRetry(ctx, id, run, domain.RunFailure{NewRun: "next", RetryCount: 1, Message: "m"})
 	}},
