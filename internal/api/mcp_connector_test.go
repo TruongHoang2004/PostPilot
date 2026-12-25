@@ -266,6 +266,9 @@ func TestConnectorAuthorizeValidation(t *testing.T) {
 		!strings.Contains(resp.Header.Get("Content-Security-Policy"), "form-action 'self' https://claude.ai") {
 		t.Errorf("missing page hardening headers: %v", resp.Header)
 	}
+	if !strings.Contains(body, "xem, tạo, duyệt, lên lịch, đăng và huỷ bài trên mọi kênh bạn có quyền") {
+		t.Errorf("the page does not say what the client may do: %s", body)
+	}
 
 	// Unknown or forged client, or unregistered redirect: error page, never a redirect.
 	forged := clientID[:len(clientID)-3] + "AAA"

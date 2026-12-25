@@ -253,6 +253,8 @@ console.log("PASS: board drop times and hour rows");
   assert.deepEqual(back("FACEBOOK", "oauth=success&count=1&skipped=Shop B"), { done: "🎉 Đăng nhập Facebook thành công! Đã tự động kết nối và đồng bộ 1 Fanpage vào hệ thống.",
     problem: { title: "Một số Fanpage chưa được kết nối", message: "Các Fanpage sau đã được liên kết với một workspace khác nên bị bỏ qua: Shop B", variant: "warning" } });
   assert.deepEqual(back("FACEBOOK", "oauth=error"), { problem: { title: "Đăng nhập Facebook thất bại", message: "Không thể xác thực Facebook", variant: "danger" } });
+  assert.deepEqual(back("YOUTUBE", "oauth=error"), { problem: { title: "Chưa kết nối được YouTube", message: "Thử lại.", variant: "danger" } });
+  assert.deepEqual(back("FACEBOOK", "oauth=success"), { done: "🎉 Đăng nhập Facebook thành công! Đã tự động kết nối và đồng bộ các Fanpage vào hệ thống." });
   assert.deepEqual(back(null, "oauth=success&count=1"), { done: "Đã kết nối." });
   assert.deepEqual(back(null, "oauth=error&message=x"), { problem: { title: "Chưa kết nối được", message: "x", variant: "danger" } });
 
