@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -268,5 +269,44 @@ func TestToolsExplainWaitingPosts(t *testing.T) {
 	}
 	if explained != 4 {
 		t.Errorf("found %d of 4 tools", explained)
+	}
+}
+
+// Options of single platforms pass through every tool that writes the content of posts, and every one of these tools
+// tells its client to ask the user.
+func TestToolsPassPlatformOptions(t *testing.T) {
+	const options = `{"YOUTUBE":{"title":"T","made_for_kids":false}}`
+	for name, c := range map[string]struct {
+		args string
+		at   func(body map[string]any) any
+	}{
+		"create_post":         {`{"channel_id":"c1","content":"hi","platform_options":` + options + `}`, func(b map[string]any) any { return b["platform_options"] }},
+		"update_post":         {`{"id":"p1","platform_options":` + options + `}`, func(b map[string]any) any { return b["platform_options"] }},
+		"submit_for_approval": {`{"id":"p1","platform_options":` + options + `}`, func(b map[string]any) any { return b["platform_options"] }},
+		"bulk_preview":        {`{"channel_id":"c1","items":[{"content":"hi","platform_options":` + options + `}]}`, func(b map[string]any) any { return b["items"].([]any)[0].(map[string]any)["platform_options"] }},
+		"bulk_create":         {`{"channel_id":"c1","items":[{"content":"hi","platform_options":` + options + `}]}`, func(b map[string]any) any { return b["items"].([]any)[0].(map[string]any)["platform_options"] }},
+	} {
+		f := newFakeAPI(t)
+		if text, isErr := resultText(t, exchange(t, f, false, call(1, name, c.args))[0]); isErr {
+			t.Errorf("%s: %s", name, text)
+			continue
+		}
+		body, _ := f.lastBody.Load().(map[string]any)
+		var want any
+		if err := json.Unmarshal([]byte(options), &want); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.at(body); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s sent %v, want %v", name, got, want)
+		}
+		found := false
+		for _, tool := range allTools() {
+			if schema, _ := json.Marshal(tool.props); tool.Name == name {
+				found = strings.Contains(string(schema), `"platform_options"`) && strings.Contains(string(schema), "ASK THE USER")
+			}
+		}
+		if !found {
+			t.Errorf("%s does not explain platform_options", name)
+		}
 	}
 }

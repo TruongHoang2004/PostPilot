@@ -176,6 +176,11 @@ func commentList(desc string) map[string]any {
 	return map[string]any{"type": "array", "description": desc + " Each is a message plus at most one image attachment (a media_asset_id from an upload). Put any number of links directly in the message text.", "items": map[string]any{"type": "object", "properties": map[string]any{"content": str("Comment text (may be empty when an attachment is given)."), "attachments": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"media_asset_id": str("Id of an uploaded image (media_assets).")}}}}}}
 }
 
+// platformOptions describes what only one platform knows about a post. The fields are named in one place for every tool.
+func platformOptions(desc string) map[string]any {
+	return object(desc + " An object per platform id (list_channels shows the platform of a channel), for platforms that need more than the text. ASK THE USER for these values; never choose them yourself.")
+}
+
 func postFields() map[string]any {
 	return map[string]any{
 		"channel_id":          str("Target channel id. Use list_channels to find ids."),
@@ -189,6 +194,7 @@ func postFields() map[string]any {
 		"scheduled_at":        str("RFC3339 time, e.g. 2026-12-24T09:00:00+07:00. Omit to save a draft."),
 		"max_retries":         integer("Publish retry budget (default server-side)."),
 		"submit_for_approval": boolean("Send into the approval queue instead of scheduling directly."),
+		"platform_options":    platformOptions("What single platforms need."),
 	}
 }
 
@@ -229,16 +235,17 @@ func allTools() []Tool {
 		// ---- write ----
 		{Name: "create_post", Write: true,
 			Description: "Create a post on one or more channels. With scheduled_at it is scheduled; without it a draft is saved. It cannot publish immediately (use publish_now on the created post). " + mediaTypes + " Editors on approval-required groups land in PENDING_APPROVAL automatically. A post with waiting_until is waiting for its platform: do not create it again.",
-			method:      http.MethodPost, path: "/api/v1/posts", body: []string{"channel_id", "channel_ids", "channel_group_id", "content", "link_url", "media_type", "media_urls", "comments", "scheduled_at", "max_retries", "submit_for_approval"},
+			method:      http.MethodPost, path: "/api/v1/posts", body: []string{"channel_id", "channel_ids", "channel_group_id", "content", "link_url", "media_type", "media_urls", "comments", "scheduled_at", "max_retries", "submit_for_approval", "platform_options"},
 			props: postFields()},
 		{Name: "update_post", Write: true,
-			Description: "Edit a DRAFT, SCHEDULED, PENDING_APPROVAL or FAILED post (content, link, media, comments, schedule). A FAILED post returns to SCHEDULED only when a new scheduled_at is given; one with waiting_until goes out at that time without any change. A post in PROCESSING or AWAITING_PLATFORM and a post with publication_unconfirmed=true are refused.",
+			Description: "Edit a DRAFT, SCHEDULED, PENDING_APPROVAL or FAILED post (content, link, media, comments, platform options, schedule). A FAILED post returns to SCHEDULED only when a new scheduled_at is given; one with waiting_until goes out at that time without any change. A post in PROCESSING or AWAITING_PLATFORM and a post with publication_unconfirmed=true are refused.",
 			method:      http.MethodPatch, path: "/api/v1/posts/{id}", pathArgs: []string{"id"},
-			body: []string{"scheduled_at", "content", "link_url", "media_type", "media_urls", "comments"},
+			body: []string{"scheduled_at", "content", "link_url", "media_type", "media_urls", "comments", "platform_options"},
 			props: map[string]any{
 				"id": str("Post id."), "scheduled_at": str("New RFC3339 time."), "content": str("New text."),
 				"link_url": str("New link."), "media_type": str("New media type."), "media_urls": strList("New media URLs."),
-				"comments": commentList("New comments (max 10); the list replaces every existing comment, [] removes them all."),
+				"comments":         commentList("New comments (max 10); the list replaces every existing comment, [] removes them all."),
+				"platform_options": platformOptions("New options; they replace all options of the post, leave them out to keep them."),
 			}, required: []string{"id"}},
 		{Name: "cancel_post", Write: true,
 			Description: "Cancel a DRAFT, SCHEDULED, QUEUED or FAILED post so it will not be published. A post in PROCESSING or AWAITING_PLATFORM is refused. It does not remove anything from the platform: a post with publication_unconfirmed=true may stay public there.",
@@ -249,14 +256,15 @@ func allTools() []Tool {
 			method:      http.MethodPost, path: "/api/v1/posts/{id}/unschedule", pathArgs: []string{"id"},
 			props: idProp("Post id."), required: []string{"id"}},
 		{Name: "submit_for_approval", Write: true,
-			Description: "Submit a DRAFT or REJECTED post for editorial approval; optionally update its content, link, media, comments or scheduled_at first.",
+			Description: "Submit a DRAFT or REJECTED post for editorial approval; optionally update its content, link, media, comments, platform options or scheduled_at first.",
 			method:      http.MethodPost, path: "/api/v1/posts/{id}/submit-approval", pathArgs: []string{"id"},
-			body: []string{"content", "link_url", "media_type", "media_urls", "comments", "scheduled_at"},
+			body: []string{"content", "link_url", "media_type", "media_urls", "comments", "scheduled_at", "platform_options"},
 			props: map[string]any{
 				"id": str("Post id."), "content": str("Optional replacement text."), "link_url": str("New link."),
 				"media_type": str("New media type."), "media_urls": strList("New media URLs."),
-				"comments":     commentList("New comments (max 10); the list replaces every existing comment."),
-				"scheduled_at": str("Optional RFC3339 time."),
+				"comments":         commentList("New comments (max 10); the list replaces every existing comment."),
+				"scheduled_at":     str("Optional RFC3339 time."),
+				"platform_options": platformOptions("New options; they replace all options of the post, leave them out to keep them."),
 			},
 			required: []string{"id"}},
 		{Name: "review_post", Write: true,
@@ -268,7 +276,7 @@ func allTools() []Tool {
 				"note": str("Reviewer note."), "apply_to_batch": boolean("Apply the decision to every pending post in the batch."),
 			}, required: []string{"id", "action"}},
 		{Name: "bulk_preview", Write: false,
-			Description: "Dry run for bulk_create: computes the schedule for many posts (writes nothing). Body: items[] (content, media_type, media_urls, optional scheduled_at), targets (channel_id | channel_ids | channel_group_id), schedule_plan {start_date YYYY-MM-DD, timezone, time_slots[\"09:00\"], weekdays[1-7], min_gap_minutes, avoid_conflicts}. Limits: 100 items, 500 posts.",
+			Description: "Dry run for bulk_create: computes the schedule for many posts (writes nothing). Body: items[] (content, media_type, media_urls, optional scheduled_at and platform_options), targets (channel_id | channel_ids | channel_group_id), schedule_plan {start_date YYYY-MM-DD, timezone, time_slots[\"09:00\"], weekdays[1-7], min_gap_minutes, avoid_conflicts}. Limits: 100 items, 500 posts.",
 			method:      http.MethodPost, path: "/api/v1/posts/bulk/preview", bodyAll: true, props: bulkFields()},
 		{Name: "bulk_create", Write: true,
 			Description: "Create and schedule many posts in one transaction (all or nothing). Same arguments as bulk_preview, plus name and submit_for_approval. Run bulk_preview first. publish_now is not allowed in bulk.",
@@ -297,7 +305,7 @@ func bulkFields() map[string]any {
 		"channel_id":          str("Target channel."),
 		"channel_ids":         strList("Target channels (each item is fanned out to all)."),
 		"channel_group_id":    str("Target group."),
-		"items":               map[string]any{"type": "array", "items": object("{content, media_type, media_urls, link_url, scheduled_at?}"), "description": "Posts to create (max 100)."},
+		"items":               map[string]any{"type": "array", "items": map[string]any{"type": "object", "description": "{content, media_type, media_urls, link_url, scheduled_at?, platform_options?}", "properties": map[string]any{"platform_options": platformOptions("What single platforms need for this item.")}}, "description": "Posts to create (max 100)."},
 		"schedule_plan":       object("{start_date, timezone, time_slots[], weekdays[], min_gap_minutes, avoid_conflicts} used to place items without scheduled_at."),
 		"submit_for_approval": boolean("Send all posts into the approval queue."),
 		"max_retries":         integer("Retry budget."),
