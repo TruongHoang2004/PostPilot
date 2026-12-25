@@ -242,7 +242,7 @@ func TestChecksBeforePublishing(t *testing.T) {
 			f.registry = registry
 		}, func(_ *messageFixture, retries int) attempt {
 			return attempt{status: "FAILED", retries: retries, message: "no publisher adapter registered for platform FACEBOOK",
-				texts: []string{"❌ Đăng lỗi · Shop A\nKhâu: Kiểm tra kết nối Kênh\nLý do: no publisher adapter registered for platform FACEBOOK"}}
+				texts: []string{"❌ Đăng lỗi · Shop A\nKhâu: Kiểm tra kết nối Kênh\nLý do: PostPilot chưa cấu hình FACEBOOK"}}
 		}},
 	}
 	for _, check := range checks {

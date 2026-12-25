@@ -189,6 +189,15 @@ func TestStat(t *testing.T) {
 	if _, err := service.Stat(t.Context(), "uploads/none.mp4"); !errors.Is(err, domain.ErrMediaNotFound) {
 		t.Fatalf("got %v", err)
 	}
+	bucket.answer = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Length", "10")
+		w.Header().Set("ETag", `"1"`)
+		w.Header().Set("Last-Modified", written.Format(http.TimeFormat))
+	}
+	if info, err := service.Stat(t.Context(), "uploads/secret-name.mp4"); err != nil || info != (domain.MediaInfo{Size: 10, Modified: written, Version: `"1"`, Encoded: true}) {
+		t.Errorf("stored encoded: %+v, %v", info, err)
+	}
 	for name, answer := range map[string]http.HandlerFunc{
 		"forbidden":    func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) },
 		"out of order": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) },

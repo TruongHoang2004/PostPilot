@@ -34,6 +34,7 @@ func (*clipPlatform) VerifyToken(context.Context, string) (*domain.TokenHealthRe
 type shelf struct {
 	files   map[string]string
 	written time.Time
+	encoded bool
 	err     error
 }
 
@@ -45,7 +46,7 @@ func (s *shelf) Stat(_ context.Context, key string) (domain.MediaInfo, error) {
 	case !ok:
 		return domain.MediaInfo{}, domain.ErrMediaNotFound
 	}
-	return domain.MediaInfo{Size: int64(len(data)), Modified: s.written, Version: "v1"}, nil
+	return domain.MediaInfo{Size: int64(len(data)), Modified: s.written, Version: "v1", Encoded: s.encoded}, nil
 }
 
 func (s *shelf) Open(ctx context.Context, key string, offset int64) (*domain.MediaStream, error) {
@@ -158,8 +159,8 @@ func TestMediaThatIsNotPublished(t *testing.T) {
 	delete(unfinished.files, "uploads/clip.mp4")
 	oneOfTwo := clipShelf()
 	delete(oneOfTwo.files, "uploads/other.mp4")
-	exchangedNow, broken := clipShelf(), clipShelf()
-	exchangedNow.written = time.Now().Add(time.Minute)
+	exchangedNow, encoded, broken := clipShelf(), clipShelf(), clipShelf()
+	exchangedNow.written, exchangedNow.encoded, encoded.encoded = time.Now().Add(time.Minute), true, true
 	broken.err = errors.New("storage read: status 503")
 	for name, tc := range map[string]struct {
 		post    func(*domain.Post)
@@ -174,6 +175,7 @@ func TestMediaThatIsNotPublished(t *testing.T) {
 		"never uploaded":              {clip(clipURL), unfinished, domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
 		"one of two was not uploaded": {clip(clipURL, otherURL), oneOfTwo, domain.ErrMediaNotFound, "không tìm thấy tệp của bài trong PostPilot"},
 		"exchanged":                   {approved(-30 * time.Second), exchangedNow, domain.ErrMediaChanged, "tệp của bài bị thay sau khi duyệt"},
+		"stored encoded":              {approved(-30 * time.Second), encoded, errMediaUnread, "chưa đọc được tệp của bài"},
 		"no storage":                  {clip(clipURL), nil, errNoStorage, "PostPilot chưa cấu hình nơi lưu tệp"},
 		"storage down":                {clip(clipURL), broken, errMediaUnread, "chưa đọc được tệp của bài"},
 	} {
@@ -333,5 +335,17 @@ func TestDirectPublishLeavesFilesToTheWorker(t *testing.T) {
 		if got, _ := f.store.GetPostByID(f.ctx, post.ID); got.Status != domain.PostStatusQueued || got.PublishRun != post.PublishRun {
 			t.Fatalf("%s: the post is %s", mediaType, got.Status)
 		}
+	}
+	// The platform may be set up in the worker only.
+	none, err := domain.NewPublisherRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := f.postIn(t, domain.PostStatusQueued, 0, clip(clipURL))
+	if err := NewProcessor(f.cfg, f.store, redis.NewInMemoryClient(), testCreds(f.store, f.cipher, none), none, f.notif, f.logger).PublishDirect(f.ctx, post); !errors.Is(err, ErrNotStarted) {
+		t.Fatalf("a platform that is not set up here: %v", err)
+	}
+	if got, _ := f.store.GetPostByID(f.ctx, post.ID); got.Status != domain.PostStatusQueued || got.PublishRun != post.PublishRun {
+		t.Fatalf("a platform that is not set up here: the post is %s", got.Status)
 	}
 }

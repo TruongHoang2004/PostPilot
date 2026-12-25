@@ -21,8 +21,9 @@ var (
 
 // PublishDirect publishes a QUEUED post in this process and waits for the result, but only until ctx ends or
 // Limits.DirectWait has passed. Posts of platforms with OwnMediaOnly are left to the worker process, which reads their files.
+// So are those of a platform that is not set up here: the worker may have its settings, and says so if it has not.
 func (p *Processor) PublishDirect(ctx context.Context, post *domain.Post) error {
-	if desc, ok := p.registry.Describe(post.Platform); ok && desc.OwnMediaOnly {
+	if desc, ok := p.registry.Describe(post.Platform); !ok || desc.OwnMediaOnly {
 		return ErrNotStarted
 	}
 	select {

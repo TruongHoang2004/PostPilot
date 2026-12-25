@@ -296,7 +296,7 @@ func (p *Processor) prepare(ctx context.Context, r *run) (domain.PublisherPort, 
 	}
 	publisher, err := p.registry.Get(r.channel.Platform)
 	if err != nil {
-		end := blocked(0, err.Error(), err)
+		end := blocked(0, err.Error(), credentials.ErrPlatformNotConfigured) // the API has the settings of the platform, this process has not
 		end.err = err
 		return nil, "", end
 	}

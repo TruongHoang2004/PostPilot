@@ -47,7 +47,7 @@ var DefaultLimits = Limits{
 	RecoverEvery: time.Minute, RecoverFirst: 5 * time.Minute,
 	Ages:    domain.RecoveryAges{Running: 5 * time.Minute, Queued: 10 * time.Minute, TooLate: 24 * time.Hour},
 	Outcome: 10 * time.Second, Stop: 25 * time.Second,
-	PollPlaces: 8, PollPosts: 10, PollTurn: time.Minute, PollLease: 2 * time.Minute, PollCall: 30 * time.Second, PollFor: 24 * time.Hour,
+	PollPlaces: 8, PollPosts: 10, PollTurn: time.Minute, PollLease: 3 * time.Minute, PollCall: 30 * time.Second, PollFor: 24 * time.Hour,
 	PollPause: time.Hour, HoldMin: time.Minute, HoldMax: 24 * time.Hour, WaitStep: time.Hour, TellWait: time.Hour,
 	DirectRuns: 4, DirectWait: 50 * time.Second,
 	CommentDelays: []time.Duration{2 * time.Second, 8 * time.Second, 20 * time.Second},

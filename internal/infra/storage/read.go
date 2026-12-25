@@ -114,7 +114,7 @@ func (s *S3Service) ask(ctx context.Context, method, storageKey, span string) (*
 // could tell that a file has been exchanged.
 func describe(resp *http.Response, info *domain.MediaInfo) error {
 	written, err := http.ParseTime(resp.Header.Get("Last-Modified"))
-	info.Modified, info.Version = written.UTC(), resp.Header.Get("ETag")
+	info.Modified, info.Version, info.Encoded = written.UTC(), resp.Header.Get("ETag"), resp.Header.Get("Content-Encoding") != ""
 	if err != nil || info.Version == "" {
 		return errors.New("storage read: the storage did not say which version of the file it has")
 	}

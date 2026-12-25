@@ -91,6 +91,7 @@ type MediaInfo struct {
 	Size     int64
 	Modified time.Time // when its content was written
 	Version  string    // another one whenever the content is another one
+	Encoded  bool      // stored with a Content-Encoding: a browser may show another file than the one that is stored
 }
 
 // MediaStream is a media file that is being read. Whoever opened it closes the body.

@@ -54,6 +54,9 @@ func (p *Processor) checkMedia(ctx context.Context, post *domain.Post) error {
 			return errMediaUnread
 		case exchanged(post, asset, info.Modified):
 			return domain.ErrMediaChanged
+		case info.Encoded: // its approver has seen it decoded, the platform would get it as it is stored
+			p.logger.Error("A media file is stored with a Content-Encoding", "post_id", post.ID)
+			return errMediaUnread
 		}
 	}
 	return nil

@@ -60,7 +60,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	registry, fbClient, err := platform.BuildFromConfig(cfg)
+	registry, fbClient, err := platform.BuildFromConfig(cfg, logger)
 	if err != nil {
 		logger.Error("Cannot build publishing platforms", "error", err)
 		os.Exit(1)

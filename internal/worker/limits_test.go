@@ -10,19 +10,24 @@ import (
 func TestProductionLimits(t *testing.T) {
 	const (
 		lockWait    = 5 * time.Second  // of the store, for a row
+		token       = 60 * time.Second // of a channel: a slot 15 s, its lock 15 s, the platform 10 s, the write 15 s, once more 5 s
+		telegram    = 10 * time.Second // for one message
 		credentials = 20 * time.Second // both programs wait this long for refreshed credentials when they stop
 		workerGrace = 60 * time.Second // the time a process has between SIGTERM and SIGKILL
 		apiGrace    = 30 * time.Second
 		apiAnswer   = 90 * time.Second // WriteTimeout of the API server
 	)
 	for name, l := range map[string]Limits{"worker": DefaultLimits, "api": APILimits()} {
+		// The longest one: a token, the call, another token because the platform refuses the first, the message about the
+		// channel, and the end of a post that has waited long enough.
+		question := token + l.PollCall + token + telegram + l.Outcome + lockWait
 		for rule, ok := range map[string]bool{
 			"a run misses several renewals before it gives up":                       4*l.Renew <= l.GiveUp,
 			"a run has given up and stored its outcome before recovery takes a post": l.GiveUp+l.Outcome < l.Ages.Running,
 			"living runs renew before the first recovery":                            l.RecoverFirst >= l.Ages.Running,
 			"a queued post is not taken for lost before a running one":               l.Ages.Running < l.Ages.Queued && l.Ages.Queued < l.Ages.TooLate,
 			"an outcome is tried again after a wait for a lock":                      l.Outcome > lockWait,
-			"a question ends before another poller may ask it":                       l.PollCall+2*l.Outcome < l.PollLease,
+			"a question ends before another poller may ask it":                       question < l.PollLease,
 			"a turn of polls has places and posts":                                   l.PollPlaces > 0 && l.PollPosts > 0 && l.PollTurn > l.PollCall,
 			"a request is answered before the server closes it":                      l.DirectRuns > 0 && l.DirectWait+l.Outcome < apiAnswer,
 		} {

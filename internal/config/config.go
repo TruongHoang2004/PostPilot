@@ -40,6 +40,15 @@ type Config struct {
 	// MCP connector (/mcp) and its OAuth authorization server are enabled with this URL as issuer.
 	PublicAPIURL string
 
+	// YouTube Data API. YouTube is offered once both parts of the application are set.
+	YouTubeClientID            string
+	YouTubeClientSecret        string
+	YouTubeRedirectURI         string
+	YouTubeUploadsPerWorkspace int // a day: all workspaces share the quota of PostPilot's Google project
+	YouTubeMaxVideoMB          int
+	YouTubeAPIBaseURL          string // only for tests: other addresses than Google's
+	YouTubeOAuthBaseURL        string
+
 	// Object storage provider: "s3" (default, MinIO/AWS/compatible via S3_*) or "r2" (Cloudflare R2 via R2_*)
 	StorageProvider string
 
@@ -101,6 +110,14 @@ func Load() *Config {
 		FBWebhookVerifyToken: getEnv("FB_WEBHOOK_VERIFY_TOKEN", "my_secure_webhook_verify_token"),
 		FrontendURL:          strings.TrimRight(getEnv("FRONTEND_URL", "http://localhost:3000"), "/"),
 		PublicAPIURL:         strings.TrimRight(strings.TrimSpace(getEnv("PUBLIC_API_URL", "")), "/"),
+
+		YouTubeClientID:            strings.TrimSpace(getEnv("YOUTUBE_CLIENT_ID", "")),
+		YouTubeClientSecret:        strings.TrimSpace(getEnv("YOUTUBE_CLIENT_SECRET", "")),
+		YouTubeRedirectURI:         getEnv("YOUTUBE_REDIRECT_URI", "http://localhost:8080/api/v1/auth/youtube/callback"),
+		YouTubeUploadsPerWorkspace: getEnvInt("YOUTUBE_UPLOADS_PER_WORKSPACE", 20),
+		YouTubeMaxVideoMB:          getEnvInt("YOUTUBE_MAX_VIDEO_MB", 2048),
+		YouTubeAPIBaseURL:          getEnv("YOUTUBE_API_BASE_URL", ""),
+		YouTubeOAuthBaseURL:        getEnv("YOUTUBE_OAUTH_BASE_URL", ""),
 
 		StorageProvider:   strings.ToLower(strings.TrimSpace(getEnv("STORAGE_PROVIDER", "s3"))),
 		R2AccountID:       strings.TrimSpace(getEnv("R2_ACCOUNT_ID", "")),
@@ -222,6 +239,11 @@ func (c *Config) OAuthApp(platform domain.PlatformType) (app OAuthAppConfig, ok 
 			app.ClientID, app.ClientSecret = "", ""
 		}
 		return app, true
+	case domain.PlatformYouTube:
+		return OAuthAppConfig{
+			OAuthApp:    domain.OAuthApp{ClientID: c.YouTubeClientID, ClientSecret: c.YouTubeClientSecret, RedirectURI: c.YouTubeRedirectURI},
+			ClientIDEnv: "YOUTUBE_CLIENT_ID", RedirectEnv: "YOUTUBE_REDIRECT_URI",
+		}, true
 	}
 	return OAuthAppConfig{}, false
 }
