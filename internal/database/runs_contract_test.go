@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"os"
 	"slices"
 	"strconv"
@@ -551,6 +552,34 @@ func TestDuePostsStandInLineSinceTheyAreDue(t *testing.T) {
 		}
 		if claimed, err := e.store.ClaimDuePosts(e.ctx, now, 1); err != nil || len(claimed) != 0 {
 			t.Fatalf("claimed %+v %v", claimed, err)
+		}
+
+		// One scan takes many, and hands them out in the same order.
+		want, pages := make([]string, 40), []*domain.Channel{page, e.page(), e.page()}
+		for _, i := range rand.Perm(len(want)) {
+			page = pages[i%len(pages)]
+			want[i] = again(24*time.Hour-time.Duration(i)*time.Minute, time.Minute).ID
+		}
+		store := e.store
+		if e.postgres != nil { // the plan of a small table: its UPDATE returns the posts in the order it finds them
+			e.postgres.SetMaxOpenConns(1)
+			e.exec("SET enable_nestloop = off")
+			e.exec("SET enable_mergejoin = off")
+			store = database.NewPostgresStore(e.postgres)
+		}
+		claimed, err := store.ClaimDuePosts(e.ctx, now, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, p := range claimed {
+			got = append(got, p.ID)
+			if p.OrganizationID != e.org || p.ChannelID != e.read(p.ID).ChannelID || p.QueueTier == "" || p.Status != domain.PostStatusQueued || e.read(p.ID).PublishRun != p.PublishRun {
+				t.Fatalf("claimed %+v", p)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("one scan hands out\n%v, want\n%v", got, want)
 		}
 	})
 }

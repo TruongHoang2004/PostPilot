@@ -537,7 +537,7 @@ func (s *PostgresStore) ClaimDuePosts(ctx context.Context, now time.Time, batchS
 		   OR (status = 'FAILED' AND retry_count < max_retries AND next_retry_at IS NOT NULL AND next_retry_at <= $1))
 	),
 	selected AS (
-		SELECT p.id
+		SELECT p.id, dc.rnum
 		FROM posts p
 		JOIN due_candidates dc ON dc.id = p.id
 		WHERE p.organization_id = $3 AND ((p.status = 'SCHEDULED' AND p.scheduled_at <= $1)
@@ -545,12 +545,15 @@ func (s *PostgresStore) ClaimDuePosts(ctx context.Context, now time.Time, batchS
 		ORDER BY dc.rnum
 		LIMIT $2
 		FOR UPDATE OF p SKIP LOCKED
+	),
+	claimed AS (
+		UPDATE posts p
+		SET status = 'QUEUED', publish_run = gen_random_uuid()::text, updated_at = NOW()
+		FROM selected
+		WHERE p.id = selected.id AND p.organization_id=$3
+		RETURNING p.id, p.organization_id::text AS organization, p.channel_id, p.queue_tier, p.retry_count::text AS retries, p.publish_run, selected.rnum
 	)
-	UPDATE posts p
-	SET status = 'QUEUED', publish_run = gen_random_uuid()::text, updated_at = NOW()
-	FROM selected
-	WHERE p.id = selected.id AND p.organization_id=$3
-	RETURNING p.id, p.organization_id::text, p.channel_id, p.queue_tier, p.retry_count::text, p.publish_run;`
+	SELECT id, organization, channel_id, queue_tier, retries, publish_run FROM claimed ORDER BY rnum;` // an UPDATE returns the posts in any order
 
 	rows, err := s.db.QueryContext(ctx, query, now, batchSize, TenantFromContext(ctx).OrganizationID)
 	if err != nil {
