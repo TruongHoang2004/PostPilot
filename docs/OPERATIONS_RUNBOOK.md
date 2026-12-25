@@ -156,12 +156,13 @@ Trên k3s, API và worker cùng đọc secret `postpilot-env`. Thêm biến: ch�
 2. Bật *YouTube Data API v3*.
 3. OAuth consent screen: loại *External*, scope `youtube.upload` và `youtube.readonly`, link tới trang Quyền riêng tư và Điều khoản. **Publish app** ("In production") trước khi kết nối kênh đầu tiên: ở "Testing" mọi kết nối hết hạn sau 7 ngày.
 4. Tạo OAuth client loại *Web application* với redirect URI ở bảng trên.
-5. Đưa các điều khoản ở mục *Trước khi xin xác minh* bên dưới lên ba trang pháp lý: từ bước sau, mọi workspace đều kết nối được kênh YouTube.
-6. Điền biến môi trường rồi khởi động lại API và worker.
+5. Đưa các điều khoản ở mục *Trước khi xin xác minh* bên dưới lên ba trang pháp lý và trang đăng nhập, ít nhất 7 ngày trước bước 7. Từ bước 7, mọi workspace đều kết nối được kênh YouTube; một phiên đăng nhập dài 7 ngày, nên tới lúc đó ai cũng đã thấy câu đồng ý.
+6. Nếu chưa từng bật TikTok: xoá các quyền đã cấp cho ứng dụng MCP, bằng lệnh bên dưới.
+7. Điền biến môi trường rồi khởi động lại API và worker.
 
 Khi Google chưa xác minh ứng dụng, người kết nối thấy cảnh báo của Google và tối đa 100 người kết nối được, tính suốt đời project. Video vẫn đăng công khai được: từ 02/11/2026 YouTube [không còn khoá video](https://developers.google.com/youtube/v3/revision_history) của ứng dụng chưa qua kiểm tra.
 
-Người từng cho một ứng dụng MCP truy cập là đồng ý khi PostPilot chỉ có Fanpage; quyền đó cũng dùng được cho kênh YouTube. Muốn mọi người đọc lại trang đồng ý và quyết định lại thì xoá các quyền đã cấp, một lần: sau khi bản có YouTube đã chạy và trước khi kết nối kênh đầu tiên. Ứng dụng MCP sẽ hỏi đăng nhập lại:
+Người từng cho một ứng dụng MCP truy cập là đồng ý khi PostPilot chỉ có Fanpage; quyền đó cũng dùng được cho kênh YouTube. Muốn mọi người đọc lại trang đồng ý và quyết định lại thì xoá các quyền đã cấp, một lần: sau khi bản này đã chạy và ngay trước khi điền biến môi trường của nền tảng đầu tiên. Ứng dụng MCP sẽ hỏi đăng nhập lại:
 
 ```bash
 docker exec -it shared-postgres psql -U fbposter -d fb_autoposter -c 'DELETE FROM oauth_tokens;'
@@ -184,7 +185,8 @@ Cả project có 100 lượt tải lên mỗi ngày, tính cả lượt bị t�
 
 Ba trang pháp lý của studio mới chỉ nói về Facebook. Developer Policies yêu cầu thêm:
 
-* **Quyền riêng tư**: PostPilot dùng YouTube API Services; link tới [Chính sách quyền riêng tư của Google](http://www.google.com/policies/privacy); dữ liệu YouTube nào được lưu (mã và tên kênh, mã video, token đã mã hoá) và để làm gì; cách gỡ quyền ở [trang bảo mật của Google](https://security.google.com/settings/security/permissions).
+* **Trang đăng nhập**: người dùng đồng ý với Điều khoản và Quyền riêng tư trước khi dùng PostPilot.
+* **Quyền riêng tư**: PostPilot dùng YouTube API Services; link tới [Chính sách quyền riêng tư của Google](http://www.google.com/policies/privacy); dữ liệu YouTube nào được lưu (mã và tên kênh, mã và trạng thái video, token đã mã hoá), để làm gì và đưa cho ai; trình duyệt lưu gì; cách gỡ quyền ở [trang bảo mật của Google](https://security.google.com/settings/security/permissions).
 * **Điều khoản**: dùng PostPilot là đồng ý với [điều khoản của YouTube](https://www.youtube.com/t/terms).
 * **Xoá dữ liệu**: xong trong 7 ngày kể từ khi người dùng yêu cầu.
 
@@ -229,7 +231,7 @@ TikTok bật khi cả API và worker có `TIKTOK_CLIENT_KEY` và `TIKTOK_CLIENT_
 | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` | API, worker | Ứng dụng TikTok của PostPilot |
 | `TIKTOK_REDIRECT_URI` | API | `https://postpilot.hexta.org/api/v1/auth/tiktok/callback`, giống hệt địa chỉ khai ở TikTok |
 
-PostPilot gửi video vào **hộp thư TikTok** của tài khoản. Người giữ điện thoại mở app TikTok, viết nội dung rồi đăng. Khi video tới nơi, Telegram báo *Đã gửi vào hộp thư TikTok*; đăng xong thì bài trong PostPilot thành *Đã đăng*. Nội dung viết trong PostPilot không sang TikTok.
+PostPilot gửi video vào **hộp thư TikTok** của tài khoản. Người giữ điện thoại mở thông báo trong app TikTok, viết nội dung rồi đăng. Khi video tới nơi, Telegram báo *Đã gửi vào hộp thư TikTok*; đăng xong thì bài trong PostPilot thành *Đã đăng*. Nội dung viết trong PostPilot không sang TikTok.
 
 ### Đăng ký ứng dụng TikTok
 
@@ -239,18 +241,21 @@ TikTok phải duyệt ứng dụng thì mọi người mới dùng được. [Ti
 2. Xin hai scope `user.info.basic` và `video.upload`.
 3. Khai redirect URI ở bảng trên: phải là `https`, không có tham số.
 4. Xác minh tên miền của `R2_PUBLIC_BASE_URL`, vì TikTok tự tải video từ đó. Phải là tên miền riêng, không dùng được `r2.dev`, và không được chuyển hướng. Xác minh `hexta.org` bằng DNS thì mọi tên miền con cũng được tính, kể cả trang web và các trang pháp lý mà TikTok cũng đòi xác minh. Cache trước tên miền này phải phân biệt tham số của địa chỉ (`x-start`, `x-visit`), như mặc định của Cloudflare; nếu không, người duyệt và TikTok có thể nhận bản cũ của một tệp đã tải lên lại.
-5. Đưa điều khoản về TikTok lên ba trang pháp lý.
-6. Tạo Sandbox, thêm các tài khoản thử. Điền key hiện ở trang Sandbox vào biến môi trường rồi khởi động lại API và worker.
-7. Nếu chưa từng bật YouTube: xoá các quyền đã cấp cho ứng dụng MCP, bằng lệnh ở phần YouTube, trước khi kết nối tài khoản đầu tiên.
+5. Đưa điều khoản về TikTok lên ba trang pháp lý, cũng ít nhất 7 ngày trước bước 7: dữ liệu TikTok nào được lưu và để làm gì, cách gỡ quyền trong app TikTok, và video chờ trong hộp thư cho tới khi chủ tài khoản tự đăng.
+6. Nếu chưa từng bật YouTube: xoá các quyền đã cấp cho ứng dụng MCP, bằng lệnh ở phần YouTube.
+7. Tạo Sandbox, thêm các tài khoản thử. Điền key hiện ở trang Sandbox vào biến môi trường rồi khởi động lại API và worker.
 8. Quay video minh hoạ trên đúng tên miền đã khai: kết nối tài khoản, gửi một video, mở nó trong hộp thư TikTok. Tối đa 5 video, mỗi video 50 MB. Gửi ứng dụng đi duyệt.
-9. Được duyệt thì xoá các tài khoản đã kết nối, đổi sang key của bản production, rồi kết nối lại. TikTok cấp mã tài khoản riêng cho từng ứng dụng, nên với key mới PostPilot có thể coi tài khoản cũ là tài khoản khác và không gỡ được quyền cũ.
+9. Được duyệt thì chuyển sang key của bản production:
+   * Gỡ lịch các bài TikTok đang chờ: nội dung về bản nháp. Xoá một tài khoản là xoá cả bài của nó.
+   * Xoá các tài khoản đã kết nối. TikTok cấp mã tài khoản riêng cho từng ứng dụng, nên với key mới PostPilot có thể coi tài khoản cũ là tài khoản khác và không gỡ được quyền cũ.
+   * Đổi key, khởi động lại API và worker, kết nối lại, rồi lên lịch lại từ bản nháp.
 
 ### PostPilot báo gì, làm gì
 
 | Báo | Nghĩa là | Làm gì |
 | --- | --- | --- |
 | PostPilot chưa cấu hình TIKTOK (trong studio: *no publisher adapter registered for platform TIKTOK*) | Worker thiếu hai biến ở trên, còn API thì có | Điền biến cho worker, khởi động lại, rồi bấm *Thử lại ngay* từng bài |
-| Chưa đăng trong app TikTok | Sau 24 giờ video vẫn nằm trong hộp thư | Mở app TikTok để đăng rồi bấm *Kiểm tra lại*, hoặc huỷ bài |
+| Chưa đăng trong app TikTok | Sau 24 giờ video vẫn nằm trong hộp thư | Mở thông báo trong app TikTok để đăng rồi bấm *Kiểm tra lại*, hoặc huỷ bài |
 | Tệp bị thay sau khi duyệt, xem lại video trước khi đăng (hoặc *đã đăng*) | Có người ghi lại tệp sau khi duyệt; PostPilot không biết TikTok đã lấy tệp nào | Người duyệt xem video ngay trong app TikTok; không đúng video đã duyệt thì xoá trong app, rồi tạo bài mới với tệp tải lên lại. Đừng so với bài trong PostPilot: ở đó đã là tệp mới |
 | đã có 5 video chờ đăng trong app TikTok | TikTok nhận tối đa 5 video chưa đăng trong 24 giờ | Đăng bớt trong app; PostPilot tự thử lại |
 | TikTok chưa xác minh tên miền chứa video của PostPilot | Thiếu bước 4 ở trên, hoặc vừa đổi `R2_PUBLIC_BASE_URL` | Xác minh tên miền, rồi bấm *Thử lại ngay* từng bài |
@@ -282,20 +287,20 @@ Các migration này chỉ thêm cột có giá trị mặc định và một ind
 
 Trên k3s, merge vào `main` là triển khai luôn: CI build image, `Hexta-infra` đổi tag, Argo CD chạy job `migrate` rồi thay API và worker (worker dùng `Recreate`, nên hai bản không chạy cùng lúc). Job `migrate` hỏng thì bản cũ vẫn chạy; Argo CD thử lại vài lần rồi dừng, khi đó bấm *Sync*.
 
-Lần đầu lên bản này, merge vào lúc vắng. Worker cũ bỏ ngang bài đang đăng khi bị dừng, và API cũ còn nhận yêu cầu cạnh worker mới cho tới khi API mới sẵn sàng. Trước khi merge, câu này không được trả về bài nào:
+Chọn lúc vắng cho mỗi lần thay bản cũ bằng bản này: lần merge đầu, lần bấm *Sync* sau khi `migrate` hỏng, và lần lên lại sau khi rollback. Worker cũ bỏ ngang bài đang đăng khi bị dừng, và API cũ còn nhận yêu cầu cạnh worker mới cho tới khi API mới sẵn sàng. Ngay trước đó, câu này không được trả về bài nào:
 ```sql
 SELECT id, status, scheduled_at, updated_at FROM posts
 WHERE status IN ('QUEUED', 'PROCESSING') OR (status = 'SCHEDULED' AND scheduled_at < NOW() + INTERVAL '30 minutes')
    OR (status = 'FAILED' AND retry_count < max_retries AND next_retry_at < NOW() + INTERVAL '30 minutes');
 ```
-Trừ những bài đã kẹt từ trước (`updated_at` đã nhiều giờ). Bản mới kết thúc bài kẹt ở `PROCESSING` và báo qua Telegram. Bài kẹt ở `QUEUED` thì nó **đăng** nếu quá giờ hẹn chưa tới 24 giờ, lâu hơn thì cũng kết thúc và báo. Bài nào không muốn đăng nữa thì huỷ trước khi merge.
+Trừ những bài `QUEUED` hoặc `PROCESSING` đã kẹt từ trước (`updated_at` đã nhiều giờ). Bản mới kết thúc bài kẹt ở `PROCESSING` và báo qua Telegram. Bài kẹt ở `QUEUED` thì nó có thể **đăng**, cả khi giờ hẹn đã qua lâu. Bài nào không muốn đăng nữa thì huỷ trước.
 
 Trong lúc triển khai đừng bấm đăng. Sau đó:
 
 * Bài *Chưa rõ đã đăng hay chưa*: kiểm tra trên Page trước khi đăng lại.
 * Bài vừa được đưa vào hàng đợi mà trạng thái không đổi: bấm lại.
 
-**Rollback** chỉ đổi image và giữ nguyên schema: bản cũ chạy được khi có thêm các cột này. Đừng chạy `migrate down`: mất tuỳ chọn YouTube và TikTok của bài, thông tin bài nào có thể đã công khai và refresh token. Lệnh này lùi số lớn nhất chứ không phải migration chạy sau cùng, nên lần thứ ba nó xoá bảng `upload_tickets` (000018) mà bản cũ đang dùng. Bản cũ không tự phục hồi bài kẹt, không biết bài nào có thể đã công khai và không đăng được YouTube hay TikTok, nên làm đủ các bước theo thứ tự:
+**Rollback** chỉ đổi image và giữ nguyên schema: bản cũ chạy được khi có thêm các cột này. Đừng chạy `migrate down`: mất tuỳ chọn YouTube và TikTok của bài, thông tin bài nào có thể đã công khai và refresh token. Lệnh này lùi số lớn nhất mà image của nó biết, chứ không phải migration chạy sau cùng, nên nó xoá bảng `upload_tickets` (000018) mà bản cũ đang dùng: image mới ở lần thứ ba, image cũ ngay lần đầu. Bản cũ không tự phục hồi bài kẹt, không biết bài nào có thể đã công khai và không đăng được YouTube hay TikTok, nên làm đủ các bước theo thứ tự:
 
 1. Gỡ lịch hoặc huỷ các bài YouTube và TikTok đang chờ. Bản cũ sẽ báo hỏng từng bài khi tới giờ:
    ```sql
