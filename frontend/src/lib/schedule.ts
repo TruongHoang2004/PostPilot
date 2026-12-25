@@ -84,6 +84,11 @@ const LIMITED = 429; // last_error_code of a post its platform has not taken bec
 /** Something went wrong that people should know. A limit does not count once the next try has begun. */
 export const showsError = (post: Pick<Post, "status" | "last_error_code" | "last_error_message">) =>
   Boolean(post.last_error_message) && (post.status === "FAILED" || post.last_error_code !== LIMITED);
+/** What a click on a post that nobody could confirm has led to, once the post is back where it was. resent: the click was to send it again. */
+export function clickResult(post: PostState, platform: string, resent: boolean): string {
+  if (post.status !== "FAILED" || !post.publication_state) return "";
+  return resent ? "Chưa đăng lại được." : `${platform} vẫn chưa xác nhận.`;
+}
 /** Why the last attempt did not publish the post. */
 export function lastError(post: PostState & Pick<Post, "last_error_message">, platform: string): string {
   const stored = post.last_error_message || "";

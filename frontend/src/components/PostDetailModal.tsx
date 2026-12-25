@@ -11,7 +11,7 @@ import { Modal } from "./Modal";
 import { PostCommentList, toCommentViews } from "./PostCommentList";
 import { PostStatusBadge } from "./PostStatusBadge";
 import { useDialog } from "@/context/DialogContext";
-import { AUTHOR_ROLES, formatDayLong, formatTime, formatTimeAndDay, isActiveStatus, isEditable, isWaiting, lastError, mediaLabels, nextTryText, postStateLabel, SendAction, sendActions, showsError, willDeleteAfterPublish } from "@/lib/schedule";
+import { AUTHOR_ROLES, clickResult, formatDayLong, formatTime, formatTimeAndDay, isActiveStatus, isEditable, isWaiting, lastError, mediaLabels, nextTryText, postStateLabel, SendAction, sendActions, showsError, willDeleteAfterPublish } from "@/lib/schedule";
 import { platformName } from "@/lib/platforms";
 
 interface PostDetailModalProps {
@@ -54,12 +54,18 @@ export function PostDetailModal({ postId, refreshToken, onClose, onRefresh, onEd
   }, [postId]);
 
   const asked = useRef(0); // the newest question: an older answer never replaces a newer one
+  const resent = useRef(false); // the click whose result is still open was to send the post again
+  const resultOf = (now: Post): string => {
+    const text = clickResult(now, platformName(now.platform), resent.current);
+    if (now.status !== "QUEUED" && now.status !== "PROCESSING") resent.current = false;
+    return text;
+  };
   useEffect(() => {
     if (!post || publishing || !isActiveStatus(post.status)) return;
     const question = ++asked.current;
     api.getPostDetail(post.id).then(data => {
       if (question !== asked.current) return;
-      if (data.post.status !== post.status) setActionMessage(data.post.publication_state && data.post.status === "FAILED" ? `${platformName(data.post.platform)} vẫn chưa xác nhận.` : "");
+      if (data.post.status !== post.status) setActionMessage(resultOf(data.post));
       setPost(data.post);
       setLogs(data.publish_logs || []);
     }).catch(() => { /* the next renewal asks again */ });
@@ -94,14 +100,16 @@ export function PostDetailModal({ postId, refreshToken, onClose, onRefresh, onEd
 
     setPublishing(true);
     asked.current++;
+    resent.current = resend;
     try {
       await api.publishPostNow(post.id, sync, resend);
       const updated = await api.getPostDetail(post.id);
       setPost(updated.post);
       setLogs(updated.publish_logs || []);
-      setActionMessage(updated.post.status === "PUBLISHED" ? "Bài viết đã được đăng." : "Đã gửi yêu cầu. Xem trạng thái trong lịch đăng.");
+      setActionMessage(updated.post.status === "PUBLISHED" ? "Bài viết đã được đăng." : resultOf(updated.post) || "Đã gửi yêu cầu. Xem trạng thái trong lịch đăng.");
       onRefresh();
     } catch (err: any) {
+      resent.current = false;
       // The attempt may have changed the post: without its new state the next click would ask the wrong question.
       const current = await api.getPostDetail(post.id).catch(() => null);
       const now = current?.post;
@@ -111,10 +119,9 @@ export function PostDetailModal({ postId, refreshToken, onClose, onRefresh, onEd
         onRefresh();
       }
       if (err.waitingUntil) alert({ title: "Tạm hoãn", message: `Chưa đăng được: ${err.reason}. Thử lại sau ${formatTimeAndDay(new Date(err.waitingUntil))}.`, variant: "info" });
-      else if (now && isWaiting(now)) alert({ title: postStateLabel(now), message: `${nextTryText(now)}.`, variant: "info" });
       else alert({
         title: now?.publication_unconfirmed ? postStateLabel(now) : "Lỗi khi đăng bài",
-        message: now?.publication_state ? lastError(now, platform) : err.message || "Không xác định",
+        message: err.message || "Không xác định",
         variant: "danger",
       });
     } finally {

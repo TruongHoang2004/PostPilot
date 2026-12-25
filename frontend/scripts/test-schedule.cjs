@@ -130,7 +130,7 @@ assert.equal(postTone({ status: "FAILED", publication_unconfirmed: true }), "war
 {
   // What the studio shows and offers for every state the API can report. "+" marks a button that sends the post again
   // although it may be public, "?" one that only goes through the queue.
-  const { isWaiting, lastError, nextTryText, postStateLine, sendActions, showsError } = moduleContext.exports;
+  const { clickResult, isWaiting, lastError, nextTryText, postStateLine, sendActions, showsError } = moduleContext.exports;
   const waits = { waiting_until: "2026-12-26T08:01:00Z" }, open = { publication_unconfirmed: true };
   const buttons = state => sendActions(state).map(a => `${a.label}${a.resend ? "+" : ""}${a.sync ? "" : "?"}`).join(" | ");
   for (const [state, label, tone, edit, cancel, send] of [
@@ -172,6 +172,12 @@ assert.equal(postTone({ status: "FAILED", publication_unconfirmed: true }), "war
   assert.equal(nextTryText({ status: "FAILED", ...waits }), "Thử lại lúc 15:01, 26/12");
   assert.equal(nextTryText({ status: "FAILED" }), "");
   assert.equal(isWaiting({ status: "FAILED" }), false);
+  const kept = { ...open, publication_state: "NOT_CONFIRMED" };
+  assert.equal(clickResult({ status: "FAILED", ...kept }, "YouTube", false), "YouTube vẫn chưa xác nhận.", "it was asked again");
+  assert.equal(clickResult({ status: "FAILED", ...kept }, "YouTube", true), "Chưa đăng lại được.", "had YouTube been asked, another publication would have begun");
+  for (const state of [{ status: "QUEUED", ...kept }, { status: "AWAITING_PLATFORM" }, { status: "PUBLISHED" }, { status: "FAILED" }, { status: "FAILED", ...open }]) {
+    assert.equal(clickResult(state, "YouTube", true) + clickResult(state, "YouTube", false), "", `${JSON.stringify(state)} says it itself`);
+  }
   const error = (last_error_message, publication_state) => lastError({ status: "FAILED", last_error_message, publication_state }, "YouTube");
   assert.equal(error("refused (7)"), "refused (7)");
   assert.equal(error("outcome unknown: connection reset"), "outcome unknown: connection reset");
