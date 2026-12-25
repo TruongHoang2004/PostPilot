@@ -178,7 +178,7 @@ func commentList(desc string) map[string]any {
 
 // platformOptions describes what only one platform knows about a post. The fields are named in one place for every tool.
 func platformOptions(desc string) map[string]any {
-	return object(desc + " An object per platform id (list_channels shows the platform of a channel). YOUTUBE needs title (one line, max 100 characters), privacy (public, unlisted or private) and made_for_kids (true or false, a legal statement of the author); synthetic_media (true if realistic scenes were made or altered with AI) is optional. FACEBOOK takes none. ASK THE USER for these values; never choose them yourself.")
+	return object(desc + " An object per platform id (list_channels shows the platform of a channel). YOUTUBE needs title (one line, max 100 characters), privacy (public, unlisted or private) and made_for_kids (true or false, a legal statement of the author); synthetic_media (true if realistic scenes were made or altered with AI) is optional. TIKTOK needs none (its only field, mode, is always inbox). FACEBOOK takes none. ASK THE USER for these values; never choose them yourself.")
 }
 
 func postFields() map[string]any {
@@ -208,7 +208,7 @@ func allTools() []Tool {
 			method: http.MethodGet, path: "/api/v1/channel-groups"},
 		{Name: "get_stats", Description: "Workspace publishing statistics (counts by status).",
 			method: http.MethodGet, path: "/api/v1/stats"},
-		{Name: "list_posts", Description: "List posts. Filter by status (DRAFT, SCHEDULED, PENDING_APPROVAL, REJECTED, QUEUED, PROCESSING, AWAITING_PLATFORM, FAILED, PUBLISHED, CANCELLED or ALL), channel, batch and a [from, to) window on scheduled_at (RFC3339). Limit default 50, max 500. AWAITING_PLATFORM means the platform has the post and is still processing it; PostPilot keeps asking for up to 24 hours. publication_unconfirmed=true means the post may already be public although it is not PUBLISHED: check the channel before anything else. publication_state=NOT_CONFIRMED means the platform never confirmed it: a person decides whether to ask it again or to send the post again (publish_now). waiting_until on a FAILED post means its platform takes no further post for now: it has not failed, and PostPilot tries again by itself at that time.",
+		{Name: "list_posts", Description: "List posts. Filter by status (DRAFT, SCHEDULED, PENDING_APPROVAL, REJECTED, QUEUED, PROCESSING, AWAITING_PLATFORM, FAILED, PUBLISHED, CANCELLED or ALL), channel, batch and a [from, to) window on scheduled_at (RFC3339). Limit default 50, max 500. AWAITING_PLATFORM means the platform has the post and is still processing it; PostPilot keeps asking for up to 24 hours. publication_state=HANDED_OVER means the video is in the TikTok inbox of the account and its owner has to post it in the TikTok app: tell the user. publication_unconfirmed=true means the post may already be public although it is not PUBLISHED: check the channel before anything else. publication_state=NOT_CONFIRMED means the platform never confirmed it: a person decides whether to ask it again or to send the post again (publish_now). NOT_POSTED means the video still lies in the TikTok inbox after 24 hours; the same choices apply. waiting_until on a FAILED post means its platform takes no further post for now: it has not failed, and PostPilot tries again by itself at that time.",
 			method: http.MethodGet, path: "/api/v1/posts",
 			query: []string{"status", "channel_id", "batch_id", "from", "to", "limit", "offset"},
 			props: map[string]any{
@@ -234,7 +234,7 @@ func allTools() []Tool {
 
 		// ---- write ----
 		{Name: "create_post", Write: true,
-			Description: "Create a post on one or more channels. With scheduled_at it is scheduled; without it a draft is saved. It cannot publish immediately (use publish_now on the created post). " + mediaTypes + " On a YOUTUBE channel a post is one VIDEO or REEL uploaded to PostPilot; content is its description (max 5000 bytes), and link_url and comments are refused. Editors on approval-required groups land in PENDING_APPROVAL automatically. A post with waiting_until is waiting for its platform: do not create it again.",
+			Description: "Create a post on one or more channels. With scheduled_at it is scheduled; without it a draft is saved. It cannot publish immediately (use publish_now on the created post). " + mediaTypes + " On a YOUTUBE channel a post is one VIDEO or REEL uploaded to PostPilot; content is its description (max 5000 bytes), and link_url and comments are refused. On a TIKTOK channel a post is one VIDEO or REEL uploaded to PostPilot; it goes into the TikTok inbox of the account, where its owner writes the text and posts it, so content is not sent. Editors on approval-required groups land in PENDING_APPROVAL automatically. A post with waiting_until is waiting for its platform: do not create it again.",
 			method:      http.MethodPost, path: "/api/v1/posts", body: []string{"channel_id", "channel_ids", "channel_group_id", "content", "link_url", "media_type", "media_urls", "comments", "scheduled_at", "max_retries", "submit_for_approval", "platform_options"},
 			props: postFields()},
 		{Name: "update_post", Write: true,
@@ -248,7 +248,7 @@ func allTools() []Tool {
 				"platform_options": platformOptions("New options; they replace all options of the post, leave them out to keep them."),
 			}, required: []string{"id"}},
 		{Name: "cancel_post", Write: true,
-			Description: "Cancel a DRAFT, SCHEDULED, QUEUED or FAILED post so it will not be published. A post in PROCESSING or AWAITING_PLATFORM is refused. It does not remove anything from the platform: a post with publication_unconfirmed=true may stay public there.",
+			Description: "Cancel a DRAFT, SCHEDULED, QUEUED or FAILED post so it will not be published. A post in PROCESSING or AWAITING_PLATFORM is refused, except a TikTok post in AWAITING_PLATFORM. It does not remove anything from the platform: a post with publication_unconfirmed=true may stay public there, and a video stays in the TikTok inbox.",
 			method:      http.MethodPost, path: "/api/v1/posts/{id}/cancel", pathArgs: []string{"id"},
 			props: idProp("Post id."), required: []string{"id"}},
 		{Name: "unschedule_post", Write: true,
@@ -292,7 +292,7 @@ func allTools() []Tool {
 				"submit_for_approval":  boolean("Send into the approval queue."), "max_retries": integer("Retry budget."),
 			}, required: []string{"id", "scheduled_at"}},
 		{Name: "publish_now", Write: true, confirm: true,
-			Description: "PUBLISH A POST TO ITS PLATFORM RIGHT NOW. This is public and cannot be undone by this server. Only use when the user explicitly asked to publish immediately. With sync=true waits up to 50 seconds for the result; without a result yet, read the post again later instead of publishing again. A post in PROCESSING or AWAITING_PLATFORM is refused: it is already on its way. A post with publication_unconfirmed=true may already be public: it is sent again only with resend=true, after the user has checked the channel and asked for it. While its platform still holds that publication, publishing goes on with it, also without resend. With publication_state=NOT_CONFIRMED, publishing without resend only asks the platform again and sends nothing. An answer with waiting_until means the platform takes no post before that time: tell the user, do not try again before.",
+			Description: "PUBLISH A POST TO ITS PLATFORM RIGHT NOW. This is public and cannot be undone by this server. Only use when the user explicitly asked to publish immediately. With sync=true waits up to 50 seconds for the result; without a result yet, read the post again later instead of publishing again. A post in PROCESSING or AWAITING_PLATFORM is refused: it is already on its way. A post with publication_unconfirmed=true may already be public: it is sent again only with resend=true, after the user has checked the channel and asked for it. While its platform still holds that publication, publishing goes on with it, also without resend. With publication_state=NOT_CONFIRMED or NOT_POSTED, publishing without resend only asks the platform again and sends nothing. An answer with waiting_until means the platform takes no post before that time: tell the user, do not try again before.",
 			method:      http.MethodPost, path: "/api/v1/posts/{id}/publish-now", pathArgs: []string{"id"},
 			query: []string{"sync", "resend"},
 			props: map[string]any{"id": str("Post id."), "sync": boolean("Wait for the publish result."), "resend": boolean("Send again a post that may already be public.")}, required: []string{"id"}},

@@ -41,6 +41,7 @@ PostPilot/
 │   │   ├── registry.go                 # BuildFromConfig: đăng ký mọi adapter nền tảng
 │   │   ├── rest/                       # HTTP client dùng chung cho các adapter mới: không redirect, không lộ địa chỉ trong lỗi
 │   │   ├── youtube/                    # YouTube Data API v3: kết nối kênh, tải video theo phiên; youtubetest = YouTube giả cho test
+│   │   ├── tiktok/                     # TikTok Content Posting API: kết nối tài khoản, gửi video vào hộp thư; tiktoktest = TikTok giả cho test
 │   │   └── facebook/                   # Meta Graph API v20.0 implementing PublisherPort & ConnectorPort
 │   │       ├── adapter.go              # PublisherAdapter (implements domain.PublisherPort)
 │   │       ├── connector.go            # Kết nối Page (implements domain.ConnectorPort)
@@ -316,6 +317,7 @@ stateDiagram-v2
     AWAITING_PLATFORM --> PUBLISHED : Hỏi lại, nền tảng xác nhận bài đã lên
     AWAITING_PLATFORM --> FAILED : Nền tảng báo hỏng, lỗi đáng thử lại
     AWAITING_PLATFORM --> FAILED_PERM : Nền tảng báo hỏng hẳn, hoặc chưa xác nhận sau 24 giờ
+    AWAITING_PLATFORM --> CANCELLED : cancel, chỉ khi chủ tài khoản mới là người đăng (hộp thư TikTok)
     PROCESSING --> FAILED : Lỗi tạm thời (retry_count < max_retries, Backoff 1m/5m/15m)
     FAILED --> QUEUED : Scheduler quét lại khi next_retry_at <= NOW
     PROCESSING --> FAILED_PERM : Lỗi vĩnh viễn (Token Expired) hoặc hết lượt retry (Gửi cảnh báo Telegram)
@@ -334,11 +336,17 @@ stateDiagram-v2
   - `QUEUED` quá 10 phút → đẩy lại job với cùng id.
   - `QUEUED` quá 10 phút và trễ hơn 24 giờ → `FAILED`, có cảnh báo. Chưa gửi gì nên vẫn sửa và đăng lại được. Bài chỉ chờ hỏi lại nền tảng (`NOT_CONFIRMED`) thì vẫn được đẩy lại job.
 - **Chưa rõ kết quả** (`posts.outcome_unknown`, trả ra API là `publication_unconfirmed`). Yêu cầu đăng đã gửi đi nhưng không có câu trả lời rõ ràng, nên bài có thể đã công khai. Hệ thống không tự thử lại; không sửa, đổi lịch hay gỡ lịch được. Người có quyền duyệt kiểm tra trên kênh rồi đăng lại bằng `resend=true`, hoặc huỷ bài.
-- **Nền tảng hoàn tất sau** (TikTok, YouTube). Bài ở `AWAITING_PLATFORM` không sửa, huỷ hay đăng lại được. Vòng hỏi lại ([`internal/worker/polling.go`](../internal/worker/polling.go)) chạy ở worker mỗi 15 giây, tối đa 8 workspace cùng lúc, mỗi lượt tối đa 10 bài hoặc 1 phút:
+- **Nền tảng hoàn tất sau** (TikTok, YouTube). Bài ở `AWAITING_PLATFORM` không sửa hay đăng lại được, và chỉ huỷ được khi chủ tài khoản mới là người đăng. Vòng hỏi lại ([`internal/worker/polling.go`](../internal/worker/polling.go)) chạy ở worker mỗi 15 giây, tối đa 8 workspace cùng lúc, mỗi lượt tối đa 10 bài hoặc 1 phút:
   - `Store.ClaimPoll` giữ bài trong 3 phút (`next_poll_at`), nên hai worker không hỏi cùng một bài và một worker chết tự mất quyền giữ.
   - Hỏi mỗi 30 giây trong 10 phút đầu, mỗi 2 phút đến hết giờ đầu, sau đó mỗi 10 phút. Sau 24 giờ hỏi thêm một lần, rồi chuyển `FAILED`, chưa rõ kết quả.
   - Kênh mất kết nối thì chỉ chờ, không gọi nền tảng; kết nối lại trong 24 giờ thì hỏi tiếp.
 - **Publish handle** (`posts.encrypted_publish_handle`) là mã nhận dạng lần đăng đang mở ở nền tảng, ví dụ `publish_id` hay địa chỉ upload. Còn handle thì mọi lượt sau chỉ hỏi hoặc tiếp tục lần đăng đó, không tạo lần đăng mới, nên `publish-now` không cần `resend=true`. Khi nền tảng không xác nhận sau 24 giờ hoặc từ chối hẳn (`publication_state = NOT_CONFIRMED`), chỉ người có quyền duyệt đi tiếp được: hỏi lại, hoặc `resend=true` để hỏi lại rồi đăng mới nếu vẫn không xác nhận. Nền tảng từng từ chối mà nay xử lý tiếp thì bài về `AWAITING_PLATFORM` với 24 giờ mới. Worker bỏ handle cũ và đánh dấu `outcome_unknown` trong một câu lệnh (`Store.DropPublishHandle`), ngay trước khi mở lần đăng mới. Bị chặn trước lúc đó (kênh mất kết nối, thiếu tệp, đang tạm hoãn) thì bài giữ nguyên. Giá trị của handle là bí mật: worker xoá chúng, và các phần dài của địa chỉ (đường dẫn, tham số), khỏi lỗi, `publish_logs`, log và thông báo.
+- **Chủ tài khoản tự đăng** (hộp thư TikTok, [`internal/worker/handover.go`](../internal/worker/handover.go)). Adapter trả `Pending` kèm `HandedOver` khi nền tảng đang chờ chủ tài khoản.
+  - Worker ghi điều đó vào bài (`Store.MarkPostHandedOver`, `publication_state = HANDED_OVER`), báo Telegram đúng một lần, rồi hỏi tiếp như thường.
+  - Dấu "đã báo" là khoá `.told` trong publish handle. Khoá bắt đầu bằng dấu chấm là của worker: adapter không thấy và không ghi đè được. Telegram không trả lời thì lần hỏi sau báo lại; worker chết giữa lúc báo và lúc ghi dấu thì có thể báo hai lần, không bao giờ mất tin.
+  - Sau 24 giờ mà video vẫn chờ thì bài thành `NOT_POSTED`; các nút và quy tắc như `NOT_CONFIRMED`.
+  - Adapter khai báo `domain.OwnerPublisher`: API dựa vào đó để cho huỷ bài đang chờ (`Store.CancelAwaitingPost`, một câu lệnh có điều kiện). Nếu chủ tài khoản vẫn đăng thì `PUBLISHED` thắng.
+- **Video TikTok** ([`internal/platform/tiktok`](../internal/platform/tiktok)) đi bằng một yêu cầu, và TikTok chỉ cho mã `publish_id` trong câu trả lời. Chỉ những mã lỗi đã liệt kê mới có nghĩa là chưa gửi gì; lỗi 5xx, mã lạ, mất câu trả lời hoặc không lưu được mã đều là chưa rõ kết quả, và chỉ người có quyền duyệt mới gửi video thứ hai được.
 - **Adapter của nền tảng hoàn tất sau** gọi `PublishRequest.SaveHandle` trước yêu cầu đầu tiên có thể làm bài công khai, hoặc ngay sau câu trả lời nếu nền tảng chỉ cho mã ở đó, và dừng khi lưu lỗi. Với `PublishRequest.OnlyAsk` (*Kiểm tra lại*) adapter chỉ hỏi, không gửi phần còn thiếu của một lần tải lên. Kết quả trả về bằng `Pending`, `PublishedWithoutID` hoặc `Dead`; trả `domain.ErrOutcomeUnknown` khi nền tảng không còn biết lần đăng.
 - **Tạm hoãn vì giới hạn của nền tảng** ([`internal/worker/held.go`](../internal/worker/held.go)). Adapter có `HasLimits` báo giới hạn bằng `domain.LimitedError`: phạm vi (kênh, hay cả nền tảng vì mọi workspace dùng chung ứng dụng) và chờ bao lâu. Bài thành `FAILED` với mã 429 và `next_retry_at`, không trừ lượt thử; API tính ra `waiting_until`, studio hiện *Tạm hoãn*, thống kê coi là đã lên lịch.
   - Giờ hết giới hạn nằm trong Redis (`postpilot:hold:channel:<id>`, `postpilot:hold:platform:<nền tảng>`), nên các bài khác cùng phạm vi chờ luôn, không gọi nền tảng. Mất Redis thì bài vẫn được thử và nền tảng tự trả lời.
@@ -347,7 +355,7 @@ stateDiagram-v2
   - Hạn mức dùng chung cho mọi workspace (`domain.SharedQuota`): mỗi workspace chỉ dùng được một phần. Số lượt đã bắt đầu đăng đếm trong `postpilot:share:<nền tảng>:<kỳ>:<workspace>`.
 - **Video YouTube** ([`internal/platform/youtube`](../internal/platform/youtube)) đi trong đúng một phiên tải lên. Địa chỉ phiên được lưu làm publish handle trước byte đầu tiên, và từ đó chỉ dùng phiên này. Phiên luôn trả lời được đã nhận bao nhiêu byte và mã của video khi đã đủ, nên mất mạng, worker chết hay token hết hạn giữa chừng không tạo ra video thứ hai. `PUBLISHED` nghĩa là YouTube đã xử lý xong: trước đó người xem chưa thấy gì.
 - **Hàng đợi tải tệp.** Nền tảng mà worker tự gửi tệp (`SendsFiles`) có hàng đợi riêng `postpilot:queue:upload`: vòng lặp FAST hoặc HEAVY nhận phải job như vậy thì chuyển sang đó, nên video đang tải lên không giữ chỗ của bài Facebook. `posts.queue_tier` không đổi.
-- **Tệp của bài.** Với nền tảng chỉ nhận tệp trong PostPilot (`OwnMediaOnly`), worker tìm tệp theo `public_url` trong đúng workspace trước mỗi lần đăng mới. Tệp bị ghi lại sau khi duyệt thì bài dừng hẳn. Nền tảng mà worker tự gửi tệp (`SendsFiles`) đọc tệp qua `PublishRequest.OpenMedia`, không qua địa chỉ công khai.
+- **Tệp của bài.** Với nền tảng chỉ nhận tệp trong PostPilot (`OwnMediaOnly`), worker tìm tệp theo `public_url` trong đúng workspace trước mỗi lần đăng mới. Tệp bị ghi lại sau khi duyệt thì bài dừng hẳn. Nền tảng mà worker tự gửi tệp (`SendsFiles`) đọc tệp qua `PublishRequest.OpenMedia`, không qua địa chỉ công khai. Nền tảng tự tải tệp (TikTok) nhận địa chỉ từ `PublishRequest.MediaAddress`: ghép từ khoá lưu trữ của tệp và địa chỉ công khai hiện tại, vì bài cũ có thể còn mang địa chỉ cũ, kèm tham số `x-start` mới cho mỗi lần đăng để cache không trả bản cũ của tệp. TikTok tải tệp sau lần kiểm tra cuối của worker, nên khi video tới hộp thư worker xem lại tệp một lần nữa; tệp đã bị ghi lại sau khi duyệt thì tin Telegram có thêm cảnh báo.
 - **Đúng tài khoản.** Tài khoản đứng sau một token có thể đổi sang kênh khác. Với nền tảng khai báo `AccountMoves`, worker hỏi nền tảng token đang dùng kênh nào trước mỗi lần đăng mới. Khác kênh đã kết nối thì không gửi gì bằng token đó và kênh thành `EXPIRED`; chưa ghi được, hoặc kênh vừa được kết nối lại, thì bài thử lại sau. Mọi nghi ngờ khác để cho chính lần đăng trả lời. Bài vượt phần hạn mức của workspace thì dừng trước câu hỏi này.
 - **Adapter** bọc lỗi bằng `domain.NothingPublic` khi chắc chắn chưa có gì công khai (không kết nối được, hoặc lỗi ở bước tải ảnh/video trước yêu cầu đăng). Mọi lỗi không rõ khác sau khi đã gửi được coi là chưa rõ kết quả.
 - **Tắt tiến trình.** Tín hiệu dừng chỉ ngắt các vòng lặp. Lượt đang chạy có thêm 25 giây ở worker (10 giây ở API), sau đó bị ngắt và có 10 giây để ghi kết quả.
@@ -378,7 +386,7 @@ erDiagram
 
     channels {
         uuid id PK
-        varchar platform "FACEBOOK | YOUTUBE | …"
+        varchar platform "FACEBOOK | YOUTUBE | TIKTOK | …"
         varchar external_id "External Platform ID (UK with platform)"
         varchar name
         varchar category

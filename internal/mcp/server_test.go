@@ -272,6 +272,25 @@ func TestToolsExplainWaitingPosts(t *testing.T) {
 	}
 }
 
+// An assistant has to know that a person posts the video on TikTok, and that such a post can still be cancelled.
+func TestToolsExplainTikTok(t *testing.T) {
+	words := map[string][]string{
+		"list_posts":  {"publication_state=HANDED_OVER", "TikTok inbox", "tell the user"},
+		"cancel_post": {"except a TikTok post in AWAITING_PLATFORM", "a video stays in the TikTok inbox"},
+	}
+	for _, tool := range allTools() {
+		for _, w := range words[tool.Name] {
+			if !strings.Contains(tool.Description, w) {
+				t.Errorf("%s does not say %q", tool.Name, w)
+			}
+		}
+		delete(words, tool.Name)
+	}
+	if len(words) != 0 {
+		t.Errorf("no tools %v", words)
+	}
+}
+
 // Options of single platforms pass through every tool that writes the content of posts, and every one of these tools
 // tells its client to ask the user.
 func TestToolsPassPlatformOptions(t *testing.T) {

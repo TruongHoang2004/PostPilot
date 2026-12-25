@@ -72,6 +72,7 @@ PostPilot/
     │   ├── registry.go                # Đăng ký mọi adapter nền tảng (BuildFromConfig)
     │   ├── rest/                      # HTTP client dùng chung cho các adapter mới
     │   ├── youtube/                   # YouTube Platform Adapter (YouTube Data API v3)
+    │   ├── tiktok/                    # TikTok Platform Adapter (Content Posting API, gửi vào hộp thư)
     │   └── facebook/                  # Facebook Platform Adapter
     │       ├── adapter.go             # PublisherAdapter cầu nối giữa Core Domain và Meta Graph API
     │       ├── client.go              # HTTP Client gọi Meta Graph API v20.0 & đọc Header X-Page-Usage

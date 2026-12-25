@@ -36,10 +36,11 @@ Liệt kê các nền tảng server này đăng bài được và khả năng c�
 ```json
 {"platforms": [
   {"platform": "FACEBOOK", "display_name": "Facebook", "account_noun": "Page", "media_types": ["NONE", "LINK", "IMAGE", "ALBUM", "VIDEO", "REEL"], "comments": true},
-  {"platform": "YOUTUBE", "display_name": "YouTube", "account_noun": "Kênh", "media_types": ["VIDEO", "REEL"], "comments": false, "own_media_only": true}
+  {"platform": "YOUTUBE", "display_name": "YouTube", "account_noun": "Kênh", "media_types": ["VIDEO", "REEL"], "comments": false, "own_media_only": true},
+  {"platform": "TIKTOK", "display_name": "TikTok", "account_noun": "Tài khoản", "media_types": ["VIDEO", "REEL"], "comments": false, "own_media_only": true}
 ]}
 ```
-YouTube chỉ có khi server được cấu hình ứng dụng Google (xem mục *YouTube* trong [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md)).
+YouTube và TikTok chỉ có khi server được cấu hình ứng dụng của nền tảng đó (xem mục *YouTube* và *TikTok* trong [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md)).
 
 `own_media_only: true` (chỉ có khi đúng) nghĩa là nền tảng chỉ nhận tệp đã tải lên PostPilot: mọi `media_urls` phải là `public_url` của một tệp trong workspace, nếu không server trả `400`.
 
@@ -102,7 +103,7 @@ curl -X POST http://localhost:8080/api/v1/auth/facebook/exchange-token \
 ```
 
 ### `GET /api/v1/auth/{platform}/login` & `GET /api/v1/auth/{platform}/callback`
-Kết nối tài khoản của một nền tảng qua OAuth2. `{platform}` là mã nền tảng viết thường; hiện có `facebook` (đồng bộ toàn bộ Fanpage vào bảng `channels`) và `youtube` (mỗi lần một kênh, là kênh được chọn trên trang của Google). Nền tảng chưa hỗ trợ trả `404 {"error":"unknown platform"}`.
+Kết nối tài khoản của một nền tảng qua OAuth2. `{platform}` là mã nền tảng viết thường; hiện có `facebook` (đồng bộ toàn bộ Fanpage vào bảng `channels`), `youtube` (mỗi lần một kênh, là kênh được chọn trên trang của Google) và `tiktok` (mỗi lần một tài khoản). Nền tảng chưa hỗ trợ trả `404 {"error":"unknown platform"}`.
 - `login` cần quyền OWNER/ADMIN, trả `oauth_login_url` và đặt cookie gắn lần kết nối với trình duyệt.
 - `callback` là đường dẫn công khai mà nền tảng chuyển trình duyệt về; nó kiểm tra cookie, state đã ký (đúng nền tảng, đúng mục đích), state chỉ dùng một lần và quyền của người dùng. Callback của Facebook (`/api/v1/auth/facebook/callback`) cũng phục vụ đăng nhập và liên kết tài khoản Facebook.
 
@@ -136,6 +137,8 @@ Một object có khoá là mã nền tảng (viết hoa). `POST /api/v1/posts`, 
 | `synthetic_media` | `true` khi video có cảnh giống thật do AI tạo hoặc đã chỉnh sửa. Không gửi là `false` |
 
 Với YouTube, `content` là phần mô tả: có thể để trống, tối đa 5000 byte, không có `<` `>`. Bài cần đúng một video đã tải lên PostPilot và không có `link_url`.
+
+`TIKTOK` chỉ có `mode`, và `mode` chỉ nhận `"inbox"`; không gửi thì server tự điền. Video vào hộp thư TikTok của tài khoản, rồi chủ tài khoản viết nội dung và đăng trong app TikTok. Vì vậy `content` chỉ nằm lại trong PostPilot. Bài cần đúng một video đã tải lên PostPilot và không có `link_url`.
 
 - Bài gửi tới nhiều nền tảng: mỗi bài chỉ giữ tuỳ chọn của nền tảng mình.
 - `400` và không ghi gì: nền tảng không hỗ trợ hoặc không có tuỳ chọn, trường lạ, giá trị sai, hoặc bài thiếu trường bắt buộc của một kênh đích. Tối đa 16 KiB mỗi nền tảng.
@@ -217,7 +220,11 @@ Xem chi tiết bài viết (`post`) và toàn bộ lịch sử `publish_logs` (`
 
 `post.publication_state = "NOT_CONFIRMED"` nghĩa là nền tảng đang giữ lần đăng nhưng sau 24 giờ vẫn chưa xác nhận, hoặc từ chối trả lời. PostPilot không tự làm gì nữa: người có quyền duyệt cho hỏi lại (`publish-now`, bài giữ nguyên `scheduled_at`) hoặc đăng lại (`publish-now?resend=true`).
 
-`post.status = "AWAITING_PLATFORM"` nghĩa là nền tảng đã nhận đủ và còn đang xử lý. PostPilot tự hỏi lại tối đa 24 giờ. Trong lúc đó bài không sửa, gỡ lịch, huỷ hay đăng lại được (`409`).
+`post.status = "AWAITING_PLATFORM"` nghĩa là nền tảng đã nhận đủ và còn đang xử lý. PostPilot tự hỏi lại tối đa 24 giờ. Trong lúc đó bài không sửa, gỡ lịch, huỷ hay đăng lại được (`409`); riêng bài TikTok thì huỷ được.
+
+Bài TikTok còn hai giá trị `publication_state`:
+- `"HANDED_OVER"` (bài `AWAITING_PLATFORM`): video đã vào hộp thư TikTok, chờ chủ tài khoản đăng trong app. Đăng xong thì bài thành `PUBLISHED`.
+- `"NOT_POSTED"` (bài `FAILED`): sau 24 giờ video vẫn nằm trong hộp thư. Làm tiếp như `NOT_CONFIRMED`; đăng lại thì trong hộp thư có thêm một video nữa.
 
 `post.waiting_until` chỉ có ở bài `FAILED` đang chờ vì nền tảng tạm không nhận thêm bài (hết hạn mức, kênh chạm giới hạn). Bài chưa hỏng: PostPilot tự thử lại vào giờ đó và không trừ lượt thử. Sửa và đổi lịch được như bài `FAILED`, trừ khi `publication_unconfirmed = true`; lúc nào cũng huỷ được. Lần thử kế tiếp muộn hơn 24 giờ kể từ giờ hẹn (hoặc giờ duyệt nếu muộn hơn) thì bài hỏng hẳn ngay, có cảnh báo.
 ```bash
@@ -225,7 +232,7 @@ curl -s http://localhost:8080/api/v1/posts/<POST_UUID>
 ```
 
 ### `POST /api/v1/posts/{id}/publish-now?sync=true`
-Đăng bài `SCHEDULED` hoặc `FAILED` ngay. Mặc định bài vào hàng đợi (`202`). `?sync=true` chờ kết quả tối đa 50 giây; hết thời gian hoặc client ngắt kết nối thì lượt đăng vẫn chạy tiếp. `&resend=true` xác nhận đăng lại một bài chưa rõ kết quả (chỉ người có quyền duyệt); mỗi lần gửi lại được ghi vào audit log (`POST_RESEND`). Bài `NOT_CONFIRMED`: không có `resend=true` thì PostPilot chỉ hỏi nền tảng về lần đăng cũ. Có thì PostPilot cũng hỏi trước, nền tảng vẫn không xác nhận mới bỏ lần đăng cũ và đăng mới; việc này luôn qua hàng đợi (`202`). Nền tảng từng từ chối mà nay đang xử lý tiếp lần đăng cũ thì bài về `AWAITING_PLATFORM`, không đăng mới.
+Đăng bài `SCHEDULED` hoặc `FAILED` ngay. Mặc định bài vào hàng đợi (`202`). `?sync=true` chờ kết quả tối đa 50 giây; hết thời gian hoặc client ngắt kết nối thì lượt đăng vẫn chạy tiếp. `&resend=true` xác nhận đăng lại một bài chưa rõ kết quả (chỉ người có quyền duyệt); mỗi lần gửi lại được ghi vào audit log (`POST_RESEND`). Bài `NOT_CONFIRMED` hoặc `NOT_POSTED`: không có `resend=true` thì PostPilot chỉ hỏi nền tảng về lần đăng cũ. Có thì PostPilot cũng hỏi trước, nền tảng vẫn không xác nhận mới bỏ lần đăng cũ và đăng mới; việc này luôn qua hàng đợi (`202`). Nền tảng từng từ chối mà nay đang xử lý tiếp lần đăng cũ thì bài về `AWAITING_PLATFORM`, không đăng mới.
 
 | Mã | Khi nào |
 | --- | --- |
@@ -241,7 +248,7 @@ curl -X POST "http://localhost:8080/api/v1/posts/<POST_UUID>/publish-now?sync=tr
 ```
 
 ### `POST /api/v1/posts/{id}/cancel`
-Hủy lịch đăng của một bài viết đang ở trạng thái `DRAFT`, `PENDING_APPROVAL`, `REJECTED`, `SCHEDULED`, `QUEUED` hoặc `FAILED` (kiểm tra bất biến domain `Post.CanCancel()`). Bài `PROCESSING` và `AWAITING_PLATFORM` không huỷ được (`409`). Huỷ không gỡ bài đã công khai trên nền tảng. Mỗi lần huỷ được ghi vào audit log (`POST_CANCEL`, kèm trạng thái cũ và `publication_unconfirmed`).
+Hủy lịch đăng của một bài viết đang ở trạng thái `DRAFT`, `PENDING_APPROVAL`, `REJECTED`, `SCHEDULED`, `QUEUED` hoặc `FAILED` (kiểm tra bất biến domain `Post.CanCancel()`). Bài `PROCESSING` và `AWAITING_PLATFORM` không huỷ được (`409`), trừ bài TikTok đang `AWAITING_PLATFORM`: chủ tài khoản chưa đăng thì chưa có gì công khai. Huỷ không gỡ bài đã công khai trên nền tảng, cũng không lấy lại video đã vào hộp thư TikTok; nếu video đó được đăng ngay lúc huỷ thì bài vẫn thành `PUBLISHED`. Mỗi lần huỷ được ghi vào audit log (`POST_CANCEL`, kèm trạng thái cũ và `publication_unconfirmed`).
 ```bash
 curl -X POST http://localhost:8080/api/v1/posts/<POST_UUID>/cancel
 ```

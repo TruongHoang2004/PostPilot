@@ -50,6 +50,9 @@ services:
       YOUTUBE_REDIRECT_URI: ${YOUTUBE_REDIRECT_URI:-}
       YOUTUBE_UPLOADS_PER_WORKSPACE: ${YOUTUBE_UPLOADS_PER_WORKSPACE:-}
       YOUTUBE_MAX_VIDEO_MB: ${YOUTUBE_MAX_VIDEO_MB:-}
+      TIKTOK_CLIENT_KEY: ${TIKTOK_CLIENT_KEY:-}
+      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
+      TIKTOK_REDIRECT_URI: ${TIKTOK_REDIRECT_URI:-}
       FRONTEND_URL: ${FRONTEND_URL:-https://postpilot.hexta.org}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
@@ -84,11 +87,13 @@ services:
       FB_GRAPH_VERSION: ${FB_GRAPH_VERSION:-v20.0}
       FB_APP_ID: ${FB_APP_ID:-}
       FB_APP_SECRET: ${FB_APP_SECRET:-}
-      # The YouTube settings of the API: the worker renews the access of the channels and sends the videos.
+      # The YouTube and TikTok settings of the API: the worker renews the access of the channels and sends the videos.
       YOUTUBE_CLIENT_ID: ${YOUTUBE_CLIENT_ID:-}
       YOUTUBE_CLIENT_SECRET: ${YOUTUBE_CLIENT_SECRET:-}
       YOUTUBE_UPLOADS_PER_WORKSPACE: ${YOUTUBE_UPLOADS_PER_WORKSPACE:-}
       YOUTUBE_MAX_VIDEO_MB: ${YOUTUBE_MAX_VIDEO_MB:-}
+      TIKTOK_CLIENT_KEY: ${TIKTOK_CLIENT_KEY:-}
+      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
       S3_ENDPOINT: http://minio:9000
       S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL}
       S3_REGION: us-east-1

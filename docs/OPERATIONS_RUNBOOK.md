@@ -80,6 +80,7 @@ Worker tự phục hồi mỗi phút, không cần sửa tay trong database:
 | `PROCESSING`, tiến trình đăng đã chết | 5 phút | `FAILED`, chưa rõ kết quả, cảnh báo "Chưa rõ đã đăng hay chưa" |
 | `PROCESSING`, tiến trình đăng đã chết, nền tảng đang giữ lần đăng (có publish handle) | 5 phút | Hẹn thử lại và tiếp tục đúng lần đăng đó, không cảnh báo; hết lượt thử thì như dòng trên. Nếu đó là lượt *Kiểm tra lại* hoặc *Đăng lại* mới hỏi nền tảng thì không hẹn gì, bài giữ nguyên như trước khi bấm, có cảnh báo |
 | `AWAITING_PLATFORM`, nền tảng chưa xong | 24 giờ | `FAILED`, chưa rõ kết quả, cảnh báo "chưa xác nhận sau 24 giờ" |
+| `AWAITING_PLATFORM`, video chờ trong hộp thư TikTok | 24 giờ | `FAILED`, cảnh báo "Chưa đăng trong app TikTok" |
 | `QUEUED`, job bị mất | 10 phút | Đẩy lại job |
 | `QUEUED`, trễ hơn 24 giờ | 10 phút | `FAILED`, cảnh báo ở khâu "Hàng đợi"; chưa gửi gì, có thể đăng lại. Bài chỉ đang chờ hỏi lại nền tảng thì được đẩy lại job |
 
@@ -208,18 +209,66 @@ Làm một lần sau khi bật, với một kênh thử:
 8. Ít nhất một ngày sau khi kết nối, xoá kênh trong PostPilot: PostPilot phải biến mất khỏi [trang bảo mật của Google](https://security.google.com/settings/security/permissions), và kênh thứ hai của cùng tài khoản vẫn phải đăng được.
 9. Kết nối lại chính tài khoản vừa xoá ngay sau đó; một giờ sau bấm *Kiểm tra*: kênh phải còn dùng được.
 
+## TikTok
+
+TikTok bật khi cả API và worker có `TIKTOK_CLIENT_KEY` và `TIKTOK_CLIENT_SECRET`. Chỉ điền một trong hai biến, hoặc cấu hình sai, thì log của tiến trình đó có dòng `TikTok is left out`; các nền tảng khác vẫn chạy. Hai tiến trình phải ghi cùng các nền tảng ở dòng `registered publishing platforms`.
+
+| Biến | Tiến trình | Giá trị |
+| --- | --- | --- |
+| `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` | API, worker | Ứng dụng TikTok của PostPilot |
+| `TIKTOK_REDIRECT_URI` | API | `https://postpilot.hexta.org/api/v1/auth/tiktok/callback`, giống hệt địa chỉ khai ở TikTok |
+
+PostPilot gửi video vào **hộp thư TikTok** của tài khoản. Người giữ điện thoại mở app TikTok, viết nội dung rồi đăng. Khi video tới nơi, Telegram báo *Đã gửi vào hộp thư TikTok*; đăng xong thì bài trong PostPilot thành *Đã đăng*. Nội dung viết trong PostPilot không sang TikTok.
+
+### Đăng ký ứng dụng TikTok
+
+1. Tạo ứng dụng ở [TikTok for Developers](https://developers.tiktok.com/), thêm sản phẩm *Login Kit* và *Content Posting API*.
+2. Xin hai scope `user.info.basic` và `video.upload`.
+3. Khai redirect URI ở bảng trên: phải là `https`, không có tham số.
+4. Xác minh tên miền của `R2_PUBLIC_BASE_URL`, vì TikTok tự tải video từ đó. Phải là tên miền riêng, không dùng được `r2.dev`, và không được chuyển hướng. Cache trước tên miền này phải phân biệt tham số của địa chỉ (`x-start`, `x-visit`), như mặc định của Cloudflare; nếu không, người duyệt và TikTok có thể nhận bản cũ của một tệp đã tải lên lại.
+5. Điền biến môi trường rồi khởi động lại API và worker.
+6. Nếu chưa từng bật YouTube: xoá các quyền đã cấp cho ứng dụng MCP trước khi kết nối tài khoản đầu tiên, bằng lệnh ở phần YouTube.
+
+### PostPilot báo gì, làm gì
+
+| Báo | Nghĩa là | Làm gì |
+| --- | --- | --- |
+| PostPilot chưa cấu hình TIKTOK (trong studio: *no publisher adapter registered for platform TIKTOK*) | Worker thiếu hai biến ở trên, còn API thì có | Điền biến cho worker, khởi động lại, rồi bấm *Thử lại ngay* từng bài |
+| Chưa đăng trong app TikTok | Sau 24 giờ video vẫn nằm trong hộp thư | Mở app TikTok để đăng rồi bấm *Kiểm tra lại*, hoặc huỷ bài |
+| Tệp bị thay sau khi duyệt, xem lại video trước khi đăng (hoặc *đã đăng*) | Có người ghi lại tệp sau khi duyệt; PostPilot không biết TikTok đã lấy tệp nào | Người duyệt xem video ngay trong app TikTok; không đúng video đã duyệt thì xoá trong app, rồi tạo bài mới với tệp tải lên lại. Đừng so với bài trong PostPilot: ở đó đã là tệp mới |
+| đã có 5 video chờ đăng trong app TikTok | TikTok nhận tối đa 5 video chưa đăng trong 24 giờ | Đăng bớt trong app; PostPilot tự thử lại |
+| TikTok chưa xác minh tên miền chứa video của PostPilot | Thiếu bước 4 ở trên, hoặc vừa đổi `R2_PUBLIC_BASE_URL` | Xác minh tên miền, rồi bấm *Thử lại ngay* từng bài |
+| TikTok không tải được video từ PostPilot | TikTok không mở được địa chỉ của tệp | Mở thử địa chỉ từ ngoài mạng; phải trả tệp ngay, không chuyển hướng. PostPilot tự thử lại, tối đa 3 lần |
+| Tài khoản thiếu quyền, cần kết nối lại TikTok | Người kết nối tắt một quyền | Kết nối lại, giữ mọi quyền |
+| TikTok đang cấm tài khoản đăng bài | TikTok phạt tài khoản | Xem thông báo trong app TikTok |
+| đã huỷ trong app TikTok | Người giữ điện thoại xoá video khỏi hộp thư | Bấm *Thử lại ngay* nếu muốn gửi lại |
+
+Huỷ hay xoá một bài đang chờ trong PostPilot không lấy lại video đã nằm trong hộp thư TikTok, và từ đó không có tin nhắn nào nữa, kể cả khi tệp đã bị thay. Đừng đăng video đó, xoá nó trong app.
+
+### Kiểm tra với tài khoản thật
+
+Làm một lần sau khi bật, với một tài khoản thử:
+
+1. Kết nối tài khoản.
+2. Gửi một video: video có trong hộp thư TikTok, Telegram có tin báo.
+3. Đăng video đó trong app, chờ PostPilot hiện *Đã đăng*.
+4. Gửi một video khác rồi huỷ bài trong PostPilot: trạng thái là *Đã hủy* và không có thêm tin nào.
+5. Gửi sáu video trong một ngày mà không đăng: bài thứ sáu phải *Tạm hoãn* với lý do *đã có 5 video chờ đăng*.
+6. Để qua 2 giờ rồi gửi thêm một video: token cũ đã hết hạn, bài vẫn phải đi.
+7. Xoá tài khoản trong PostPilot: PostPilot phải biến mất khỏi danh sách ứng dụng được cấp quyền trong app TikTok.
+
 ## Triển khai & rollback các migration 000015 đến 000017, 000019 và 000020
 
 Các migration này chỉ thêm cột có giá trị mặc định và một index, không đọc và không đổi dữ liệu có sẵn. Từ 000016, mỗi migration chờ khoá tối đa 5 giây; bảng đang bận thì nó dừng mà không đổi gì, chạy lại là được.
 
 **Triển khai**: chạy `migrate`, dừng worker cũ, rồi khởi động `api` và worker mới. Không chạy hai phiên bản worker cùng lúc: bản cũ không kiểm tra `publish_run`.
 
-**Rollback** chỉ đổi image và giữ nguyên schema: bản cũ chạy được khi có thêm các cột này. Đừng chạy `migrate down`: mất refresh token, tuỳ chọn YouTube của bài và thông tin bài nào có thể đã công khai. Bản cũ không tự phục hồi bài kẹt, không biết bài nào có thể đã công khai và không đăng được YouTube, nên làm đủ các bước theo thứ tự:
+**Rollback** chỉ đổi image và giữ nguyên schema: bản cũ chạy được khi có thêm các cột này. Đừng chạy `migrate down`: mất refresh token, tuỳ chọn YouTube và TikTok của bài và thông tin bài nào có thể đã công khai. Bản cũ không tự phục hồi bài kẹt, không biết bài nào có thể đã công khai và không đăng được YouTube hay TikTok, nên làm đủ các bước theo thứ tự:
 
-1. Gỡ lịch hoặc huỷ các bài YouTube đang chờ. Bản cũ sẽ báo hỏng từng bài khi tới giờ:
+1. Gỡ lịch hoặc huỷ các bài YouTube và TikTok đang chờ. Bản cũ sẽ báo hỏng từng bài khi tới giờ:
    ```sql
    SELECT p.id, p.status, p.scheduled_at FROM posts p JOIN channels c ON c.id = p.channel_id
-   WHERE c.platform = 'YOUTUBE' AND (p.status IN ('SCHEDULED', 'QUEUED') OR (p.status = 'FAILED' AND p.next_retry_at IS NOT NULL));
+   WHERE c.platform IN ('YOUTUBE', 'TIKTOK') AND (p.status = 'AWAITING_PLATFORM' AND c.platform = 'TIKTOK' OR p.status IN ('SCHEDULED', 'QUEUED') OR (p.status = 'FAILED' AND p.next_retry_at IS NOT NULL));
    ```
 2. Dừng `api` và mọi worker.
 3. Kết thúc các lần đăng dở. Bản cũ hoặc không bao giờ lấy lại chúng, hoặc sẽ đăng lại từ đầu:
