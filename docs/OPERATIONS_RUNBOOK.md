@@ -208,6 +208,7 @@ Làm một lần sau khi bật, với một kênh thử:
 7. Đặt kênh mặc định khác cho tài khoản Google, bấm kiểm tra token: kênh phải thành *Hết hạn*.
 8. Ít nhất một ngày sau khi kết nối, xoá kênh trong PostPilot: PostPilot phải biến mất khỏi [trang bảo mật của Google](https://security.google.com/settings/security/permissions), và kênh thứ hai của cùng tài khoản vẫn phải đăng được.
 9. Kết nối lại chính tài khoản vừa xoá ngay sau đó; một giờ sau bấm *Kiểm tra*: kênh phải còn dùng được.
+10. Tải một video nhỏ lên bằng `upload_url` của `POST /api/v1/media/presign`, thêm header `Content-Encoding: gzip`, rồi đăng một bài dùng tệp đó: bài phải dừng với *chưa đọc được tệp của bài*, và log của worker có `stored with a Content-Encoding`. Nếu bài vẫn được gửi đi thì kho không báo header này, và PostPilot chưa chặn được những tệp như vậy.
 
 ## TikTok
 
@@ -256,6 +257,7 @@ Làm một lần sau khi bật, với một tài khoản thử:
 5. Gửi sáu video trong một ngày mà không đăng: bài thứ sáu phải *Tạm hoãn* với lý do *đã có 5 video chờ đăng*.
 6. Để qua 2 giờ rồi gửi thêm một video: token cũ đã hết hạn, bài vẫn phải đi.
 7. Xoá tài khoản trong PostPilot: PostPilot phải biến mất khỏi danh sách ứng dụng được cấp quyền trong app TikTok.
+8. Nếu chưa làm với YouTube: bước 10 ở phần YouTube, với một bài TikTok.
 
 ## Triển khai & rollback các migration 000015 đến 000017, 000019 và 000020
 

@@ -203,17 +203,20 @@ func TestStat(t *testing.T) {
 	if _, err := service.Stat(t.Context(), "uploads/none.mp4"); !errors.Is(err, domain.ErrMediaNotFound) {
 		t.Fatalf("got %v", err)
 	}
-	for length, size := range map[string]int64{"10": 10, "": -1} { // a storage may leave the length out for such a file
+	for _, tc := range []struct {
+		encoding, length string
+		size             int64
+	}{{"gzip", "10", 10}, {"br", "", -1}} { // every encoding counts; a storage may leave the length out for such a file
 		bucket.answer = func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Encoding", tc.encoding)
 			w.Header().Set("ETag", `"1"`)
 			w.Header().Set("Last-Modified", written.Format(http.TimeFormat))
-			if length != "" {
-				w.Header().Set("Content-Length", length)
+			if tc.length != "" {
+				w.Header().Set("Content-Length", tc.length)
 			}
 		}
-		if info, err := service.Stat(t.Context(), "uploads/secret-name.mp4"); err != nil || info != (domain.MediaInfo{Size: size, Modified: written, Version: `"1"`, Encoded: true}) {
-			t.Errorf("stored encoded, length %q: %+v, %v", length, info, err)
+		if info, err := service.Stat(t.Context(), "uploads/secret-name.mp4"); err != nil || info != (domain.MediaInfo{Size: tc.size, Modified: written, Version: `"1"`, Encoded: true}) {
+			t.Errorf("stored as %s, length %q: %+v, %v", tc.encoding, tc.length, info, err)
 		}
 	}
 	for name, answer := range map[string]http.HandlerFunc{

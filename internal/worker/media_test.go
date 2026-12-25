@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -151,6 +152,8 @@ func TestMediaThatIsNotPublished(t *testing.T) {
 		calls++
 		return nil, errors.New("must not be called")
 	})
+	logs := &strings.Builder{}
+	f.logger = slog.New(slog.NewTextHandler(logs, nil))
 	approved := func(ago time.Duration) func(*domain.Post) {
 		return func(p *domain.Post) {
 			at := time.Now().Add(-ago)
@@ -183,9 +186,14 @@ func TestMediaThatIsNotPublished(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f.texts = nil
+			logs.Reset()
 			post := f.postIn(t, domain.PostStatusScheduled, 0, tc.post)
 			if err := f.publishClip(t, tc.storage, post); !errors.Is(err, tc.want) {
 				t.Fatalf("got %v", err)
+			}
+			// The post says the same as for a storage that is down; only the log names the header (docs/OPERATIONS_RUNBOOK.md).
+			if named := strings.Contains(logs.String(), "stored with a Content-Encoding"); named != (name == "stored encoded") {
+				t.Errorf("log names the header: %t\n%s", named, logs)
 			}
 			want := attempt{status: "FAILED", message: tc.reason + " (" + tc.want.Error() + ")"}
 			if tc.want == errMediaUnread { // tried again
