@@ -160,6 +160,8 @@ Trên k3s, API và worker cùng đọc secret `postpilot-env`. Thêm biến: ch�
 6. Nếu chưa từng bật TikTok: xoá các quyền đã cấp cho ứng dụng MCP, bằng lệnh bên dưới.
 7. Điền biến môi trường rồi khởi động lại API và worker.
 
+**Chưa làm bước 7 khi ai cũng tạo được tài khoản PostPilot.** Tên kênh và link video của mọi workspace đi vào một cuộc trò chuyện Telegram (`TELEGRAM_CHAT_ID`), mà [chính sách của Google](https://developers.google.com/terms/api-services-user-data-policy) chỉ cho người khác xem dữ liệu đó khi chủ kênh đồng ý. Có hai cách, code hiện chưa có cách nào: chặn người lạ tạo tài khoản, cả ở form lẫn khi đăng nhập bằng Facebook, và kiểm tra các tài khoản đã có; hoặc bỏ tên và link khỏi thông báo về YouTube.
+
 Khi Google chưa xác minh ứng dụng, người kết nối thấy cảnh báo của Google và tối đa 100 người kết nối được, tính suốt đời project. Video vẫn đăng công khai được: từ 02/11/2026 YouTube [không còn khoá video](https://developers.google.com/youtube/v3/revision_history) của ứng dụng chưa qua kiểm tra.
 
 Người từng cho một ứng dụng MCP truy cập là đồng ý khi PostPilot chỉ có Fanpage; quyền đó cũng dùng được cho kênh YouTube. Muốn mọi người đọc lại trang đồng ý và quyết định lại thì xoá các quyền đã cấp, một lần: sau khi bản này đã chạy và ngay trước khi điền biến môi trường của nền tảng đầu tiên. Ứng dụng MCP sẽ hỏi đăng nhập lại:
