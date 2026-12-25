@@ -313,6 +313,19 @@ func TestAnAccountOfAnotherWorkspaceLeavesNothing(t *testing.T) {
 	}
 }
 
+// A channel without its connection would have nobody to ask when its access ends.
+func TestNoChannelWithoutItsConnection(t *testing.T) {
+	f := newExpiringFixture(t)
+	f.s.store = connectFailStore{f.s.store, "connection"}
+	f.plat.grant = domain.ConnectGrant{AccessToken: "a1", RefreshToken: "r1", ExpiresAt: time.Now().Add(time.Hour)}
+	f.plat.accounts = []string{"s1", "s2"}
+	wantRedirect(t, f.finish(t, "testplat", "code=c1", f.begin(t)),
+		connectFailure("cannot record the TestPlat connection; retry after storage is available"))
+	if got := f.channels(t); len(got) != 0 {
+		t.Fatalf("stored: %+v", got)
+	}
+}
+
 func TestFacebookChannelsHaveNoRefreshCredential(t *testing.T) {
 	f := newConnectFixture(t, &connectGraph{})
 	if rec := f.exchange(t, "OWNER", `{"short_lived_user_token":"x"}`); rec.Code != http.StatusOK {

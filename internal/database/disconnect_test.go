@@ -341,8 +341,10 @@ func TestRenameChannel(t *testing.T) {
 func TestRenameChannelRenamesItsConnection(t *testing.T) {
 	onBothStores(t, func(t *testing.T, e *credEnv) {
 		own, shared := e.connect("", cred{access: "a", refresh: "r"}), e.connect("", cred{access: "b", refresh: "s"})
+		untouched := e.connect("", cred{access: "c", refresh: "t"})
 		e.connectedBy(own, own.ExternalID)
 		e.connectedBy(shared, "person")
+		e.connectedBy(untouched, untouched.ExternalID)
 		foreign, _ := e.workspace()
 		if err := e.store.RenameChannel(foreign, own.ID, "Foreign"); err == nil {
 			t.Fatal("another workspace must not touch the channel")
@@ -357,9 +359,9 @@ func TestRenameChannelRenamesItsConnection(t *testing.T) {
 			for _, c := range all {
 				name[c.AccountID] = c.AccountName
 			}
-			return name[own.ExternalID] + ", " + name["person"]
+			return name[own.ExternalID] + ", " + name["person"] + ", " + name[untouched.ExternalID]
 		}
-		if got := names(); got != "Account, Account" {
+		if got := names(); got != "Account, Account, Account" {
 			t.Fatalf("before: %s", got)
 		}
 		for _, ch := range []*domain.Channel{own, shared} {
@@ -367,7 +369,7 @@ func TestRenameChannelRenamesItsConnection(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if got := names(); got != "Tên mới, Account" {
+		if got := names(); got != "Tên mới, Account, Account" {
 			t.Fatalf("after: %s", got)
 		}
 	})
