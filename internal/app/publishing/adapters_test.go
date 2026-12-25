@@ -8,6 +8,7 @@ import (
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 	"github.com/TruongHoang2004/PostPilot/internal/platform"
 	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
+	"github.com/TruongHoang2004/PostPilot/internal/platform/tiktok"
 	"github.com/TruongHoang2004/PostPilot/internal/platform/youtube"
 )
 
@@ -18,7 +19,11 @@ func TestPostsWithTheRealAdapters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry, err := platform.NewRegistry(platform.Deps{Facebook: facebook.NewClient("https://graph.invalid", "v0"), YouTube: tube})
+	tok, err := tiktok.New("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := platform.NewRegistry(platform.Deps{Facebook: facebook.NewClient("https://graph.invalid", "v0"), YouTube: tube, TikTok: tok})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,6 +35,8 @@ func TestPostsWithTheRealAdapters(t *testing.T) {
 	}{
 		domain.PlatformYouTube: {opts("YOUTUBE", `{"title":" Món  ngon ","privacy":"unlisted","made_for_kids":false}`), `{"YOUTUBE":{"title":"Món ngon","privacy":"unlisted","made_for_kids":false}}`,
 			"YouTube takes no separate link; put it into the text (channel own)", "YouTube takes exactly one video, without a cover (channel own)", "YouTube takes video files only (channel own)"},
+		domain.PlatformTikTok: {nil, `{"TIKTOK":{"mode":"inbox"}}`,
+			"TikTok takes no link (channel own)", "TikTok takes exactly one video, without a cover (channel own)", "TikTok takes video files only (channel own)"},
 	} {
 		svc, store, queue, ctx, _ := newFixture(t, domain.OrgRoleOwner)
 		svc.platforms = registry

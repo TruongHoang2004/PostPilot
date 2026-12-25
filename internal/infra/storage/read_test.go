@@ -100,6 +100,20 @@ func TestOpenReadsFromTheOffset(t *testing.T) {
 	}
 }
 
+// A platform fetches a file at the address the storage has today, not at the one it had when the file was uploaded.
+func TestAddress(t *testing.T) {
+	_, service := newFakeBucket(t)
+	const key = "uploads/20261225/ab_cảnh #1 (?).mp4"
+	address := service.Address(key)
+	if u, err := url.Parse(address); err != nil || u.Scheme != "https" || u.Host != "cdn.example.com" || u.Path != "/"+key || u.RawQuery != "" || u.Fragment != "" {
+		t.Fatalf("%s: %+v, %v", address, u, err)
+	}
+	upload, err := service.GeneratePresignedPutURL("video.mp4", 900)
+	if err != nil || upload.PublicURL != service.Address(upload.StorageKey) {
+		t.Fatalf("%+v, %v", upload, err)
+	}
+}
+
 // A signed address allows reading only: used for a write it is refused.
 func TestSignedReadAddressCannotWrite(t *testing.T) {
 	bucket, service := newFakeBucket(t)
@@ -189,14 +203,18 @@ func TestStat(t *testing.T) {
 	if _, err := service.Stat(t.Context(), "uploads/none.mp4"); !errors.Is(err, domain.ErrMediaNotFound) {
 		t.Fatalf("got %v", err)
 	}
-	bucket.answer = func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Set("Content-Length", "10")
-		w.Header().Set("ETag", `"1"`)
-		w.Header().Set("Last-Modified", written.Format(http.TimeFormat))
-	}
-	if info, err := service.Stat(t.Context(), "uploads/secret-name.mp4"); err != nil || info != (domain.MediaInfo{Size: 10, Modified: written, Version: `"1"`, Encoded: true}) {
-		t.Errorf("stored encoded: %+v, %v", info, err)
+	for length, size := range map[string]int64{"10": 10, "": -1} { // a storage may leave the length out for such a file
+		bucket.answer = func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("ETag", `"1"`)
+			w.Header().Set("Last-Modified", written.Format(http.TimeFormat))
+			if length != "" {
+				w.Header().Set("Content-Length", length)
+			}
+		}
+		if info, err := service.Stat(t.Context(), "uploads/secret-name.mp4"); err != nil || info != (domain.MediaInfo{Size: size, Modified: written, Version: `"1"`, Encoded: true}) {
+			t.Errorf("stored encoded, length %q: %+v, %v", length, info, err)
+		}
 	}
 	for name, answer := range map[string]http.HandlerFunc{
 		"forbidden":    func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) },

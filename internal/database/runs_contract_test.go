@@ -27,7 +27,7 @@ import (
 var postStatuses = []string{domain.PostStatusDraft, domain.PostStatusPendingApproval, domain.PostStatusScheduled, domain.PostStatusQueued, domain.PostStatusProcessing,
 	domain.PostStatusAwaitingPlatform, domain.PostStatusPublished, domain.PostStatusFailed, domain.PostStatusRejected, domain.PostStatusCancelled}
 
-// age lets time pass for the posts of the workspace.
+// age lets time pass for the posts and files of the workspace.
 func (e *credEnv) age(d time.Duration) {
 	e.t.Helper()
 	if e.postgres == nil {
@@ -38,6 +38,7 @@ func (e *credEnv) age(d time.Duration) {
 		next_retry_at = next_retry_at - $2::float8 * INTERVAL '1 second', reviewed_at = reviewed_at - $2::float8 * INTERVAL '1 second',
 		awaiting_since = awaiting_since - $2::float8 * INTERVAL '1 second', next_poll_at = next_poll_at - $2::float8 * INTERVAL '1 second'
 		WHERE organization_id = $1`, e.org, d.Seconds())
+	e.exec(`UPDATE media_assets SET created_at = created_at - $2::float8 * INTERVAL '1 second' WHERE organization_id = $1`, e.org, d.Seconds())
 }
 
 func (e *credEnv) exec(query string, args ...any) {
@@ -764,6 +765,7 @@ func TestRecoverACutQuestion(t *testing.T) {
 		for message, asked := range map[string]bool{
 			domain.NotConfirmedMessage:                  true,
 			domain.NotConfirmedBecause("refused (403)"): true,
+			domain.NotPostedMessage:                     true,
 			"connection reset":                          false,
 		} {
 			post := e.duePost(page, nil)

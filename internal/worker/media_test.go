@@ -335,6 +335,9 @@ func TestOpenPublicationGoesOnWithoutItsFile(t *testing.T) {
 		f := newClipFixture(t, func(ctx context.Context, req domain.PublishRequest) (*domain.PublishResult, error) {
 			handles = append(handles, req.Handle)
 			_, read = req.OpenMedia(ctx, url, 0)
+			if address, err := req.MediaAddress(ctx, url); address != "" || !errors.Is(err, want) {
+				t.Errorf("its address: %q, %v", address, err)
+			}
 			return &domain.PublishResult{ExternalPostID: "v1"}, nil
 		})
 		post := f.postIn(t, domain.PostStatusQueued, 0, clip(url))

@@ -18,8 +18,9 @@ func TestNewRegistryRefusesNoPlatform(t *testing.T) {
 }
 
 func TestBuildFromConfigRegistersFacebook(t *testing.T) {
-	t.Setenv("YOUTUBE_CLIENT_ID", "") // the shell may have it
-	t.Setenv("YOUTUBE_CLIENT_SECRET", "")
+	for _, name := range []string{"YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET"} {
+		t.Setenv(name, "") // the shell may have it
+	}
 	reg, client, err := BuildFromConfig(config.Load(), slog.New(slog.DiscardHandler))
 	if err != nil || client == nil {
 		t.Fatalf("build: client=%v err=%v", client, err)
@@ -43,20 +44,27 @@ func TestBuildFromConfigRegistersFacebook(t *testing.T) {
 	}
 }
 
-func TestYouTubeNeedsItsSettings(t *testing.T) {
-	complete := config.Config{FBGraphBaseURL: "https://graph.example", YouTubeClientID: "an-id", YouTubeClientSecret: "a-secret", YouTubeUploadsPerWorkspace: 20, YouTubeMaxVideoMB: 2048}
+// An optional platform whose settings are wrong is left out, and does not keep the others from publishing.
+func TestPlatformsNeedTheirSettings(t *testing.T) {
+	complete := config.Config{FBGraphBaseURL: "https://graph.example",
+		YouTubeClientID: "an-id", YouTubeClientSecret: "a-secret", YouTubeUploadsPerWorkspace: 20, YouTubeMaxVideoMB: 2048,
+		TikTokClientKey: "a-key", TikTokClientSecret: "another-secret"}
 	for name, tc := range map[string]struct {
 		change func(*config.Config)
 		want   string
 		log    string // what the operator reads; empty: nothing is wrong
 	}{
-		"complete":        {want: "[FACEBOOK YOUTUBE]"},
-		"not wanted":      {change: func(c *config.Config) { c.YouTubeClientID, c.YouTubeClientSecret = "", "" }, want: "[FACEBOOK]"},
-		"no id":           {change: func(c *config.Config) { c.YouTubeClientID = "" }, want: "[FACEBOOK]", log: "YOUTUBE_CLIENT_ID"},
-		"no secret":       {change: func(c *config.Config) { c.YouTubeClientSecret = "" }, want: "[FACEBOOK]", log: "YOUTUBE_CLIENT_SECRET"},
-		"no uploads":      {change: func(c *config.Config) { c.YouTubeUploadsPerWorkspace = 0 }, want: "[FACEBOOK]", log: "limits"},
-		"no size":         {change: func(c *config.Config) { c.YouTubeMaxVideoMB = -1 }, want: "[FACEBOOK]", log: "limits"},
-		"insecure server": {change: func(c *config.Config) { c.YouTubeAPIBaseURL = "http://youtube.example" }, want: "[FACEBOOK]", log: "https"},
+		"complete":                 {want: "[FACEBOOK TIKTOK YOUTUBE]"},
+		"YouTube, not wanted":      {change: func(c *config.Config) { c.YouTubeClientID, c.YouTubeClientSecret = "", "" }, want: "[FACEBOOK TIKTOK]"},
+		"YouTube, no id":           {change: func(c *config.Config) { c.YouTubeClientID = "" }, want: "[FACEBOOK TIKTOK]", log: "YouTube is left out\" missing=YOUTUBE_CLIENT_ID"},
+		"YouTube, no secret":       {change: func(c *config.Config) { c.YouTubeClientSecret = "" }, want: "[FACEBOOK TIKTOK]", log: "YouTube is left out\" missing=YOUTUBE_CLIENT_SECRET"},
+		"YouTube, no uploads":      {change: func(c *config.Config) { c.YouTubeUploadsPerWorkspace = 0 }, want: "[FACEBOOK TIKTOK]", log: "limits"},
+		"YouTube, no size":         {change: func(c *config.Config) { c.YouTubeMaxVideoMB = -1 }, want: "[FACEBOOK TIKTOK]", log: "limits"},
+		"YouTube, insecure server": {change: func(c *config.Config) { c.YouTubeAPIBaseURL = "http://youtube.example" }, want: "[FACEBOOK TIKTOK]", log: "https"},
+		"TikTok, not wanted":       {change: func(c *config.Config) { c.TikTokClientKey, c.TikTokClientSecret = "", "" }, want: "[FACEBOOK YOUTUBE]"},
+		"TikTok, no key":           {change: func(c *config.Config) { c.TikTokClientKey = "" }, want: "[FACEBOOK YOUTUBE]", log: "TikTok is left out\" missing=TIKTOK_CLIENT_KEY"},
+		"TikTok, no secret":        {change: func(c *config.Config) { c.TikTokClientSecret = "" }, want: "[FACEBOOK YOUTUBE]", log: "TikTok is left out\" missing=TIKTOK_CLIENT_SECRET"},
+		"TikTok, insecure server":  {change: func(c *config.Config) { c.TikTokAPIBaseURL = "http://tiktok.example" }, want: "[FACEBOOK YOUTUBE]", log: "https"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, log := complete, &bytes.Buffer{}
@@ -70,11 +78,20 @@ func TestYouTubeNeedsItsSettings(t *testing.T) {
 			if got := Names(reg); got != tc.want {
 				t.Errorf("registered %s, want %s", got, tc.want)
 			}
-			if got := log.String(); !strings.Contains(got, tc.log) || (got == "") != (tc.log == "") || strings.Contains(got, "a-secret") || strings.Contains(got, "an-id") {
+			got := log.String()
+			if !strings.Contains(got, tc.log) || (got == "") != (tc.log == "") {
 				t.Errorf("log %q, want %q", got, tc.log)
 			}
+			for _, setting := range []string{"an-id", "a-secret", "a-key", "another-secret"} {
+				if strings.Contains(got, setting) {
+					t.Errorf("the log shows a setting: %q", got)
+				}
+			}
 			if app, ok := OAuthApps(&cfg)(domain.PlatformYouTube); !ok || app.ClientID != cfg.YouTubeClientID || app.ClientSecret != cfg.YouTubeClientSecret {
-				t.Errorf("application %v %v", app.ClientID, ok)
+				t.Errorf("application of YouTube %v %v", app.ClientID, ok)
+			}
+			if app, ok := OAuthApps(&cfg)(domain.PlatformTikTok); !ok || app.ClientID != cfg.TikTokClientKey || app.ClientSecret != cfg.TikTokClientSecret {
+				t.Errorf("application of TikTok %v %v", app.ClientID, ok)
 			}
 		})
 	}

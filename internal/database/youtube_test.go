@@ -28,12 +28,17 @@ type clips struct {
 	mu      sync.Mutex
 	data    []byte
 	version string
+	written time.Time // zero: a day ago
 }
 
 func (c *clips) Stat(context.Context, string) (domain.MediaInfo, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return domain.MediaInfo{Size: int64(len(c.data)), Version: c.version, Modified: time.Now().Add(-24 * time.Hour)}, nil
+	info := domain.MediaInfo{Size: int64(len(c.data)), Version: c.version, Modified: c.written}
+	if info.Modified.IsZero() {
+		info.Modified = time.Now().Add(-24 * time.Hour)
+	}
+	return info, nil
 }
 
 func (c *clips) Open(ctx context.Context, key string, offset int64) (*domain.MediaStream, error) {
@@ -44,13 +49,69 @@ func (c *clips) Open(ctx context.Context, key string, offset int64) (*domain.Med
 func (c *clips) Address(key string) string { return "https://now.example/" + key }
 
 // exchange replaces the file by another one of the same size.
-func (c *clips) exchange() {
+func (c *clips) exchange(written time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.data, c.version = bytes.Repeat([]byte{7}, len(c.data)), "v2"
+	c.data, c.version, c.written = bytes.Repeat([]byte{7}, len(c.data)), "v2", written
 }
 
 const clipURL = "https://media.example/clip.mp4"
+
+// linked gives the world an account that was just connected to the platform of the adapter, and a stored clip.
+func (w *world) linked(adapter domain.PublisherPort, account, access, refresh string) *clips {
+	w.t.Helper()
+	platform, data := adapter.Platform(), make([]byte, 50_000)
+	for i := range data {
+		data[i] = byte(i % 251)
+	}
+	files := &clips{data: data, version: "v1"}
+	w.real, w.others, w.files, w.now = adapter, []domain.PublisherPort{adapter}, files, time.Now()
+	sealed, err := w.cipher.Encrypt(access)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	refresh, err = w.service(w.store).SealRefreshToken(w.org, platform, account, refresh)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	expires := w.now.Add(time.Hour)
+	if w.page, err = w.store.UpsertChannel(w.ctx, &domain.Channel{Platform: platform, ExternalID: account, Name: "Kênh A", TokenStatus: domain.TokenStatusActive, IsActive: true,
+		EncryptedAccessToken: sealed, TokenExpiresAt: &expires, EncryptedRefreshToken: refresh}); err != nil {
+		w.t.Fatal(err)
+	}
+	if _, err := w.store.CreateMediaAsset(w.ctx, &domain.MediaAsset{FileName: "clip.mp4", StorageKey: "clip.mp4", PublicURL: clipURL, MimeType: "video/mp4", FileSizeBytes: int64(len(data))}); err != nil {
+		w.t.Fatal(err)
+	}
+	return files
+}
+
+// release ends all waits that the platform has asked for.
+func (w *world) release() {
+	w.t.Helper()
+	for _, name := range []string{"channel:" + w.page.ID, "platform:" + string(w.page.Platform)} {
+		if err := w.queue.Release(w.ctx, w.org, name); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+}
+
+// wantPost checks how the post stands and what the operators have read: the first line of every message.
+func (w *world) wantPost(id, status, message string, notices ...string) *domain.Post {
+	w.t.Helper()
+	post := w.read(id)
+	if post.Status != status || post.LastErrorMessage != message || !slices.Equal(w.site.notices, notices) {
+		w.t.Fatalf("%s\nmessage %q, want %q\nnotices %q, want %q", w.state(id), post.LastErrorMessage, message, w.site.notices, notices)
+	}
+	return post
+}
+
+// wantAsked checks what the platform was asked. How often it was asked the same in a row does not matter.
+func (w *world) wantAsked(calls []string, want ...string) {
+	w.t.Helper()
+	if got := slices.Compact(calls); !slices.Equal(got, want) {
+		w.t.Fatalf("the platform was asked\n%q, want\n%q", got, want)
+	}
+}
 
 type youtubeWorld struct {
 	*world
@@ -66,31 +127,9 @@ func newYouTubeWorld(w *world) *youtubeWorld {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	data := make([]byte, 50_000)
-	for i := range data {
-		data[i] = byte(i % 251)
-	}
-	yw := &youtubeWorld{world: w, Server: y, clips: &clips{data: data, version: "v1"}}
-	w.real, w.others, w.files, w.now = adapter, []domain.PublisherPort{adapter}, yw.clips, time.Now()
-	id := unique("UC")
-	y.Move(id)
-	access, err := w.cipher.Encrypt(youtubetest.AccessToken)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	refresh, err := w.service(w.store).SealRefreshToken(w.org, domain.PlatformYouTube, id, youtubetest.RefreshToken)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	expires := w.now.Add(time.Hour)
-	if w.page, err = w.store.UpsertChannel(w.ctx, &domain.Channel{Platform: domain.PlatformYouTube, ExternalID: id, Name: "Kênh A", TokenStatus: domain.TokenStatusActive, IsActive: true,
-		EncryptedAccessToken: access, TokenExpiresAt: &expires, EncryptedRefreshToken: refresh}); err != nil {
-		w.t.Fatal(err)
-	}
-	if _, err := w.store.CreateMediaAsset(w.ctx, &domain.MediaAsset{FileName: "clip.mp4", StorageKey: "clip.mp4", PublicURL: clipURL, MimeType: "video/mp4", FileSizeBytes: int64(len(data))}); err != nil {
-		w.t.Fatal(err)
-	}
-	return yw
+	account := unique("UC")
+	y.Move(account)
+	return &youtubeWorld{world: w, Server: y, clips: w.linked(adapter, account, youtubetest.AccessToken, youtubetest.RefreshToken)}
 }
 
 // video is a due post with the clip.
@@ -113,22 +152,9 @@ func (w *youtubeWorld) round(d time.Duration, change ...func(*worker.Limits)) {
 	p.do(w.t, func() { w.tick(p) })
 }
 
-// wantCalls checks what YouTube was asked. How often it was asked the same in a row does not matter.
 func (w *youtubeWorld) wantCalls(want ...string) {
 	w.t.Helper()
-	if got := slices.Compact(w.Calls()); !slices.Equal(got, want) {
-		w.t.Fatalf("YouTube was asked\n%q, want\n%q", got, want)
-	}
-}
-
-// wantPost checks how the post stands and what the operators have read: the first line of every message.
-func (w *youtubeWorld) wantPost(id, status, message string, notices ...string) *domain.Post {
-	w.t.Helper()
-	post := w.read(id)
-	if post.Status != status || post.LastErrorMessage != message || !slices.Equal(w.site.notices, notices) {
-		w.t.Fatalf("%s\nmessage %q, want %q\nnotices %q, want %q", w.state(id), post.LastErrorMessage, message, w.site.notices, notices)
-	}
-	return post
+	w.wantAsked(w.Calls(), want...)
 }
 
 // wantOut checks that the post is out as the only video that can be seen, with the clip as it was sent.
@@ -307,9 +333,7 @@ func TestYouTubeTakesNoMoreForNow(t *testing.T) {
 			t.Fatalf("asked %d times, notices %q", n, w.site.notices)
 		}
 		full = false
-		if err := w.queue.Release(w.ctx, w.org, "channel:"+w.page.ID); err != nil { // the four hours are over
-			t.Fatal(err)
-		}
+		w.release() // the four hours are over
 		w.round(4*time.Hour + time.Minute)
 		w.round(2 * time.Minute) // the second one, if it had to wait for the first
 		w.Process("processed", "")
@@ -505,7 +529,7 @@ func TestYouTubeFileIsExchangedDuringTheUpload(t *testing.T) {
 	onYouTube(t, func(t *testing.T, w *youtubeWorld) {
 		w.Break(func(call string, n int) *youtubetest.Fault {
 			if call == "SEND" && n == 1 {
-				w.clips.exchange()
+				w.clips.exchange(time.Time{})
 				return &youtubetest.Fault{Keep: true, CutAt: 30_000}
 			}
 			return nil
@@ -564,15 +588,8 @@ func TestOneYouTubePostNeverBecomesTwoVideos(t *testing.T) {
 						t.Fatalf("nobody knows of the video\n%s\n%q", strings.Join(history, "\n"), w.Calls())
 					}
 				}
-				release := func() { // the waits that the server has asked for are over
-					for _, name := range []string{"channel:" + w.page.ID, "platform:YOUTUBE"} {
-						if err := w.queue.Release(w.ctx, w.org, name); err != nil {
-							t.Fatal(err)
-						}
-					}
-				}
 				for range 10 {
-					release()
+					w.release()
 					broken(life.Intn(11))
 					p := w.process(fault{kind: faultKind(life.Intn(int(writeThenDown))), at: life.Intn(25)})
 					p.do(t, func() { w.tick(p) })
@@ -587,7 +604,7 @@ func TestOneYouTubePostNeverBecomesTwoVideos(t *testing.T) {
 				}
 				w.Break(nil)
 				for range 4 {
-					release()
+					w.release()
 					w.Process("processed", "")
 					w.round(16 * time.Minute)
 					check()

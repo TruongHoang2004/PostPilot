@@ -7,23 +7,25 @@ import (
 )
 
 func TestOAuthApp(t *testing.T) {
-	c := &Config{FBAppID: "id", FBAppSecret: "secret", FBRedirectURI: "https://pp.example/cb"}
-	app, ok := c.OAuthApp(domain.PlatformFacebook)
-	if !ok || app.OAuthApp != (domain.OAuthApp{ClientID: "id", ClientSecret: "secret", RedirectURI: "https://pp.example/cb"}) ||
-		app.ClientIDEnv != "FB_APP_ID" || app.RedirectEnv != "FB_REDIRECT_URI" {
-		t.Fatalf("got %+v %v", app, ok)
+	c := &Config{
+		FBAppID: "fb", FBAppSecret: "fb-secret", FBRedirectURI: "https://pp.example/cb",
+		YouTubeClientID: "yt", YouTubeClientSecret: "yt-secret", YouTubeRedirectURI: "https://pp.example/yt",
+		TikTokClientKey: "tt", TikTokClientSecret: "tt-secret", TikTokRedirectURI: "https://pp.example/tt",
+	}
+	for platform, want := range map[domain.PlatformType]OAuthAppConfig{
+		domain.PlatformFacebook: {domain.OAuthApp{ClientID: "fb", ClientSecret: "fb-secret", RedirectURI: "https://pp.example/cb"}, "FB_APP_ID", "FB_APP_SECRET", "FB_REDIRECT_URI"},
+		domain.PlatformYouTube:  {domain.OAuthApp{ClientID: "yt", ClientSecret: "yt-secret", RedirectURI: "https://pp.example/yt"}, "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REDIRECT_URI"},
+		domain.PlatformTikTok:   {domain.OAuthApp{ClientID: "tt", ClientSecret: "tt-secret", RedirectURI: "https://pp.example/tt"}, "TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET", "TIKTOK_REDIRECT_URI"},
+	} {
+		if app, ok := c.OAuthApp(platform); !ok || app != want {
+			t.Errorf("%s: %+v %v", platform, app, ok)
+		}
 	}
 	c.FBAppID = "your_facebook_app_id"
-	if app, ok = c.OAuthApp(domain.PlatformFacebook); !ok || app.ClientID != "" || app.ClientSecret != "" {
-		t.Fatalf("the placeholder is not a configured app: %+v %v", app, ok)
+	if app, ok := c.OAuthApp(domain.PlatformFacebook); !ok || app.ClientID != "" || app.ClientSecret != "" {
+		t.Errorf("the placeholder is not a configured app: %+v %v", app, ok)
 	}
-	c.YouTubeClientID, c.YouTubeClientSecret, c.YouTubeRedirectURI = "yt", "yt-secret", "https://pp.example/yt"
-	app, ok = c.OAuthApp(domain.PlatformYouTube)
-	if !ok || app.OAuthApp != (domain.OAuthApp{ClientID: "yt", ClientSecret: "yt-secret", RedirectURI: "https://pp.example/yt"}) ||
-		app.ClientIDEnv != "YOUTUBE_CLIENT_ID" || app.RedirectEnv != "YOUTUBE_REDIRECT_URI" {
-		t.Fatalf("got %+v %v", app, ok)
-	}
-	if _, ok = c.OAuthApp("UNKNOWN"); ok {
-		t.Fatal("a platform without settings has no application")
+	if _, ok := c.OAuthApp("UNKNOWN"); ok {
+		t.Error("a platform without settings has no application")
 	}
 }

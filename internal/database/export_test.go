@@ -6,10 +6,15 @@ import (
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 )
 
-// AgePosts lets time pass for the posts of a workspace, as the SQL in runs_contract_test.go does for PostgreSQL.
+// AgePosts lets time pass for the posts and files of a workspace, as the SQL in runs_contract_test.go does for PostgreSQL.
 func (m *InMemoryStore) AgePosts(orgID string, d time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for _, a := range m.media {
+		if a.OrganizationID == orgID {
+			a.CreatedAt = a.CreatedAt.Add(-d)
+		}
+	}
 	for _, p := range m.posts {
 		if p.OrganizationID != orgID {
 			continue

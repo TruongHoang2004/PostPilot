@@ -20,7 +20,8 @@ import (
 // fromEnvironment builds the platforms as the processes do. What env does not name is not set.
 func fromEnvironment(t *testing.T, env map[string]string) (*config.Config, *domain.PublisherRegistry) {
 	t.Helper()
-	for _, name := range []string{"YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REDIRECT_URI", "YOUTUBE_UPLOADS_PER_WORKSPACE", "YOUTUBE_MAX_VIDEO_MB", "YOUTUBE_API_BASE_URL", "YOUTUBE_OAUTH_BASE_URL"} {
+	for _, name := range []string{"YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REDIRECT_URI", "YOUTUBE_UPLOADS_PER_WORKSPACE", "YOUTUBE_MAX_VIDEO_MB", "YOUTUBE_API_BASE_URL", "YOUTUBE_OAUTH_BASE_URL",
+		"TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET", "TIKTOK_REDIRECT_URI", "TIKTOK_API_BASE_URL"} {
 		t.Setenv(name, env[name])
 	}
 	cfg := config.Load()
@@ -36,10 +37,13 @@ func TestApplicationsFromTheEnvironment(t *testing.T) {
 		env  map[string]string
 		want map[domain.PlatformType]domain.OAuthApp
 	}{
-		"complete": {map[string]string{"YOUTUBE_CLIENT_ID": " an-id ", "YOUTUBE_CLIENT_SECRET": " a-secret\n", "YOUTUBE_REDIRECT_URI": "https://postpilot.example/youtube"},
-			map[domain.PlatformType]domain.OAuthApp{domain.PlatformYouTube: {ClientID: "an-id", ClientSecret: "a-secret", RedirectURI: "https://postpilot.example/youtube"}}},
-		"on a developer's machine": {map[string]string{"YOUTUBE_CLIENT_ID": "an-id", "YOUTUBE_CLIENT_SECRET": "a-secret"},
-			map[domain.PlatformType]domain.OAuthApp{domain.PlatformYouTube: {ClientID: "an-id", ClientSecret: "a-secret", RedirectURI: "http://localhost:8080/api/v1/auth/youtube/callback"}}},
+		"complete": {map[string]string{"YOUTUBE_CLIENT_ID": " an-id ", "YOUTUBE_CLIENT_SECRET": " a-secret\n", "YOUTUBE_REDIRECT_URI": "https://postpilot.example/youtube",
+			"TIKTOK_CLIENT_KEY": " a-key ", "TIKTOK_CLIENT_SECRET": " another-secret\n", "TIKTOK_REDIRECT_URI": "https://postpilot.example/tiktok"},
+			map[domain.PlatformType]domain.OAuthApp{domain.PlatformYouTube: {ClientID: "an-id", ClientSecret: "a-secret", RedirectURI: "https://postpilot.example/youtube"},
+				domain.PlatformTikTok: {ClientID: "a-key", ClientSecret: "another-secret", RedirectURI: "https://postpilot.example/tiktok"}}},
+		"on a developer's machine": {map[string]string{"YOUTUBE_CLIENT_ID": "an-id", "YOUTUBE_CLIENT_SECRET": "a-secret", "TIKTOK_CLIENT_KEY": "a-key", "TIKTOK_CLIENT_SECRET": "another-secret"},
+			map[domain.PlatformType]domain.OAuthApp{domain.PlatformYouTube: {ClientID: "an-id", ClientSecret: "a-secret", RedirectURI: "http://localhost:8080/api/v1/auth/youtube/callback"},
+				domain.PlatformTikTok: {ClientID: "a-key", ClientSecret: "another-secret", RedirectURI: "http://localhost:8080/api/v1/auth/tiktok/callback"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, reg := fromEnvironment(t, tc.env)
@@ -92,8 +96,12 @@ func TestAddressesFromTheEnvironment(t *testing.T) {
 	var asked []string
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { asked = append(asked, r.URL.Path) }))
 	defer server.Close()
-	cfg, reg := fromEnvironment(t, map[string]string{"YOUTUBE_CLIENT_ID": "an-id", "YOUTUBE_CLIENT_SECRET": "a-secret", "YOUTUBE_API_BASE_URL": server.URL + "/api", "YOUTUBE_OAUTH_BASE_URL": server.URL + "/oauth"})
-	for platform, want := range map[domain.PlatformType][]string{domain.PlatformYouTube: {"/api/youtube/v3/channels", "/oauth/token"}} {
+	cfg, reg := fromEnvironment(t, map[string]string{"YOUTUBE_CLIENT_ID": "an-id", "YOUTUBE_CLIENT_SECRET": "a-secret", "YOUTUBE_API_BASE_URL": server.URL + "/api", "YOUTUBE_OAUTH_BASE_URL": server.URL + "/oauth",
+		"TIKTOK_CLIENT_KEY": "a-key", "TIKTOK_CLIENT_SECRET": "another-secret", "TIKTOK_API_BASE_URL": server.URL + "/tiktok"})
+	for platform, want := range map[domain.PlatformType][]string{
+		domain.PlatformYouTube: {"/api/youtube/v3/channels", "/oauth/token"},
+		domain.PlatformTikTok:  {"/tiktok/v2/user/info/", "/tiktok/v2/oauth/token/"},
+	} {
 		adapter, err := reg.Get(platform)
 		if err != nil {
 			t.Fatal(err)
