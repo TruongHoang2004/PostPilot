@@ -333,6 +333,33 @@ func (g countedGraph) RoundTrip(r *http.Request) (*http.Response, error) {
 	return debugTokenGraph{`{"data":{"is_valid":true}}`}.RoundTrip(r)
 }
 
+// A connection ends with its refresh token. The access token, which ends within hours, is renewed without anybody.
+func TestCheckTellsWhenTheConnectionEnds(t *testing.T) {
+	soon, later := time.Now().Add(100*24*time.Hour), time.Now().Add(365*24*time.Hour)
+	for name, tc := range map[string]struct {
+		due     bool
+		ends    *time.Time
+		renewed time.Time
+		want    int64
+	}{
+		"stored":                 {ends: &soon, want: soon.Unix()},
+		"renewed with the token": {due: true, ends: &soon, renewed: later, want: later.Unix()},
+		"never":                  {},
+	} {
+		f := newExpiringFixture(t)
+		ch := f.channel(t, "good", tc.due)
+		ch.RefreshTokenExpiresAt = tc.ends
+		if _, err := f.s.store.UpsertChannel(f.tenant(t), ch); err != nil {
+			t.Fatal(err)
+		}
+		f.plat.newEnd = tc.renewed
+		info, _ := f.verify(t, ch.ID)["debug_info"].(map[string]any)
+		if got, _ := info["expires_at"].(float64); info == nil || int64(got) != tc.want {
+			t.Errorf("%s: %v, want %d", name, info, tc.want)
+		}
+	}
+}
+
 // Every check costs calls that all workspaces share.
 func TestVerifyTokenAsksThePlatformSeldom(t *testing.T) {
 	if verifyEvery != 10*time.Minute {

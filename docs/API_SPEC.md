@@ -71,6 +71,7 @@ Kiểm tra tức thời xem Token của Kênh phát sóng (theo `channel_id` UUI
 curl -X POST http://localhost:8080/api/v1/channels/<CHANNEL_UUID>/verify-token
 ```
 Kênh có refresh token (nền tảng có access token hết hạn) được làm mới token trước khi kiểm tra:
+- Kết nối tốt: `200`, `is_valid: true`, `debug_info.expires_at` là lúc refresh token hết hạn (giây Unix; `0`: không có ngày hết hạn).
 - Nền tảng không trả lời hoặc chưa làm mới được: `200`, `is_valid: false`, `token_status` giữ nguyên, `error` = `token verification unavailable; check connection and retry`.
 - Refresh token bị từ chối hoặc hết hạn: `200`, `is_valid: false`, `token_status: EXPIRED`; phải kết nối lại tài khoản.
 - Tài khoản đã chuyển sang dùng một kênh khác (Google cho phép): như trên, thêm `account_changed: true`; phải kết nối lại bằng đúng kênh.

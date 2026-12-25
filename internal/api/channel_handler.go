@@ -245,7 +245,11 @@ func (s *Server) writeCredentialCheck(w http.ResponseWriter, r *http.Request, ch
 	body := map[string]any{"channel_id": channel.ID, "token_status": channel.TokenStatus, "is_valid": err == nil}
 	switch {
 	case err == nil:
-		body["debug_info"] = health.Info
+		info := health.Info
+		if ends := channel.RefreshTokenExpiresAt; ends != nil {
+			info.ExpiresAt = ends.Unix()
+		}
+		body["debug_info"] = info
 		_ = s.store.MarkChannelTokenChecked(r.Context(), channel.ID, time.Now().UTC())
 	case errors.Is(err, credentials.ErrChannelDisconnected):
 		body["error"] = "token invalid"

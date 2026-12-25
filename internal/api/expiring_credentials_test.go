@@ -26,6 +26,7 @@ type expiringPlatform struct {
 	withhold   string              // account that gets no refresh token
 	accounts   []string
 	refreshErr error
+	newEnd     time.Time // when the refresh token of a renewal ends
 	refuseAll  bool
 	verifyErr  error
 	account    string // the one a token acts on, if the platform says so
@@ -67,7 +68,7 @@ func (p *expiringPlatform) Refresh(context.Context, domain.OAuthApp, string) (*d
 	if p.refreshErr != nil {
 		return nil, p.refreshErr
 	}
-	return &domain.TokenGrant{AccessToken: "fresh", ExpiresAt: time.Now().Add(2 * time.Hour), RefreshToken: "next"}, nil
+	return &domain.TokenGrant{AccessToken: "fresh", ExpiresAt: time.Now().Add(2 * time.Hour), RefreshToken: "next", RefreshExpiresAt: p.newEnd}, nil
 }
 func (p *expiringPlatform) VerifyToken(_ context.Context, token string) (*domain.TokenHealthResult, error) {
 	valid := token != "stale" && !p.refuseAll
