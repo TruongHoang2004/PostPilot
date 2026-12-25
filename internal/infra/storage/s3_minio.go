@@ -27,6 +27,10 @@ type S3Service struct {
 	Bucket        string
 	AccessKey     string
 	SecretKey     string
+
+	// PutStream limits; zero means the defaults in stream.go.
+	StallTimeout   time.Duration
+	ConfirmTimeout time.Duration
 }
 
 // NewS3Service initializes the S3/MinIO media storage service.
@@ -55,15 +59,16 @@ func (s *S3Service) GeneratePresignedPutURL(fileName string, expiresSeconds int)
 		expiresSeconds = 900 // 15 minutes
 	}
 	now := time.Now().UTC()
+	dateStamp := now.Format("20060102")
 
 	cleanName := path.Base(strings.ReplaceAll(fileName, " ", "_"))
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
 	}
-	storageKey := fmt.Sprintf("uploads/%s/%x_%s", now.Format("20060102"), nonce, cleanName)
+	storageKey := fmt.Sprintf("uploads/%s/%x_%s", dateStamp, nonce, cleanName)
 
-	uploadURL, err := s.presign(http.MethodPut, storageKey, expiresSeconds, now)
+	uploadURL, err := s.presign(http.MethodPut, storageKey, now, expiresSeconds)
 	if err != nil {
 		return nil, err
 	}
@@ -77,8 +82,8 @@ func (s *S3Service) GeneratePresignedPutURL(fileName string, expiresSeconds int)
 	}, nil
 }
 
-// presign returns an address that allows one kind of request for one object until it expires (AWS SigV4 in the query).
-func (s *S3Service) presign(method, storageKey string, expiresSeconds int, now time.Time) (string, error) {
+// presign returns a SigV4 presigned URL for one method on one object.
+func (s *S3Service) presign(method, storageKey string, now time.Time, expiresSeconds int) (string, error) {
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
 

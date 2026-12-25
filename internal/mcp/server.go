@@ -77,6 +77,8 @@ type Options struct {
 	ReadOnly bool // register no write tools
 	// MediaRoots enables upload_media for files inside these directories. Empty: not registered.
 	MediaRoots MediaRoots
+	// UploadTickets registers request_upload, for servers that cannot read the user's disk.
+	UploadTickets bool
 }
 
 // NewServer builds a server. With readOnly set, write tools are not registered at all.
@@ -90,6 +92,9 @@ func NewServerWithOptions(client *Client, opts Options, logger *slog.Logger) *Se
 	tools := allTools()
 	if len(opts.MediaRoots) > 0 {
 		tools = append(tools, uploadMediaTool(opts.MediaRoots))
+	}
+	if opts.UploadTickets {
+		tools = append(tools, requestUploadTool())
 	}
 	for _, t := range tools {
 		if opts.ReadOnly && t.Write {

@@ -155,7 +155,8 @@ Xem dòng log `uploaded files are read from the object storage` của worker: nh
    WHERE (outcome_unknown OR encrypted_publish_handle <> '') AND status NOT IN ('PUBLISHED', 'CANCELLED');
    ```
 4. Xoá các hàng đợi Redis: `DEL postpilot:queue:fast postpilot:queue:heavy postpilot:queue:upload`. Bản cũ không đọc hàng đợi thứ ba.
-5. Lùi schema **bằng image mới**, trước khi đổi `BACKEND_IMAGE`. Mỗi lần `migrate down` chỉ lùi một migration: lần đầu 000017, lần hai 000016; xem lại bằng `migrate status`. Chạy bằng image cũ sẽ lùi nhầm 000015 và mất refresh token.
+5. Lùi schema **bằng image mới**, trước khi đổi `BACKEND_IMAGE`. Mỗi lần `migrate down` lùi một migration, số lớn nhất trước: lần đầu 000018, lần hai 000017, lần ba 000016; xem lại bằng `migrate status`. Image cũ không biết 000016 và 000017 nên sẽ lùi nhầm migration khác và mất dữ liệu.
+   - 000018: mất các ticket upload đang mở. Bản cũ nào có migration này thì tạo lại bảng khi chạy `migrate`.
    - 000017: mọi bài còn lần đăng đang mở chuyển thành `FAILED`, chưa rõ kết quả, không tự thử lại.
    - 000016: mất thông tin bài nào có thể đã công khai.
    - Bỏ qua bước này cũng được khi không có bài nào ở `AWAITING_PLATFORM` hoặc còn publish handle (Facebook không tạo ra bài như vậy): bản cũ chạy được trên schema mới.

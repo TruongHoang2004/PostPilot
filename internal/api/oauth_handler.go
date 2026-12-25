@@ -95,6 +95,8 @@ func (c *connector) route(r *http.Request) http.HandlerFunc {
 		return c.handleAuthorize
 	case "/oauth/token":
 		return c.onlyPOST(c.handleToken)
+	case ticketUploadPath:
+		return c.s.handleTicketUpload // authenticated by the ticket, not by a session
 	}
 	return nil
 }

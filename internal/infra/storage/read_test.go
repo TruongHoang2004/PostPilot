@@ -103,7 +103,7 @@ func TestOpenReadsFromTheOffset(t *testing.T) {
 // A signed address allows reading only: used for a write it is refused.
 func TestSignedReadAddressCannotWrite(t *testing.T) {
 	bucket, service := newFakeBucket(t)
-	address, err := service.presign(http.MethodGet, "uploads/a.mp4", 900, time.Now().UTC())
+	address, err := service.presign(http.MethodGet, "uploads/a.mp4", time.Now().UTC(), 900)
 	if err != nil {
 		t.Fatal(err)
 	}

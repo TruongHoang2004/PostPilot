@@ -92,7 +92,7 @@ func (s *S3Service) ask(ctx context.Context, method, storageKey, span string) (*
 	if storageKey == "" {
 		return nil, errors.New("storage read: no object")
 	}
-	address, err := s.presign(method, storageKey, 900, time.Now().UTC())
+	address, err := s.presign(method, storageKey, time.Now().UTC(), 900)
 	if err != nil {
 		return nil, err
 	}

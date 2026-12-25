@@ -108,7 +108,7 @@ func (c *connector) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client := mcp.NewTokenClient(internalAPIURL, jwt, tok.OrganizationID, handlerTransport{h: c.api})
-	srv := mcp.NewServerWithOptions(client, mcp.Options{}, c.s.logger)
+	srv := mcp.NewServerWithOptions(client, mcp.Options{UploadTickets: true}, c.s.logger)
 	out, ok := srv.HandleMessage(ctx, body)
 	if !ok {
 		w.WriteHeader(http.StatusAccepted)
