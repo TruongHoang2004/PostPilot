@@ -23,6 +23,7 @@ type run struct {
 	handle  domain.PublishHandle // what is stored of the open publication; empty: none
 	moved   bool                 // the publication goes on: this run has changed it, or the platform works on it after all
 	anew    bool                 // the stored publication is to be given up right before another one starts
+	onlyAsk bool                 // a person has it asked about a publication that nobody could confirm, and wants nothing sent
 	unsaved bool                 // the last SaveHandle failed
 	secrets secrets
 }
@@ -113,6 +114,7 @@ func (p *Processor) publish(ctx context.Context, queued *domain.Post, anew bool)
 		return fmt.Errorf("%w: %w", ErrNotStarted, err)
 	}
 	r.attempt = r.post.RetryCount + 1
+	r.onlyAsk = r.stuck() && !anew
 
 	running, cut := context.WithCancel(ctx)
 	defer cut()
@@ -321,18 +323,19 @@ func (p *Processor) prepare(ctx context.Context, r *run) (domain.PublisherPort, 
 	if err != nil {
 		return nil, "", p.withoutCredential(r, err)
 	}
+	if starts {
+		// Before the question below: posts beyond the share would use up what all workspaces may ask.
+		if end := p.overShare(ctx, r, publisher); end != nil {
+			return nil, "", end
+		}
+	}
 	if starts && desc.AccountMoves {
-		// Any other doubt than a disconnected channel is left to the publication itself.
-		if _, err := p.creds.Verify(ctx, &r.channel, publisher, token); errors.Is(err, credentials.ErrChannelDisconnected) {
+		// Any other doubt than another account is left to the publication itself.
+		if _, err := p.creds.Verify(ctx, &r.channel, publisher, token); errors.Is(err, credentials.ErrChannelDisconnected) || errors.Is(err, credentials.ErrOtherAccount) {
 			return nil, "", p.withoutCredential(r, err)
 		}
 		if token, err = p.creds.AccessToken(ctx, &r.channel); err != nil { // it may be a new one
 			return nil, "", p.withoutCredential(r, err)
-		}
-	}
-	if starts {
-		if end := p.overShare(ctx, r, publisher); end != nil {
-			return nil, "", end
 		}
 	}
 	return publisher, token, nil
@@ -513,7 +516,7 @@ func (p *Processor) stillOpen(running context.Context, r *run, platErr domain.Pu
 // tokenRefused reacts to a platform that refuses the access token. An error means that the channel is disconnected.
 func (p *Processor) tokenRefused(running context.Context, r *run) error {
 	if r.channel.HasRefreshToken() {
-		// The channel stays connected as long as its refresh token works. A new token now serves the next attempt.
+		// This alone does not disconnect the channel: its refresh token may still work. A new token now serves the next attempt.
 		if _, err := p.creds.Renew(running, &r.channel); errors.Is(err, credentials.ErrChannelDisconnected) {
 			return err
 		}
@@ -563,8 +566,8 @@ func (p *Processor) fail(ctx context.Context, r *run, end *ending) error {
 		maybeStored = maybeStored || errors.Is(err, domain.ErrMaybeStored)
 		return err
 	})
-	if errors.Is(err, domain.ErrRunConflict) {
-		p.logger.Warn("The post has moved on; the failure of this run is ignored", "post_id", r.post.ID, "error", end.err)
+	if errors.Is(err, domain.ErrRunConflict) || errors.Is(err, domain.ErrPostNotFound) {
+		p.logger.Warn("The post has moved on or was deleted; the failure of this run is ignored", "post_id", r.post.ID, "error", end.err)
 		return err
 	}
 	if err != nil {
@@ -599,6 +602,10 @@ func (p *Processor) await(ctx context.Context, r *run) error {
 	err := persist(storing, func(ctx context.Context) error {
 		return p.store.MarkPostAwaiting(ctx, r.post.ID, r.id, pollDelay(0))
 	})
+	if errors.Is(err, domain.ErrPostNotFound) {
+		p.logger.Warn("The post was deleted while the platform is working on it", "post_id", r.post.ID)
+		return err
+	}
 	if err != nil {
 		p.logger.Error("Could not store that the platform is working on the post", "post_id", r.post.ID, "error", err)
 		if !errors.Is(err, domain.ErrRunConflict) {

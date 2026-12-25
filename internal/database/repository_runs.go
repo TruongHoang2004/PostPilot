@@ -492,6 +492,9 @@ func (m *InMemoryStore) MarkPostAwaiting(ctx context.Context, postID, run string
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if _, err := m.ownPostLocked(ctx, postID); err != nil {
+		return err
+	}
 	p, err := m.ownRunLocked(ctx, postID, run, domain.PostStatusProcessing, domain.PostStatusAwaitingPlatform)
 	if err != nil {
 		return err

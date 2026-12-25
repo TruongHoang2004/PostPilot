@@ -249,6 +249,19 @@ func TestAPollStoresTheUsage(t *testing.T) {
 	})
 }
 
+// A platform that takes its time says at the last question what operators should know about the post.
+func TestRemarkOfAPoll(t *testing.T) {
+	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
+		w := newWorld(t)
+		w.waiting(nil)
+		w.site.publish = reply(domain.PublishResult{ExternalPostID: "ext", Remark: "Rotating đang để bài ở chế độ Riêng tư"}, nil)
+		w.poll(w.healthy())
+		if len(w.site.texts) != 1 || !strings.HasPrefix(w.site.texts[0], "✅ Đã đăng") || !strings.Contains(w.site.texts[0], "\nRotating đang để bài ở chế độ Riêng tư") {
+			t.Fatalf("notice %q", w.site.texts)
+		}
+	})
+}
+
 func refreshable(w *world) *domain.Channel {
 	return w.connect("", cred{access: "access-0", refresh: "refresh-0", expires: at(time.Hour)})
 }
@@ -661,7 +674,8 @@ func TestTheHandleStaysSecret(t *testing.T) {
 			}
 			err := wrap(&url.Error{Op: "Put", URL: secretHandle["upload_url"], Err: errors.New(leak(req))})
 			r := result
-			r.Steps = []domain.PublishStepOutcome{{Action: "ASK " + secretHandle["publish_id"], RequestSummary: leak(req), RawResponse: leak(req), Error: err}}
+			r.Remark = leak(req)
+			r.Steps = []domain.PublishStepOutcome{{Action: "ASK " + secretHandle["publish_id"], Stage: leak(req), RequestSummary: leak(req), RawResponse: leak(req), Error: err}}
 			return &r, err
 		}
 	}
@@ -680,6 +694,7 @@ func TestTheHandleStaysSecret(t *testing.T) {
 			"refusal, in words": leaking(domain.PublishResult{}, inWords),
 			"dead, in words":    leaking(domain.PublishResult{Dead: true}, inWords),
 			"unknown, in words": leaking(domain.PublishResult{}, doubted(inWords)),
+			"out":               leaking(domain.PublishResult{ExternalPostID: "out-1"}, plainly),
 		} {
 			for _, origin := range []string{"run", "last run", "poll", "late poll"} {
 				t.Run(name+"/"+origin, func(t *testing.T) {

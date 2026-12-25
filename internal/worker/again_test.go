@@ -32,6 +32,64 @@ func (f *messageFixture) sendAgain(t *testing.T, p *Processor, id string) *domai
 
 var notConfirmed = domain.RunFailure{NewRun: "ended", RetryCount: 1, Message: domain.NotConfirmedMessage}
 
+// "Check again" sends nothing; everything else may go on with the publication.
+func TestOnlyAPersonWhoChecksAsksOnly(t *testing.T) {
+	refused := refusedForGood{text: "Busy chưa nhận đủ video"}
+	for name, tc := range map[string]struct {
+		end  domain.RunFailure
+		anew bool
+		want bool
+	}{
+		"checked":             {notConfirmed, false, true},
+		"sent again":          {notConfirmed, true, false},
+		"tried once more":     {domain.RunFailure{NewRun: "ended", RetryCount: 1, Message: "no answer"}, false, false},
+		"cut, then continued": {domain.RunFailure{NewRun: "ended", RetryCount: 1, Message: domain.RecoveredOpenMessage}, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLimitFixture(t)
+			var asked []domain.PublishRequest
+			f.a.answer = func(req domain.PublishRequest) (*domain.PublishResult, error) {
+				asked = append(asked, req)
+				return called("", refused), refused
+			}
+			post := f.ended(t, f.a1, tc.end, domain.PublishHandle{"id": "first"}, nil)
+			if tc.anew {
+				f.sendAgain(t, f.limitedProcessor(), post.ID)
+			} else {
+				f.run(t, post)
+			}
+			if asked[0].OnlyAsk != tc.want || asked[0].Handle["id"] != "first" {
+				t.Fatalf("%+v", asked[0])
+			}
+			if tc.want { // the platform has not got all of it: the person decides, and reads why
+				got, _ := f.store.GetPostByID(f.ctx, post.ID)
+				if !got.MayGiveUp() || got.LastErrorMessage != domain.NotConfirmedMessage || got.RetryCount != 1 || got.NextRetryAt != nil || len(asked) != 1 {
+					t.Fatalf("%s %q after %d questions", got.Status, got.LastErrorMessage, len(asked))
+				}
+				if want := "⚠️ Chưa rõ đã đăng hay chưa · a1\nLý do: Busy chưa nhận đủ video\n"; len(f.texts) != 1 || !strings.HasPrefix(f.texts[0], want) {
+					t.Fatalf("operators read %q", f.texts)
+				}
+			}
+		})
+	}
+	f := newLimitFixture(t)
+	f.a.answer = func(req domain.PublishRequest) (*domain.PublishResult, error) {
+		if req.OnlyAsk {
+			t.Errorf("a new post only asks: %+v", req)
+		}
+		return called("v1", nil), nil
+	}
+	f.publish(t, f.a1, nil)
+}
+
+// refusedForGood is a refusal that no other attempt would change.
+type refusedForGood struct {
+	stubPlatformError
+	text string
+}
+
+func (e refusedForGood) OperatorText() string { return e.text }
+
 // The platform still does not confirm, but another publication cannot be started: the post stays as it was, and operators
 // read why.
 func TestNoNewStart(t *testing.T) {

@@ -72,6 +72,9 @@ type PublishRequest struct {
 	// Handle is what an earlier call for this post saved. Empty: start a publication. Not empty: only ask about or
 	// continue that one. A call with a Handle never starts another publication.
 	Handle PublishHandle
+	// OnlyAsk goes with a Handle: a person wants to know what became of the publication. Nothing is sent that could still
+	// make it public.
+	OnlyAsk bool
 	// SaveHandle stores what identifies the publication, replacing what was stored. Call it before the first request that
 	// can make the post public, and stop when it fails. If the platform names the publication only in its answer, call it
 	// right after that answer.

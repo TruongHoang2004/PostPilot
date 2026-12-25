@@ -41,7 +41,7 @@ func (p *Processor) call(ctx context.Context, r *run, publisher domain.Publisher
 		return nil, err
 	}
 	outcome, err := publisher.Publish(ctx, domain.PublishRequest{Channel: r.channel, AccessToken: token, Post: r.post,
-		Handle: maps.Clone(r.handle), SaveHandle: p.saveHandle(ctx, r), OpenMedia: p.openMedia(r)})
+		Handle: maps.Clone(r.handle), OnlyAsk: r.onlyAsk, SaveHandle: p.saveHandle(ctx, r), OpenMedia: p.openMedia(r)})
 	return r.secrets.cleanResult(outcome), r.secrets.cleanError(err)
 }
 
@@ -151,6 +151,7 @@ func (s *secrets) cleanResult(outcome *domain.PublishResult) *domain.PublishResu
 		return outcome
 	}
 	cleaned := *outcome
+	cleaned.Remark = s.clean(outcome.Remark)
 	cleaned.Steps = slices.Clone(outcome.Steps)
 	for i := range cleaned.Steps {
 		step := &cleaned.Steps[i]

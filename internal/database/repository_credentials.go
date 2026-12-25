@@ -134,6 +134,10 @@ func (s *PostgresStore) RemoveChannel(ctx context.Context, id string, abandon bo
 	if err := setLockTimeout(ctx, tx, postLockTimeout); err != nil {
 		return removed, 0, err
 	}
+	// The deletion takes the channel off its library items, and everybody else locks an item before its posts.
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM library_items WHERE channel_id = $1 AND organization_id = $2 ORDER BY id FOR NO KEY UPDATE`, id, orgID); err != nil {
+		return removed, 0, err
+	}
 	// The row keeps new posts away, the rows of the posts keep a run from starting.
 	var connection string
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(connection_id::text, '') FROM channels WHERE id = $1 AND organization_id = $2 FOR UPDATE`, id, orgID).Scan(&connection); errors.Is(err, sql.ErrNoRows) {
@@ -164,7 +168,24 @@ func (s *PostgresStore) RemoveChannel(ctx context.Context, id string, abandon bo
 			}
 		}
 	}
-	return removed, open, tx.Commit()
+	if err := tx.Commit(); err != nil && !s.removedAfterAll(ctx, orgID, id) {
+		return removed, open, err
+	}
+	return removed, open, nil
+}
+
+// removedAfterAll reports whether a channel is gone although its removal ended with an error: when only the answer to the
+// commit was lost, nobody else would take the access back. The lock waits for a removal that is still running.
+func (s *PostgresStore) removedAfterAll(ctx context.Context, orgID, id string) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*postLockTimeout)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback()
+	_, err = lockCredential(ctx, tx, orgID, id, postLockTimeout)
+	return errors.Is(err, domain.ErrChannelNotFound)
 }
 
 // RenameChannel stores the name the platform shows for the account now.

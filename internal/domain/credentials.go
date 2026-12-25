@@ -16,7 +16,8 @@ type TokenRefresher interface {
 
 // AccessRevoker is an optional capability of a TokenRefresher: take back the access a person has given PostPilot. held is
 // the last credential of a channel that is gone, so nobody else uses or replaces it any more. nil: the platform no longer
-// accepts it. Errors follow the rule of TokenRefresher.
+// accepts it. A platform that ends the whole access of the account also ends a connection made a moment ago; that channel
+// then has to be connected once more. Errors follow the rule of TokenRefresher.
 type AccessRevoker interface {
 	Revoke(ctx context.Context, app OAuthApp, held TokenGrant) error
 }

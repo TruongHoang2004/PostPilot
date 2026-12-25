@@ -3,9 +3,12 @@ package worker
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/TruongHoang2004/PostPilot/internal/app/credentials"
+	"github.com/TruongHoang2004/PostPilot/internal/database"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 )
 
@@ -83,6 +86,83 @@ func TestPublishOnTheConnectedAccountOnly(t *testing.T) {
 	}
 }
 
+// The channel cannot be disconnected in time, or somebody connects it again at this moment: nothing is sent with the token
+// all the same, and a later attempt looks once more.
+func TestNothingIsSentToAnotherAccount(t *testing.T) {
+	planned := func(t *testing.T, f *clipsFixture, id string, err error) {
+		t.Helper()
+		if !errors.Is(err, credentials.ErrOtherAccount) {
+			t.Fatalf("got %v", err)
+		}
+		f.wantRetry(t, id, 1, 0, credentials.ErrOtherAccount.Error())
+		f.wantStatus(t, domain.TokenStatusActive)
+		f.wantTexts(t)
+	}
+	t.Run("the disconnection cannot be stored", func(t *testing.T) {
+		f, p := newMovingFixture(t, "good")
+		p.account = "clips-2"
+		f.creds = credentials.New(lockedCredentials{f.store}, f.cipher, f.registry, func(domain.PlatformType) (domain.OAuthApp, bool) { return domain.OAuthApp{}, true }, f.logger).WithClock(func() time.Time { return f.clock })
+		post := f.post(t)
+		planned(t, f, post.ID, f.processor().ProcessPostByID(f.ctx, post.ID))
+		f.wantTokens(t, p.published)
+	})
+	t.Run("connected again meanwhile", func(t *testing.T) {
+		f, p := newMovingFixture(t, "good")
+		p.account = "clips-2"
+		p.onVerify = func() {
+			p.onVerify = nil
+			access, _ := f.cipher.Encrypt("new")
+			refresh, _ := f.creds.SealRefreshToken(domain.DefaultOrganizationID, f.channel.Platform, f.channel.ExternalID, "another refresh token")
+			expires := f.clock.Add(time.Hour)
+			if _, err := f.store.UpsertChannel(f.ctx, &domain.Channel{Platform: f.channel.Platform, ExternalID: f.channel.ExternalID, Name: f.channel.Name, EncryptedAccessToken: access,
+				TokenExpiresAt: &expires, EncryptedRefreshToken: refresh, TokenStatus: domain.TokenStatusActive, IsActive: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		post := f.post(t)
+		planned(t, f, post.ID, f.processor().ProcessPostByID(f.ctx, post.ID))
+		f.wantTokens(t, p.published)
+
+		p.account = f.channel.ExternalID
+		if err := f.processor().ProcessPostByID(f.ctx, post.ID); err != nil {
+			t.Fatal(err)
+		}
+		f.wantTokens(t, p.published, "new")
+	})
+}
+
+// lockedCredentials is a store in which another process holds the credential of every channel.
+type lockedCredentials struct{ database.Store }
+
+func (lockedCredentials) RefreshChannelCredential(context.Context, string, time.Duration, database.CredentialFunc) (domain.ChannelCredential, error) {
+	return domain.ChannelCredential{}, errors.New("canceling statement due to lock timeout")
+}
+
+// oneADay is a movingClips that takes one post of a workspace a day.
+type oneADay struct{ *movingClips }
+
+func (p oneADay) Describe() domain.PlatformDescriptor {
+	d := p.movingClips.Describe()
+	d.HasLimits = true
+	return d
+}
+
+func (oneADay) WorkspaceShare(now time.Time) (int, string, time.Time) {
+	return 1, "today", now.Add(3 * time.Hour)
+}
+
+// Posts that cannot go out today do not use up what all workspaces together may ask.
+func TestPostsBeyondTheShareAskNothing(t *testing.T) {
+	f, p := newMovingFixture(t, "good")
+	f.useRegistry(t, oneADay{p})
+	processor := f.processor()
+	for range 5 {
+		_ = processor.ProcessPostByID(f.ctx, f.post(t).ID)
+	}
+	f.wantTokens(t, p.verified, "good")
+	f.wantTokens(t, p.published, "good")
+}
+
 // What the platform has taken goes on where it began.
 func TestOpenPublicationIsNotCheckedForItsAccount(t *testing.T) {
 	f, p := newMovingFixture(t, "good")
@@ -115,6 +195,56 @@ func TestTokenCheckLooksAtTheAccount(t *testing.T) {
 	f.scheduler().checkOrganizationTokens(f.ctx)
 	f.wantStatus(t, domain.TokenStatusExpired)
 	f.wantTexts(t, "❌ Studio mất kết nối · Kênh A, mới\nLý do: tài khoản đang dùng một Studio khác\nCần kết nối lại Clips")
+}
+
+// A person deletes a channel although a post is on its way. That is no fault, whatever the platform answers then.
+func TestChannelIsDeletedDuringARun(t *testing.T) {
+	for name, answer := range map[string]func(req domain.PublishRequest, remove func()) (*domain.PublishResult, error){
+		"refused": func(_ domain.PublishRequest, remove func()) (*domain.PublishResult, error) {
+			remove()
+			return called("", errLeaky), errLeaky
+		},
+		"nothing can be stored": func(req domain.PublishRequest, remove func()) (*domain.PublishResult, error) {
+			remove()
+			if req.SaveHandle(domain.PublishHandle{"id": "clip-1"}) == nil {
+				t.Error("the handle of a deleted post was stored")
+			}
+			return &domain.PublishResult{Pending: true}, nil
+		},
+		"working on it": func(req domain.PublishRequest, remove func()) (*domain.PublishResult, error) {
+			err := req.SaveHandle(domain.PublishHandle{"id": "clip-1"})
+			remove()
+			return &domain.PublishResult{Pending: true}, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, p := newMovingFixture(t, "good")
+			f.useRegistry(t, &stoppedClips{p, func(req domain.PublishRequest) (*domain.PublishResult, error) {
+				return answer(req, func() {
+					if _, open, err := f.store.RemoveChannel(f.ctx, f.channel.ID, true, time.Second); err != nil || open != 1 {
+						t.Errorf("%d posts on their way, %v", open, err)
+					}
+				})
+			}})
+			if err := f.processor().ProcessPostByID(f.ctx, f.post(t).ID); err == nil {
+				t.Fatal("the caller is told nothing")
+			}
+			if log := f.logs.String(); !strings.Contains(log, "deleted") || strings.Contains(log, "recovery will end it") || strings.Contains(log, "Could not store that the platform") {
+				t.Fatalf("%s", log)
+			}
+			f.wantTexts(t)
+		})
+	}
+}
+
+// stoppedClips is a movingClips with an answer of its own.
+type stoppedClips struct {
+	*movingClips
+	answer func(domain.PublishRequest) (*domain.PublishResult, error)
+}
+
+func (p *stoppedClips) Publish(_ context.Context, req domain.PublishRequest) (*domain.PublishResult, error) {
+	return p.answer(req)
 }
 
 func TestRemarkOnAPublishedPost(t *testing.T) {

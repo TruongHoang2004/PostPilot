@@ -106,6 +106,7 @@ func TestFailedStage(t *testing.T) {
 		"Mở phiên tải video":     {step("REEL_UPLOAD_START", nil)}, // answered without a video id
 		"Tải video lên Facebook": {step("CHUNK_VIDEO_START", nil), step("CHUNK_VIDEO_TRANSFER_3", fail)},
 		"Xuất bản video":         {step("REEL_UPLOAD_START", nil), step("REEL_UPLOAD_TRANSFER", nil), step("REEL_UPLOAD_FINISH", fail)},
+		"named by its adapter":   {{Action: "PUBLISH_FEED", Stage: "an earlier one"}, {Action: "PUBLISH_FEED", Stage: "named by its adapter", Error: fail}},
 	} {
 		if got := failedStage(&domain.PublishResult{Steps: steps}); got != want {
 			t.Errorf("failedStage(%v) = %q, want %q", steps, got, want)

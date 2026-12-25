@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TruongHoang2004/PostPilot/internal/app/credentials"
+	"github.com/TruongHoang2004/PostPilot/internal/database"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 )
 
@@ -75,7 +77,10 @@ func TestRemoveChannel(t *testing.T) {
 		if _, _, err := e.store.RemoveChannel(foreign, first.ID, true, wait); !errors.Is(err, domain.ErrChannelNotFound) {
 			t.Fatalf("another workspace: %v", err)
 		}
-		// A post on its way keeps the channel, one that failed or waits for its time does not.
+		// A post on its way keeps the channel, one that failed or waits for its time does not, and neither does one of another
+		// channel.
+		theirs := e.postOn(second)
+		theirRun := e.start(theirs)
 		run := e.start(post)
 		if _, open, err := e.store.RemoveChannel(e.ctx, first.ID, false, wait); !errors.Is(err, domain.ErrChannelBusy) || open != 1 {
 			t.Fatalf("with a post in a run: %d, %v", open, err)
@@ -102,6 +107,9 @@ func TestRemoveChannel(t *testing.T) {
 		}
 		if got := e.connections(); !reflect.DeepEqual(got, []string{"both 1"}) {
 			t.Fatalf("connection of the other channel: %v", got)
+		}
+		if err := e.store.MarkPostFailedOrRetry(e.ctx, theirs.ID, theirRun, domain.RunFailure{RetryCount: 1, Message: "no"}); err != nil {
+			t.Fatalf("the post of the other channel: %v", err)
 		}
 		failed := e.postOn(second)
 		if err := e.store.MarkPostFailedOrRetry(e.ctx, failed.ID, e.start(failed), domain.RunFailure{RetryCount: 1, Message: "no"}); err != nil {
@@ -251,6 +259,68 @@ func TestPostgresRemoveChannelWhileAPostIsStored(t *testing.T) {
 	})
 }
 
+// A library item is locked before its posts everywhere, so somebody who restores it does not end up in a deadlock with the
+// removal of its channel.
+func TestPostgresRemoveChannelWhileALibraryItemChanges(t *testing.T) {
+	onPostgres(t, func(t *testing.T, e *credEnv) {
+		ch := e.connect("", cred{access: "a", refresh: "r"})
+		item, err := e.store.CreateLibraryItem(e.ctx, &domain.LibraryItem{Title: "Item", ChannelID: ch.ID, Content: "hello", MediaType: domain.MediaTypeNone})
+		if err != nil {
+			t.Fatal(err)
+		}
+		post := e.postOn(ch)
+		e.exec("UPDATE posts SET library_item_id = $1 WHERE id = $2", item.ID, post.ID)
+		tx, err := e.postgres.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(t.Context(), "UPDATE library_items SET updated_at = NOW() WHERE id = $1", item.ID); err != nil {
+			t.Fatal(err)
+		}
+		removed := make(chan error, 1)
+		go func() {
+			_, _, err := e.store.RemoveChannel(e.ctx, ch.ID, false, 5*time.Second)
+			removed <- err
+		}()
+		time.Sleep(300 * time.Millisecond)
+		if _, err := tx.ExecContext(t.Context(), "UPDATE posts SET updated_at = NOW() WHERE library_item_id = $1", item.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-removed; err != nil {
+			t.Fatal(err)
+		}
+		if kept, err := e.store.GetLibraryItem(e.ctx, item.ID); err != nil || kept.ChannelID != "" {
+			t.Fatalf("%+v, %v", kept, err)
+		}
+	})
+}
+
+// Told of an error, nobody would take back the access to a channel that is gone.
+func TestPostgresRemoveChannelWithoutAnAnswerToItsCommit(t *testing.T) {
+	onPostgres(t, func(t *testing.T, e *credEnv) {
+		for _, committed := range []bool{true, false} {
+			ch := e.connect("", cred{access: "a", refresh: "r", expires: at(time.Hour)})
+			ctx, leave := context.WithCancel(e.ctx) // the usual reason: the client has gone just then
+			db := sql.OpenDB(lossy{committed: committed, then: leave})
+			t.Cleanup(func() { db.Close() })
+			removed, _, err := database.NewPostgresStore(db).RemoveChannel(ctx, ch.ID, false, time.Second)
+			if (err == nil) != committed {
+				t.Fatalf("committed %v: %v", committed, err)
+			}
+			if left, err := e.store.ListChannels(e.ctx); err != nil || (len(left) == 0) != committed {
+				t.Fatalf("committed %v: %d channels left, %v", committed, len(left), err)
+			}
+			if committed && (removed.ChannelID != ch.ID || removed.EncryptedRefreshToken != ch.EncryptedRefreshToken) {
+				t.Fatalf("%+v", removed)
+			}
+		}
+	})
+}
+
 func TestRenameChannel(t *testing.T) {
 	onBothStores(t, func(t *testing.T, e *credEnv) {
 		ch := e.connect("", cred{access: "a", refresh: "r"})
@@ -272,6 +342,7 @@ type leavable struct {
 	*rotatingPlatform
 	account string
 	revoked []domain.TokenGrant
+	during  func(context.Context) // of a revocation
 	err     error
 }
 
@@ -279,9 +350,12 @@ func (p *leavable) VerifyToken(context.Context, string) (*domain.TokenHealthResu
 	return &domain.TokenHealthResult{IsValid: true, AccountID: p.account, AccountName: "Now"}, nil
 }
 
-func (p *leavable) Revoke(_ context.Context, app domain.OAuthApp, held domain.TokenGrant) error {
+func (p *leavable) Revoke(ctx context.Context, app domain.OAuthApp, held domain.TokenGrant) error {
 	if app.ClientID != "client" {
 		return errors.New("wrong application")
+	}
+	if p.during != nil {
+		p.during(ctx)
 	}
 	p.revoked = append(p.revoked, held)
 	return p.err
@@ -308,7 +382,7 @@ func TestAccountBehindATokenHasChanged(t *testing.T) {
 		// A person has connected the channel again while the old token was looked at.
 		old := e.load(ch.ID)
 		e.connect(ch.ExternalID, cred{access: "new", refresh: "r2", expires: at(time.Hour)})
-		if _, err := svc.Verify(e.ctx, old, p, "a"); !errors.Is(err, credentials.ErrCredentialUnavailable) {
+		if _, err := svc.Verify(e.ctx, old, p, "a"); !errors.Is(err, credentials.ErrOtherAccount) || errors.Is(err, credentials.ErrChannelDisconnected) {
 			t.Fatal(err)
 		}
 		if got := e.load(ch.ID).TokenStatus; got != domain.TokenStatusActive {
@@ -344,14 +418,37 @@ func TestRevokeRemovedChannel(t *testing.T) {
 		if err := svc.Revoke(e.ctx, remove(cred{access: "a", refresh: "r"})); !errors.Is(err, credentials.ErrNotRevoked) {
 			t.Fatal(err)
 		}
+		if log := e.logs.String(); !strings.Contains(log, "Access of a removed channel not revoked") {
+			t.Fatalf("nobody can find it: %s", log)
+		}
 		p.err = nil
 		gone, cancel := context.WithCancel(e.ctx)
 		cancel()
-		if err := svc.Revoke(gone, remove(cred{access: "a", refresh: "r"})); !errors.Is(err, credentials.ErrNotRevoked) || len(p.revoked) != 2 {
-			t.Fatalf("%v after %d calls", err, len(p.revoked))
+		// Nobody could try again: neither a caller who has gone nor the end of the process stops it.
+		if err := svc.Revoke(gone, remove(cred{access: "a", refresh: "r"})); err != nil || len(p.revoked) != 3 {
+			t.Fatalf("the caller has gone: %v after %d calls", err, len(p.revoked))
+		}
+		removed, ended := remove(cred{access: "a", refresh: "r"}), make(chan error, 1)
+		p.during = func(calling context.Context) {
+			if end, limited := calling.Deadline(); !limited || time.Until(end) > 10*time.Second || calling.Err() != nil {
+				t.Errorf("the call ends at %s (%t), %v", end, limited, calling.Err())
+			}
+			go func() { ended <- svc.Close(e.ctx) }()
+			select {
+			case <-ended:
+				t.Error("the process did not wait")
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		if err := errors.Join(svc.Revoke(gone, removed), <-ended); err != nil || len(p.revoked) != 4 {
+			t.Fatalf("while the process ends: %v after %d calls", err, len(p.revoked))
+		}
+		p.during = nil
+		if err := svc.Revoke(e.ctx, remove(cred{access: "a", refresh: "r"})); err != nil || len(p.revoked) != 5 {
+			t.Fatalf("the last request of a process that ends: %v after %d calls", err, len(p.revoked))
 		}
 		none := func(domain.PlatformType) (domain.OAuthApp, bool) { return domain.OAuthApp{}, false }
-		if err := credentials.New(e.store, e.cipher, registry, none, e.logger()).Revoke(e.ctx, remove(cred{access: "a", refresh: "r"})); !errors.Is(err, credentials.ErrNotRevoked) || len(p.revoked) != 2 {
+		if err := credentials.New(e.store, e.cipher, registry, none, e.logger()).Revoke(e.ctx, remove(cred{access: "a", refresh: "r"})); !errors.Is(err, credentials.ErrNotRevoked) || len(p.revoked) != 5 {
 			t.Fatalf("without an application: %v", err)
 		}
 		if err := e.service(e.store).Revoke(e.ctx, remove(cred{access: "a", refresh: "r"})); !errors.Is(err, credentials.ErrNotRevoked) {

@@ -213,8 +213,12 @@ func TestRunOperationsNeedTheirRun(t *testing.T) {
 					}
 				}
 			}
-			if err := op.call(e.ctx, e.store, "11111111-1111-4111-8111-111111111111", "mine"); err == nil {
-				t.Errorf("%s of a post that does not exist succeeded", op.name)
+			want := domain.ErrRunConflict
+			if slices.Contains([]string{"QueuePost", "StartPost", "MarkPostAwaiting", "MarkPostFailedOrRetry"}, op.name) {
+				want = domain.ErrPostNotFound // the worker tells a deleted post from one that has moved on
+			}
+			if err := op.call(e.ctx, e.store, "11111111-1111-4111-8111-111111111111", "mine"); !errors.Is(err, want) {
+				t.Errorf("%s of a post that does not exist: %v, want %v", op.name, err, want)
 			}
 		}
 	})
@@ -887,6 +891,7 @@ type lossy struct {
 	committed bool
 	gone      *atomic.Bool // set by a commit; from then on nothing is answered
 	late      bool         // changes of posts are answered when their context has ended
+	then      func()       // called when a commit has ended
 }
 
 type lossyConn struct {
@@ -944,6 +949,9 @@ func (t lossyTx) Commit() error {
 	}
 	if t.gone != nil {
 		defer t.gone.Store(true)
+	}
+	if t.then != nil {
+		defer t.then()
 	}
 	return errors.Join(end(), io.ErrUnexpectedEOF)
 }
