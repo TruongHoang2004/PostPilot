@@ -36,7 +36,7 @@ type commentFailure struct {
 }
 
 // notifyPublished reports a post that went live, with the outcome of its comments in the same message.
-func (p *Processor) notifyPublished(ctx context.Context, post *domain.Post, channel domain.Channel, publisher domain.PublisherPort, externalPostID string, posted int, failures []commentFailure) {
+func (p *Processor) notifyPublished(ctx context.Context, post *domain.Post, channel domain.Channel, publisher domain.PublisherPort, outcome *domain.PublishResult, posted int, failures []commentFailure) {
 	desc := publisher.Describe()
 	icon := "✅"
 	if len(failures) > 0 {
@@ -44,10 +44,13 @@ func (p *Processor) notifyPublished(ctx context.Context, post *domain.Post, chan
 	}
 	lines := []string{icon + " Đã đăng · " + channel.Name}
 	// The public link comes from the adapter: a platform without one gets no link line.
-	if linker, ok := publisher.(domain.Permalinker); ok && externalPostID != "" {
-		if link := linker.PermalinkURL(channel, externalPostID); link != "" {
+	if linker, ok := publisher.(domain.Permalinker); ok && outcome.ExternalPostID != "" {
+		if link := linker.PermalinkURL(channel, outcome.ExternalPostID); link != "" {
 			lines = append(lines, link)
 		}
+	}
+	if outcome.Remark != "" {
+		lines = append(lines, outcome.Remark)
 	}
 	if total := posted + len(failures); total > 0 {
 		lines = append(lines, fmt.Sprintf("Bình luận: %d/%d", posted, total))
@@ -127,13 +130,17 @@ func failedStage(outcome *domain.PublishResult) string {
 		return stageContent
 	}
 	// A step can succeed and still return an unusable answer: then the last one is where it stopped.
-	action := outcome.Steps[len(outcome.Steps)-1].Action
+	failed := outcome.Steps[len(outcome.Steps)-1]
 	for _, s := range outcome.Steps {
 		if s.Error != nil {
-			action = s.Action
+			failed = s
 			break
 		}
 	}
+	if failed.Stage != "" {
+		return failed.Stage
+	}
+	action := failed.Action
 	if n, ok := strings.CutPrefix(action, "UPLOAD_ALBUM_PHOTO_"); ok {
 		return "Tải ảnh " + n + " của album"
 	}

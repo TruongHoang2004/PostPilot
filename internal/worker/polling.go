@@ -182,7 +182,7 @@ func (p *Processor) ask(ctx context.Context, awaiting *domain.AwaitingPost) (ann
 			if !rec.Changed {
 				return nil
 			}
-			return func() { p.announce(ctx, r, publisher, token, outcome.ExternalPostID, commentsHeld(rec, err)) }
+			return func() { p.announce(ctx, r, publisher, token, outcome, commentsHeld(rec, err)) }
 		}
 		p.recordUsage(ctx, r, outcome)
 		end = p.judge(ctx, r, outcome, err)

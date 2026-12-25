@@ -64,6 +64,12 @@ type ConnectorPort interface {
 	ListAccounts(ctx context.Context, app OAuthApp, grant ConnectGrant) (*ConnectListing, error)
 }
 
+// RefusalExplainer is an optional capability of a ConnectorPort: say why the platform sent a person back without a code.
+// code is the platform's word for it. It comes out of an address, so the sentence never repeats it.
+type RefusalExplainer interface {
+	ExplainRefusal(code string) string
+}
+
 // ConnectError is a connect failure whose text is safe to show to the user.
 type ConnectError struct{ Message string }
 

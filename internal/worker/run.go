@@ -170,7 +170,7 @@ func (p *Processor) attempt(ctx, running context.Context, r *run, stopRenewing f
 		p.recordSteps(ctx, r, outcome)
 		p.takesAgain(ctx, r)
 		if rec.Changed {
-			p.announce(ctx, r, publisher, token, outcome.ExternalPostID, commentsHeld(rec, err))
+			p.announce(ctx, r, publisher, token, outcome, commentsHeld(rec, err))
 		}
 		return nil, err
 	}
@@ -634,20 +634,20 @@ func commentsHeld(rec domain.PublishRecord, notStored error) error {
 }
 
 // announce posts the comments of a post that has just been published, unless they are held, and tells the operators.
-func (p *Processor) announce(ctx context.Context, r *run, publisher domain.PublisherPort, token, externalPostID string, held error) {
+func (p *Processor) announce(ctx context.Context, r *run, publisher domain.PublisherPort, token string, outcome *domain.PublishResult, held error) {
 	p.logger.Info("Successfully published post to channel",
-		"platform", r.channel.Platform, "post_id", r.post.ID, "channel_id", r.channel.ExternalID, "external_post_id", externalPostID)
+		"platform", r.channel.Platform, "post_id", r.post.ID, "channel_id", r.channel.ExternalID, "external_post_id", outcome.ExternalPostID)
 	var posted int
 	var failures []commentFailure
 	switch {
 	case held != nil:
 		failures = p.refuseComments(ctx, r.post, held)
-	case externalPostID == "":
+	case outcome.ExternalPostID == "":
 		failures = p.refuseComments(ctx, r.post, errCommentsNoID)
 	default:
-		posted, failures = p.postComments(ctx, r.post, r.channel, publisher, token, externalPostID, r.attempt)
+		posted, failures = p.postComments(ctx, r.post, r.channel, publisher, token, outcome.ExternalPostID, r.attempt)
 	}
 	telling, cancel := p.outliving(ctx)
 	defer cancel()
-	p.notifyPublished(telling, r.post, r.channel, publisher, externalPostID, posted, failures)
+	p.notifyPublished(telling, r.post, r.channel, publisher, outcome, posted, failures)
 }

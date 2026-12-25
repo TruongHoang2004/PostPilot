@@ -56,6 +56,7 @@ type PublishStepOutcome struct {
 	RawResponse    string
 	DurationMs     int64
 	Error          error
+	Stage          string // what operators read as the stage when this step fails; empty: the worker names it
 }
 
 // PublishHandle identifies a publication that is open at the platform. It holds bare values by name, e.g. publish_id and
@@ -88,6 +89,9 @@ type PublishResult struct {
 	// Steps are the calls to the platform, also those that failed. None: nothing was sent.
 	Steps          []PublishStepOutcome
 	FinalRateLimit RateLimitUsage
+	// Remark is what operators should know about a post that is out, e.g. that the platform shows it to fewer people than
+	// its author wanted. One line in their language, never a quote of the platform.
+	Remark string
 
 	// Only from adapters that save a handle:
 	Pending            bool // the platform has everything and is still working

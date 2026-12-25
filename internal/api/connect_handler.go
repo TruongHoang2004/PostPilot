@@ -119,7 +119,7 @@ func (s *Server) handleConnectCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if providerErr := query.Get("error"); providerErr != "" {
-		fail(providerErrorMessage(target.desc, providerErr, query.Get("error_description")))
+		fail(providerErrorMessage(target, providerErr, query.Get("error_description")))
 		return
 	}
 	if code == "" {
@@ -245,10 +245,13 @@ func (s *Server) connectAccounts(ctx context.Context, target *connectTarget, gra
 	}
 
 	for _, acc := range listing.Accounts {
-		progress := fmt.Sprintf("connected %d %ss", len(saved), desc.AccountNoun)
+		progress := ""
+		if len(saved) > 0 || desc.Platform == domain.PlatformFacebook {
+			progress = fmt.Sprintf("connected %d %ss; ", len(saved), desc.AccountNoun)
+		}
 		owner, err := s.store.FindChannelOrganization(ctx, desc.Platform, acc.ExternalID)
 		if err != nil {
-			return saved, taken, fmt.Errorf("%s; cannot check %s %s; retry after storage is available", progress, desc.AccountNoun, acc.ExternalID)
+			return saved, taken, fmt.Errorf("%scannot check %s %s; retry after storage is available", progress, desc.AccountNoun, acc.ExternalID)
 		}
 		if owner != "" && owner != orgID {
 			taken = append(taken, acc.Name)
@@ -256,12 +259,12 @@ func (s *Server) connectAccounts(ctx context.Context, target *connectTarget, gra
 		}
 		encToken, err := s.cipher.Encrypt(acc.AccessToken)
 		if err != nil {
-			return saved, taken, fmt.Errorf("%s; cannot encrypt credential for %s %s", progress, desc.AccountNoun, acc.ExternalID)
+			return saved, taken, fmt.Errorf("%scannot encrypt credential for %s %s", progress, desc.AccountNoun, acc.ExternalID)
 		}
 		encRefresh := ""
 		if acc.RefreshToken != "" {
 			if encRefresh, err = s.creds.SealRefreshToken(orgID, desc.Platform, acc.ExternalID, acc.RefreshToken); err != nil {
-				return saved, taken, fmt.Errorf("%s; cannot encrypt credential for %s %s", progress, desc.AccountNoun, acc.ExternalID)
+				return saved, taken, fmt.Errorf("%scannot encrypt credential for %s %s", progress, desc.AccountNoun, acc.ExternalID)
 			}
 		}
 		ch, err := s.store.UpsertChannel(ctx, &domain.Channel{
@@ -279,7 +282,7 @@ func (s *Server) connectAccounts(ctx context.Context, target *connectTarget, gra
 			ConnectionID:          connectionID,
 		})
 		if err != nil {
-			return saved, taken, fmt.Errorf("%s; could not save %s %s; retry after storage is available", progress, desc.AccountNoun, acc.ExternalID)
+			return saved, taken, fmt.Errorf("%scould not save %s %s; retry after storage is available", progress, desc.AccountNoun, acc.ExternalID)
 		}
 		ch.MaskedToken = crypto.MaskToken(acc.AccessToken)
 		saved = append(saved, ch)
@@ -315,14 +318,17 @@ func connectFailureText(desc domain.PlatformDescriptor, err error) string {
 
 // providerErrorMessage explains an error the platform sent to the callback. Facebook's own description has always
 // been shown; for other platforms the text is fixed.
-func providerErrorMessage(desc domain.PlatformDescriptor, code, description string) string {
-	switch {
-	case desc.Platform == domain.PlatformFacebook:
+func providerErrorMessage(target *connectTarget, code, description string) string {
+	if target.desc.Platform == domain.PlatformFacebook {
 		return description
-	case code == "access_denied":
-		return desc.DisplayName + " access was not granted"
 	}
-	return desc.DisplayName + " could not complete the connection; try again"
+	if explainer, ok := target.connector.(domain.RefusalExplainer); ok {
+		return explainer.ExplainRefusal(code)
+	}
+	if code == "access_denied" {
+		return target.desc.DisplayName + " access was not granted"
+	}
+	return target.desc.DisplayName + " could not complete the connection; try again"
 }
 
 // takenMessage explains that accounts already belong to another workspace.

@@ -154,7 +154,8 @@ func (s *secrets) cleanResult(outcome *domain.PublishResult) *domain.PublishResu
 	cleaned.Steps = slices.Clone(outcome.Steps)
 	for i := range cleaned.Steps {
 		step := &cleaned.Steps[i]
-		step.Action, step.RequestSummary, step.RawResponse = s.clean(step.Action), s.clean(step.RequestSummary), s.clean(step.RawResponse)
+		step.Action, step.Stage = s.clean(step.Action), s.clean(step.Stage)
+		step.RequestSummary, step.RawResponse = s.clean(step.RequestSummary), s.clean(step.RawResponse)
 		step.Error = s.cleanError(step.Error)
 	}
 	return &cleaned
