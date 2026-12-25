@@ -91,14 +91,19 @@ func (f *faults) next(name string) faultKind {
 
 // die ends every goroutine of the process at its next call: it waits until the test is over and exits.
 func (f *faults) die() {
+	f.kill()
+	<-f.over
+	runtime.Goexit()
+}
+
+// kill ends the process from outside, whatever it is doing: nothing it still does has an effect.
+func (f *faults) kill() {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	if !f.gone {
 		f.gone = true
 		close(f.dead)
 	}
-	f.mu.Unlock()
-	<-f.over
-	runtime.Goexit()
 }
 
 // stopIfDead ends a goroutine whose process has died in another one.
@@ -202,6 +207,9 @@ func (s *faultyStore) MarkPostPublished(ctx context.Context, id string, pub doma
 }
 func (s *faultyStore) MarkPostFailedOrRetry(ctx context.Context, id, run string, end domain.RunFailure) error {
 	return throughErr(s.f, "MarkPostFailedOrRetry", func() error { return s.real.MarkPostFailedOrRetry(ctx, id, run, end) })
+}
+func (s *faultyStore) FindMediaAssets(ctx context.Context, urls []string) ([]domain.MediaAsset, error) {
+	return through(s.f, "FindMediaAssets", func() ([]domain.MediaAsset, error) { return s.real.FindMediaAssets(ctx, urls) })
 }
 func (s *faultyStore) RecoverRuns(ctx context.Context, a domain.RecoveryAges) ([]domain.RecoveredPost, error) {
 	return through(s.f, "RecoverRuns", func() ([]domain.RecoveredPost, error) { return s.real.RecoverRuns(ctx, a) })
@@ -372,6 +380,8 @@ type process struct {
 type world struct {
 	*credEnv
 	site  *site
+	real  domain.PublisherPort // the platform, instead of the site
+	files domain.MediaSource
 	queue *redis.Client
 	page  *domain.Channel
 	over  chan struct{}
@@ -425,7 +435,11 @@ func (w *world) process(f fault, change ...func(*worker.Limits)) *process {
 	w.t.Helper()
 	p := &process{faults: &faults{fault: f, dead: make(chan struct{}), over: w.over}}
 	p.store = &faultyStore{f: p.faults, real: w.store, orgs: []string{w.org}}
-	registry, err := domain.NewPublisherRegistry(&adapter{p.faults, w.site})
+	platform := domain.PublisherPort(&adapter{p.faults, w.site})
+	if w.real != nil {
+		platform = w.real
+	}
+	registry, err := domain.NewPublisherRegistry(platform)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -443,16 +457,22 @@ func (w *world) process(f fault, change ...func(*worker.Limits)) *process {
 		}
 		_, _ = rw.Write([]byte(`{"ok":true}`))
 	}))
-	w.t.Cleanup(chat.CloseClientConnections)
+	w.t.Cleanup(func() { // not Close: it waits for the calls of a dead process
+		_ = chat.Listener.Close()
+		chat.CloseClientConnections()
+	})
 	logger := slog.New(slog.NewTextHandler(w.logs, nil))
 	notif := notifier.NewTelegramNotifier("1:t", "-100", logger).WithAPIBase(chat.URL)
-	cfg := &config.Config{RateLimitThresholdPercent: 80, FastWorkerConcurrency: 1, HeavyWorkerConcurrency: 1, SchedulerInterval: w.every, TokenCheckInterval: time.Hour, HealthCheckInterval: time.Hour}
+	cfg := &config.Config{RateLimitThresholdPercent: 80, FastWorkerConcurrency: 1, HeavyWorkerConcurrency: 1, UploadWorkerConcurrency: 1, SchedulerInterval: w.every, TokenCheckInterval: time.Hour, HealthCheckInterval: time.Hour}
 	limits := quickLimits
 	for _, c := range change {
 		c(&limits)
 	}
 	creds := w.service(w.store)
 	p.Processor = worker.NewProcessor(cfg, p.store, w.queue, creds, registry, notif, logger).WithLimits(limits)
+	if w.files != nil {
+		p.WithMedia(w.files)
+	}
 	p.sched = worker.NewScheduler(cfg, p.store, w.queue, creds, registry, notif, logger)
 	return p
 }
@@ -484,18 +504,32 @@ func (w *world) poll(p *process) {
 	}
 }
 
+var tiers = []string{domain.QueueTierFast, domain.QueueTierHeavy, domain.QueueTierUpload}
+
 func (w *world) drain(p *process) {
 	for w.jobs() > 0 {
-		job, err := w.queue.DequeuePublishJob(w.ctx, domain.QueueTierFast, 0)
-		if err != nil {
-			return
+		for _, tier := range tiers {
+			if w.depth(tier) == 0 {
+				continue
+			}
+			job, err := w.queue.DequeuePublishJob(w.ctx, tier, 0)
+			if err != nil {
+				return
+			}
+			_ = p.ProcessJob(w.ctx, *job)
 		}
-		_ = p.ProcessJob(w.ctx, *job)
 	}
 }
 
-func (w *world) jobs() int {
-	n, _ := w.queue.QueueDepth(w.t.Context(), domain.QueueTierFast)
+func (w *world) depth(tier string) int {
+	n, _ := w.queue.QueueDepth(w.t.Context(), tier)
+	return n
+}
+
+func (w *world) jobs() (n int) {
+	for _, tier := range tiers {
+		n += w.depth(tier)
+	}
 	return n
 }
 

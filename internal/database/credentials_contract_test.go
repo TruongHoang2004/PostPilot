@@ -95,6 +95,7 @@ type credEnv struct {
 	org      string
 	cipher   *crypto.TokenCipher
 	platform *rotatingPlatform
+	others   []domain.PublisherPort // platforms besides it
 	logs     *lockedBuffer
 	now      time.Time
 	limits   credentials.Limits
@@ -195,7 +196,7 @@ func (e *credEnv) logger() *slog.Logger { return slog.New(slog.NewTextHandler(e.
 
 func (e *credEnv) service(store database.Store) *credentials.Service {
 	e.t.Helper()
-	registry, err := domain.NewPublisherRegistry(e.platform)
+	registry, err := domain.NewPublisherRegistry(append([]domain.PublisherPort{e.platform}, e.others...)...)
 	if err != nil {
 		e.t.Fatal(err)
 	}

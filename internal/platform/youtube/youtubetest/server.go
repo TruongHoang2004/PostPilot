@@ -43,6 +43,7 @@ type Server struct {
 	channel  string
 	told     *string // the channel in the answer to an upload; nil: the one the video is on
 	locked   string
+	hidden   bool
 }
 
 type session struct {
@@ -108,6 +109,9 @@ func (y *Server) Tell(channel string) { y.change(func() { y.told = &channel }) }
 // Lock gives all new videos this visibility, whatever their authors want.
 func (y *Server) Lock(privacy string) { y.change(func() { y.locked = privacy }) }
 
+// Hide lets YouTube list none of its videos.
+func (y *Server) Hide(hidden bool) { y.change(func() { y.hidden = hidden }) }
+
 // Process sets the state of all videos that YouTube has not finished yet.
 func (y *Server) Process(upload, reason string) {
 	y.change(func() {
@@ -131,6 +135,16 @@ func (y *Server) Put(v Video) { y.change(func() { y.videos = append(y.videos, &v
 // Receive replaces what has arrived in a session, counted from 1.
 func (y *Server) Receive(n int, data []byte) {
 	y.change(func() { y.sessions[sessionID(n)].received = data })
+}
+
+// Received tells how much of a session, counted from 1, has arrived.
+func (y *Server) Received(n int) (bytes int) {
+	y.change(func() {
+		if s := y.sessions[sessionID(n)]; s != nil {
+			bytes = len(s.received)
+		}
+	})
+	return bytes
 }
 
 func (y *Server) change(what func()) {
@@ -299,7 +313,7 @@ func (y *Server) carryOut(call string, r *http.Request, f *Fault) (reply *Fault)
 		y.change(func() {
 			items := []any{}
 			for _, v := range y.videos {
-				if v.ID == r.URL.Query().Get("id") && r.URL.Query().Get("part") == "status" {
+				if v.ID == r.URL.Query().Get("id") && r.URL.Query().Get("part") == "status" && !y.hidden {
 					items = append(items, map[string]any{"id": v.ID, "status": v.Status})
 				}
 			}

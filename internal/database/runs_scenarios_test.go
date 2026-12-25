@@ -657,17 +657,18 @@ func TestDirectRuns(t *testing.T) {
 	})
 }
 
+func eventually(t *testing.T, done func() bool, state func() string) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("still %s", state())
+		}
+	}
+}
+
 // A started worker recovers and polls by itself, again and again.
 func TestStartedWorker(t *testing.T) {
 	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
-		eventually := func(t *testing.T, done func() bool, state func() string) {
-			t.Helper()
-			for end := time.Now().Add(5 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
-				if time.Now().After(end) {
-					t.Fatalf("still %s", state())
-				}
-			}
-		}
 		run := func(w *world, f fault, change func(*worker.Limits)) *process {
 			w.every = 10 * time.Millisecond
 			p := w.process(f, change)
