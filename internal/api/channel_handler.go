@@ -184,8 +184,12 @@ func (s *Server) handleVerifyChannelToken(w http.ResponseWriter, r *http.Request
 
 	if channel.HasRefreshToken() {
 		if s.checkedLately(ctx, channel) {
-			valid := channel.TokenStatus == domain.TokenStatusActive
-			writeJSON(w, http.StatusOK, map[string]any{"channel_id": channel.ID, "token_status": channel.TokenStatus, "is_valid": valid, "last_checked_at": channel.LastCheckedAt})
+			if at := channel.LastCheckedAt; at == nil || time.Since(*at) > verifyEvery {
+				s.writeCredentialCheck(w, r, channel, nil, credentials.ErrCredentialUnavailable) // the last question got no answer
+				return
+			}
+			// A channel that was disconnected since then did not get past AccessToken.
+			writeJSON(w, http.StatusOK, map[string]any{"channel_id": channel.ID, "token_status": channel.TokenStatus, "is_valid": true, "last_checked_at": channel.LastCheckedAt})
 			return
 		}
 		health, err := s.creds.Verify(ctx, channel, publisher, rawToken)
@@ -233,7 +237,8 @@ func (s *Server) checkedLately(ctx context.Context, channel *domain.Channel) boo
 }
 
 // writeCredentialCheck answers verify-token for a channel with a refresh token. Its status is never written here: only
-// a refused refresh token disconnects such a channel, and the credential service records that itself.
+// a refused refresh token or a change of the account disconnects such a channel, and the credential service records that
+// itself.
 func (s *Server) writeCredentialCheck(w http.ResponseWriter, r *http.Request, channel *domain.Channel, health *domain.TokenHealthResult, err error) {
 	body := map[string]any{"channel_id": channel.ID, "token_status": channel.TokenStatus, "is_valid": err == nil}
 	switch {

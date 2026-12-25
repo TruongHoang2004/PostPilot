@@ -118,6 +118,37 @@ func TestChannelHealthReportRefreshAndTenantScope(t *testing.T) {
 	}
 }
 
+// The same video on a Page and on a channel of another platform is what the product is for, not a repetition.
+func TestHealthComparesChannelsOfOnePlatform(t *testing.T) {
+	for other, repeated := range map[domain.PlatformType]int{"FACEBOOK": 1, "": 1, "TESTPLAT": 0} {
+		f := newExpiringFixture(t)
+		enc, _ := f.s.cipher.Encrypt("token")
+		connect := func(platform domain.PlatformType, id string) *domain.Channel {
+			ch, err := f.s.store.UpsertChannel(f.tenant(t), &domain.Channel{Platform: platform, ExternalID: id, Name: id, EncryptedAccessToken: enc, TokenStatus: domain.TokenStatusActive, IsActive: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ch
+		}
+		page := connect(domain.PlatformFacebook, "page")
+		for _, ch := range []*domain.Channel{page, connect(other, "second")} {
+			if _, err := f.s.store.CreatePost(f.tenant(t), &domain.Post{ChannelID: ch.ID, Content: "Clip Tết", MediaType: domain.MediaTypeVideo, MediaURLs: []string{"https://cdn.example/clip.mp4"},
+				Status: domain.PostStatusScheduled, ScheduledAt: time.Now().UTC().Add(time.Minute), MaxRetries: 3}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		code, body := callAsOwner(t, f.s, f.h, http.MethodGet, "/api/v1/channels/"+page.ID+"/health")
+		var got struct {
+			Report struct {
+				Shared []domain.SharedContent `json:"shared_content"`
+			} `json:"report"`
+		}
+		if err := json.Unmarshal([]byte(body), &got); err != nil || code != http.StatusOK || len(got.Report.Shared) != repeated {
+			t.Errorf("%q: %d, %d repeated, %v", other, code, len(got.Report.Shared), err)
+		}
+	}
+}
+
 func mustJSON(t *testing.T, v any) string {
 	t.Helper()
 	raw, err := json.Marshal(v)

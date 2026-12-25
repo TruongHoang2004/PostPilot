@@ -75,7 +75,7 @@ Kênh có refresh token (nền tảng có access token hết hạn) được là
 - Refresh token bị từ chối hoặc hết hạn: `200`, `is_valid: false`, `token_status: EXPIRED`; phải kết nối lại tài khoản.
 - Tài khoản đã chuyển sang dùng một kênh khác (Google cho phép): như trên, thêm `account_changed: true`; phải kết nối lại bằng đúng kênh.
 - Máy chủ chưa cấu hình ứng dụng của nền tảng: `500 {"error":"platform is not configured"}`.
-- Nền tảng chỉ được hỏi một lần mỗi 10 phút cho một kênh, vì mọi workspace dùng chung hạn mức gọi API của PostPilot. Trong lúc đó API trả trạng thái đã lưu: `token_status`, `is_valid`, `last_checked_at`.
+- Nền tảng chỉ được hỏi một lần mỗi 10 phút cho một kênh, vì mọi workspace dùng chung hạn mức gọi API của PostPilot. Trong lúc đó API trả trạng thái đã lưu: `token_status`, `is_valid`, `last_checked_at`; nếu lượt hỏi gần nhất không có câu trả lời thì trả như dòng đầu.
 
 ### `DELETE /api/v1/channels/{id}`
 Ngắt kết nối và xóa vĩnh viễn Kênh phát sóng khỏi hệ thống, tự động xóa sạch các bài viết, lịch hẹn liên quan và dọn dẹp bộ nhớ đệm Rate Limit trong Redis.

@@ -242,7 +242,7 @@ console.log("PASS: board drop times and hour rows");
 
   for (const [what, log, failed] of [
     ["Facebook published", { http_status: 200 }, false], ["YouTube wants the rest", { http_status: 308 }, false], ["YouTube has it", { http_status: 201, error_code: 0 }, false],
-    ["TikTok refuses with HTTP 200", { http_status: 200, error_code: 403 }, true], ["Facebook is down", { http_status: 500 }, true], ["refused", { http_status: 400, error_code: 100 }, true], ["refused without a code", { http_status: 403 }, true],
+    ["TikTok refuses with HTTP 200", { http_status: 200, error_code: 403 }, true], ["Facebook is down", { http_status: 500 }, true], ["refused", { http_status: 400, error_code: 100 }, true], ["refused without a code", { http_status: 403 }, true], ["a bad request without a code", { http_status: 400 }, true],
     ["no answer", { http_status: 0 }, true],
   ]) assert.equal(stepFailed(log), failed, what);
 
@@ -277,7 +277,6 @@ console.log("PASS: board drop times and hour rows");
   assert.deepEqual(checked({ is_valid: false, token_status: "ACTIVE", error: "token verification unavailable; check connection and retry" }), { tone: "warning", label: "Chưa kiểm tra được", detail: "Thử lại sau." }, "nothing is known, so nothing is said about the connection");
   assert.deepEqual(checked({ is_valid: false, token_status: "EXPIRED", error: "token verification unavailable; check connection and retry" }), { ...gone, detail: "Facebook không trả lời. Thử lại sau." }, "no English sentence of the API");
   assert.deepEqual(checked({ is_valid: true, token_status: "ACTIVE", last_checked_at: "2026-12-25T01:00:00Z" }), { tone: "success", label: "Kết nối tốt" }, "the stored state of an earlier check");
-  assert.deepEqual(checked({ is_valid: true, token_status: "ACTIVE", last_checked_at: null }), { tone: "warning", label: "Chưa kiểm tra được", detail: "Thử lại sau." }, "no check has ever been answered");
 
   const shop = { name: "Shop A", platform: "FACEBOOK" }, clips = { name: "Shop A", platform: "YOUTUBE" };
   assert.equal(channelLabel(shop, [shop, { platform: "FACEBOOK" }]), "Shop A", "one platform: the name alone");

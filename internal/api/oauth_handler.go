@@ -716,7 +716,7 @@ small{color:#8c959f;font-size:12px}
 </style></head><body><div class="card">
 <h1>Kết nối PostPilot</h1>
 {{if .Params}}
-<div class="app"><b>{{.AppName}}</b> muốn truy cập PostPilot thay bạn: xem, tạo, lên lịch và đăng bài trên các kênh bạn có quyền.<br><small>Sau khi đồng ý sẽ quay lại: {{.RedirectHost}}</small></div>
+<div class="app"><b>{{.AppName}}</b> muốn truy cập PostPilot thay bạn: xem, tạo, duyệt, lên lịch, đăng và huỷ bài trên mọi kênh bạn có quyền.<br><small>Sau khi đồng ý sẽ quay lại: {{.RedirectHost}}</small></div>
 {{end}}
 {{if .Error}}<div class="err">{{.Error}}</div>{{end}}
 {{if .Params}}

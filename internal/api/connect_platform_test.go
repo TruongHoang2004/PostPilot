@@ -16,6 +16,7 @@ import (
 
 	"github.com/TruongHoang2004/PostPilot/internal/config"
 	"github.com/TruongHoang2004/PostPilot/internal/crypto"
+	"github.com/TruongHoang2004/PostPilot/internal/database"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
 )
@@ -109,6 +110,22 @@ func (f *platformFixture) begin(t *testing.T) *http.Cookie {
 func (f *platformFixture) finish(t *testing.T, platform, query string, cookie *http.Cookie) *httptest.ResponseRecorder {
 	t.Helper()
 	return f.get(t, "", "/api/v1/auth/"+platform+"/callback?"+query+"&state="+url.QueryEscape(cookie.Value), cookie)
+}
+
+// ownerUnknown is a store that cannot say whose an account is.
+type ownerUnknown struct{ database.Store }
+
+func (ownerUnknown) FindChannelOrganization(context.Context, domain.PlatformType, string) (string, error) {
+	return "", errors.New("db down")
+}
+
+// How many accounts are connected already is told on Facebook, where there are several, and never as "0" elsewhere.
+func TestNothingIsConnectedYet(t *testing.T) {
+	f := newPlatformFixture(t)
+	f.s.store = ownerUnknown{f.s.store}
+	wantRedirect(t, f.finish(t, "testplat", "code=c1", f.begin(t)), connectFailure("cannot check Studio s1; retry after storage is available"))
+	state, cookie := f.start(t)
+	wantRedirect(t, f.callback("code=c&state="+url.QueryEscape(state), cookie), connectFailure("connected 0 Pages; cannot check Page p1; retry after storage is available"))
 }
 
 func TestConnectAnotherPlatformThroughThePort(t *testing.T) {

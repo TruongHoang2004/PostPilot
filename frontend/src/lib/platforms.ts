@@ -54,9 +54,9 @@ export function connectResult(platform: PlatformType | null, params: { get(name:
   };
 }
 
-/** What the check of a channel's connection has found out. A time of null: the platform has never answered one yet. */
+/** What the check of a channel's connection has found out. */
 export function checkResult(result: VerifyTokenResponse, platform?: PlatformType): { tone: "success" | "warning" | "danger"; label: string; detail?: string } {
-  if (result.is_valid && result.last_checked_at !== null) return { tone: "success", label: "Kết nối tốt" };
+  if (result.is_valid) return { tone: "success", label: "Kết nối tốt" };
   if (result.token_status === "ACTIVE") return { tone: "warning", label: "Chưa kiểm tra được", detail: "Thử lại sau." };
   return {
     tone: "danger", label: "Kết nối không còn dùng được",

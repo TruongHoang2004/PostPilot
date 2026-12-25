@@ -200,7 +200,7 @@ export interface VerifyTokenResponse {
   debug_info?: TokenDebugInfo;
   error?: string;
   account_changed?: boolean; // the account acts on another channel than the connected one
-  last_checked_at?: string | null;  // the platform was not asked now: this is when it was, null: never
+  last_checked_at?: string;  // the platform was not asked now: this is when it was
 }
 
 // Multi-Tenant, RBAC & Approval Types

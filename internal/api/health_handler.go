@@ -92,8 +92,8 @@ func healthLocation(r *http.Request) *time.Location {
 	return time.UTC
 }
 
-// buildChannelHealth gathers a Page's posts, the workspace's other visible Pages' posts (for shared
-// content), stored statistics and connections, and evaluates them.
+// buildChannelHealth gathers a Page's posts, the posts of the workspace's other visible channels on the same platform (for
+// shared content), stored statistics and connections, and evaluates them.
 func (s *Server) buildChannelHealth(ctx context.Context, channel *domain.Channel, loc *time.Location) (domain.PageHealthReport, error) {
 	now := time.Now().UTC()
 	from := now.AddDate(0, 0, -(domain.HealthHistoryDays + 1))
@@ -123,7 +123,7 @@ func (s *Server) buildChannelHealth(ctx context.Context, channel *domain.Channel
 	onAccount := 0
 	for _, c := range channels {
 		names[c.ID] = c.Name
-		if role, ok := s.resolveChannelPermission(ctx, c.ID); ok && domain.CanViewChannel(role) {
+		if role, ok := s.resolveChannelPermission(ctx, c.ID); ok && domain.CanViewChannel(role) && c.Platform == channel.Platform {
 			visible[c.ID] = true
 		}
 		if c.IsActive && channel.ConnectedAccountID != "" && c.ConnectedAccountID == channel.ConnectedAccountID {

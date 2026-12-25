@@ -3,13 +3,18 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/TruongHoang2004/PostPilot/internal/database"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
+	"github.com/TruongHoang2004/PostPilot/internal/infra/redis"
+	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
 )
 
 func (p *expiringPlatform) Revoke(_ context.Context, _ domain.OAuthApp, held domain.TokenGrant) error {
@@ -100,6 +105,47 @@ func TestDeleteAChannelWhoseAccessStays(t *testing.T) {
 	}
 }
 
+// goneStore cannot remove a channel.
+type goneStore struct {
+	database.Store
+	err error
+}
+
+func (s goneStore) RemoveChannel(context.Context, string, bool, time.Duration) (domain.ChannelCredential, int, error) {
+	return domain.ChannelCredential{}, 0, s.err
+}
+
+func TestDeletionThatFails(t *testing.T) {
+	usage := domain.RateLimitUsage{CallCount: 40}
+	f := newExpiringFixture(t)
+	ch := f.channel(t, "good", false)
+	if err := f.s.redis.SaveChannelRateLimit(t.Context(), ch.RateLimitKey(), usage); err != nil {
+		t.Fatal(err)
+	}
+	whole := f.s.store
+	for err, want := range map[error]string{
+		domain.ErrChannelNotFound:                       `404 {"error":"channel not found"}`,
+		errors.New("deadlock while deleting s1 (hush)"): `500 {"error":"the channel could not be deleted; try again"}`,
+	} {
+		f.s.store = goneStore{whole, err}
+		code, body := callAsOwner(t, f.s, f.h, http.MethodDelete, "/api/v1/channels/"+ch.ID)
+		if got := fmt.Sprint(code, " ", body); got != want || len(f.plat.revoked) != 0 {
+			t.Errorf("%v: %s, revoked %+v", err, got, f.plat.revoked)
+		}
+	}
+	if got, _ := f.s.redis.GetChannelRateLimit(t.Context(), ch.RateLimitKey()); got != usage {
+		t.Fatalf("what is known of the channel is gone: %+v", got)
+	}
+	f.s.store = whole
+	f.logs.Reset() // the operators may read what the database has said
+	if code, body := f.delete(t, ch.ID, ""); code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	if got, _ := f.s.redis.GetChannelRateLimit(t.Context(), ch.RateLimitKey()); got != (domain.RateLimitUsage{}) {
+		t.Fatalf("left behind: %+v", got)
+	}
+}
+
 // A Page is deleted as before: at once, with whatever is on its way.
 func TestDeleteAPage(t *testing.T) {
 	f := newExpiringFixture(t)
@@ -111,20 +157,141 @@ func TestDeleteAPage(t *testing.T) {
 	}
 }
 
+// Nobody could revoke the access later: the browser that goes away in the middle changes nothing.
+func TestAccessIsRevokedWithoutTheClient(t *testing.T) {
+	f := newExpiringFixture(t)
+	ch := f.channel(t, "good", false)
+	f.started(t, ch)
+	ctx, leave := context.WithCancel(t.Context())
+	f.s.store = leavingStore{f.s.store, leave}
+	serveTest(t, f.s, f.h, httptest.NewRecorder(), httptest.NewRequest(http.MethodDelete, "/api/v1/channels/"+ch.ID+"?abandon=true", nil).WithContext(ctx))
+	if ctx.Err() == nil || len(f.channels(t)) != 0 || len(f.plat.revoked) != 1 {
+		t.Fatalf("%d channels, revoked %+v", len(f.channels(t)), f.plat.revoked)
+	}
+	if logs, _ := f.s.store.ListAuditLogs(f.tenant(t), domain.DefaultOrganizationID, 10); len(logs) != 1 || logs[0].Action != "CHANNEL_DELETE" {
+		t.Fatalf("audit %+v", logs)
+	}
+}
+
+// leavingStore lets the client go away right after the channel has been removed.
+type leavingStore struct {
+	database.Store
+	leave func()
+}
+
+func (s leavingStore) RemoveChannel(ctx context.Context, id string, abandon bool, wait time.Duration) (domain.ChannelCredential, int, error) {
+	defer s.leave()
+	return s.Store.RemoveChannel(ctx, id, abandon, wait)
+}
+
+func TestWhoMayCheckAndDeleteAChannel(t *testing.T) {
+	for role, allowed := range map[string]bool{"OWNER": true, "ADMIN": true, "MANAGER": true, "APPROVER": false, "EDITOR": false, "VIEWER": false, "MEMBER": false} {
+		f := newExpiringFixture(t)
+		ch := f.channel(t, "good", false)
+		asked := 0
+		f.plat.onVerify = func() { asked++ }
+		call := func(method, path string) int {
+			req, rec := httptest.NewRequest(method, "/api/v1/channels/"+ch.ID+path, nil), httptest.NewRecorder()
+			authenticateTestRole(t, f.s, req, role, "")
+			f.h.ServeHTTP(rec, req)
+			return rec.Code
+		}
+		want, times := http.StatusForbidden, 0
+		if allowed {
+			want, times = http.StatusOK, 1
+		}
+		if check, remove := call(http.MethodPost, "/verify-token"), call(http.MethodDelete, "?abandon=true"); check != want || remove != want ||
+			asked != times || len(f.plat.revoked) != times || len(f.channels(t)) != 1-times {
+			t.Errorf("%s: check %d, delete %d, %d questions, %d revoked, %d channels", role, check, remove, asked, len(f.plat.revoked), len(f.channels(t)))
+		}
+	}
+}
+
+// verify is what a person sees who has a channel checked.
+func (f *expiringFixture) verify(t *testing.T, id string) map[string]any {
+	t.Helper()
+	code, body := callAsOwner(t, f.s, f.h, http.MethodPost, "/api/v1/channels/"+id+"/verify-token")
+	var got map[string]any
+	if err := json.Unmarshal([]byte(body), &got); err != nil || code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	return got
+}
+
+const cannotSay = "token verification unavailable; check connection and retry"
+
+// A question without an answer has used up the turn. Until the next one nobody is told that all is well.
+func TestCheckWithoutAnAnswer(t *testing.T) {
+	for name, checked := range map[string]time.Duration{"never checked": 0, "checked yesterday": 24 * time.Hour} {
+		f := newExpiringFixture(t)
+		ch := f.channel(t, "good", false)
+		if checked > 0 {
+			if err := f.s.store.MarkChannelTokenChecked(f.tenant(t), ch.ID, time.Now().Add(-checked)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		asked := 0
+		f.plat.onVerify, f.plat.verifyErr = func() { asked++ }, errProviderLeak
+		for range 2 {
+			if got := f.verify(t, ch.ID); got["is_valid"] != false || got["error"] != cannotSay || got["token_status"] != domain.TokenStatusActive {
+				t.Fatalf("%s: %v", name, got)
+			}
+		}
+		if err := f.s.store.MarkChannelTokenChecked(f.tenant(t), ch.ID, time.Now()); err != nil { // by the daily check
+			t.Fatal(err)
+		}
+		if got := f.verify(t, ch.ID); got["is_valid"] != true || asked != 1 {
+			t.Fatalf("%s: %v after %d questions", name, got, asked)
+		}
+	}
+}
+
+func TestCheckWithoutRedis(t *testing.T) {
+	f := newExpiringFixture(t)
+	ch := f.channel(t, "good", false)
+	f.plat.onVerify = func() { t.Error("asked, although nobody can say when it was asked last") }
+	f.s.redis = redis.NewClient("127.0.0.1:1", "", 0)
+	if got := f.verify(t, ch.ID); got["is_valid"] != false || got["error"] != cannotSay {
+		t.Fatalf("%v", got)
+	}
+}
+
+// Facebook gives every Page calls of its own: it is asked every time, as before.
+func TestFacebookIsAskedEveryTime(t *testing.T) {
+	f := newExpiringFixture(t)
+	asked := 0
+	f.s.fbClient = facebook.NewClient("https://graph.facebook.com", "v20.0").WithHTTPClient(&http.Client{Transport: countedGraph{&asked}})
+	f.s.registry = testRegistry(t, f.s.fbClient)
+	page := facebookChannel(t, f.s, "")
+	for range 2 {
+		if got := f.verify(t, page.ID); got["is_valid"] != true || got["debug_info"] == nil {
+			t.Fatalf("%v", got)
+		}
+	}
+	if asked != 2 {
+		t.Fatalf("asked %d times", asked)
+	}
+}
+
+type countedGraph struct{ asked *int }
+
+func (g countedGraph) RoundTrip(r *http.Request) (*http.Response, error) {
+	*g.asked++
+	return debugTokenGraph{`{"data":{"is_valid":true}}`}.RoundTrip(r)
+}
+
 // Every check costs calls that all workspaces share.
 func TestVerifyTokenAsksThePlatformSeldom(t *testing.T) {
+	if verifyEvery != 10*time.Minute {
+		t.Errorf("asked every %s", verifyEvery)
+	}
 	f := newExpiringFixture(t)
 	ch := f.channel(t, "good", false)
 	asked := 0
 	f.plat.onVerify = func() { asked++ }
 	verify := func() map[string]any {
 		t.Helper()
-		code, body := callAsOwner(t, f.s, f.h, http.MethodPost, "/api/v1/channels/"+ch.ID+"/verify-token")
-		var got map[string]any
-		if err := json.Unmarshal([]byte(body), &got); err != nil || code != http.StatusOK {
-			t.Fatalf("%d %s", code, body)
-		}
-		return got
+		return f.verify(t, ch.ID)
 	}
 	if got := verify(); got["is_valid"] != true || got["debug_info"] == nil {
 		t.Fatalf("first: %v", got)
@@ -137,6 +304,22 @@ func TestVerifyTokenAsksThePlatformSeldom(t *testing.T) {
 	if asked != 1 {
 		t.Fatalf("the platform was asked %d times", asked)
 	}
+	another := *ch
+	another.ID, another.ExternalID = "", "s2"
+	other, err := f.s.store.UpsertChannel(f.tenant(t), &another)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.EncryptedRefreshToken, err = f.s.creds.SealRefreshToken(domain.DefaultOrganizationID, other.Platform, "s2", "hush"); err != nil {
+		t.Fatal(err)
+	}
+	if other, err = f.s.store.UpsertChannel(f.tenant(t), other); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.verify(t, other.ID); got["is_valid"] != true || asked != 2 {
+		t.Fatalf("each channel has a turn of its own: %v after %d questions", got, asked)
+	}
+	asked = 1
 	if err := f.s.store.UpdateChannelTokenStatus(f.tenant(t), ch.ID, domain.TokenStatusExpired, time.Now()); err != nil {
 		t.Fatal(err)
 	}
