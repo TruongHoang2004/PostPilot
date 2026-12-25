@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf16"
 )
 
@@ -35,6 +36,7 @@ type Server struct {
 	videos   []*Video
 	calls    []string
 	kinds    map[string]int
+	taken    int    // transfers that have ended
 	uploads  int    // that the quota still gives
 	token    string // the access token that is accepted
 	refresh  string // the refresh token that is accepted
@@ -66,9 +68,10 @@ type Fault struct {
 	Header  map[string]string
 	Keep    bool // of a file: the first CutAt bytes arrive before the connection breaks
 	CutAt   int
-	Mute    bool // the call is carried out, and the connection breaks before the answer
-	Hang    bool // with Keep or Mute: the connection stays open, and the caller waits
-	Unnamed bool // the call is carried out, but about a finished video the answer says only that every byte has arrived
+	Mute    bool   // the call is carried out, and the connection breaks before the answer
+	Hang    bool   // with Keep or Mute: the connection stays open, and the caller waits
+	Unnamed bool   // the call is carried out, but about a finished video the answer says only that every byte has arrived
+	Then    func() // called when that has been done, before the caller hears anything
 }
 
 // New starts a YouTube that knows one Google account with one channel.
@@ -219,20 +222,37 @@ func (y *Server) serve(w http.ResponseWriter, r *http.Request) {
 	if !allowed {
 		f = Refusal(http.StatusUnauthorized, "authError")
 	}
+	var reply *Fault // nil: the connection breaks
 	switch {
 	case f.Status > 0:
-		answer(w, f)
-		return
-	case f.Status == 0 && !f.Mute && !f.Keep && !f.Unnamed:
-		y.cut(w, r, f)
-		return
+		reply = f
+	case f.Status < 0 || f.Unnamed:
+		reply = y.carryOut(call, r, f)
+	case f.Mute || f.Keep:
+		y.carryOut(call, r, f)
 	}
-	reply := y.carryOut(call, r, f)
-	if f.Status == 0 && !f.Unnamed {
+	if call == "SEND" {
+		y.change(func() { y.taken++ })
+	}
+	if f.Then != nil {
+		f.Then()
+	}
+	if reply == nil {
 		y.cut(w, r, f)
 		return
 	}
 	answer(w, reply)
+}
+
+// Settle waits until n transfers have ended. A caller that breaks one off can ask before YouTube has noticed.
+func (y *Server) Settle(n int) {
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		settled := false
+		y.change(func() { settled = y.taken >= n })
+		if settled {
+			return
+		}
+	}
 }
 
 func answer(w http.ResponseWriter, f *Fault) {

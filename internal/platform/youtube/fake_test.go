@@ -91,11 +91,12 @@ func (p *post) publish(ctx context.Context) (*domain.PublishResult, error) {
 }
 
 // stallOnce gives up a transfer quickly when nothing moves, and has patience after the first interruption: a busy machine
-// must not break the next one off too.
-func stallOnce(a *Adapter) {
+// must not break the next one off too. resting is what goes on in the meantime.
+func stallOnce(a *Adapter, resting func()) {
 	a.stall = 100 * time.Millisecond
 	a.cfg.Pause = func(ctx context.Context, _ time.Duration) error {
 		a.stall = time.Minute
+		resting()
 		return ctx.Err()
 	}
 }

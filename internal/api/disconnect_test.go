@@ -230,7 +230,7 @@ const cannotSay = "token verification unavailable; check connection and retry"
 
 // A question without an answer has used up the turn. Until the next one nobody is told that all is well.
 func TestCheckWithoutAnAnswer(t *testing.T) {
-	for name, checked := range map[string]time.Duration{"never checked": 0, "checked yesterday": 24 * time.Hour} {
+	for name, checked := range map[string]time.Duration{"never checked": 0, "checked a while ago": 11 * time.Minute} {
 		f := newExpiringFixture(t)
 		ch := f.channel(t, "good", false)
 		if checked > 0 {

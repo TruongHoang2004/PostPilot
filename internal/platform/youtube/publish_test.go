@@ -155,20 +155,10 @@ func TestInterruptedUploads(t *testing.T) {
 			return nil
 		}, []string{"START", "SEND", "ASK", "SEND 100-4999/5000", "ASK", "SEND 200-4999/5000", "ASK", "SEND 300-4999/5000", "ASK", "SEND 400-4999/5000", "ASK",
 			"SEND 500-4999/5000", "ASK", "SEND 600-4999/5000", "ASK", "SEND 700-4999/5000", "ASK", "SEND 800-4999/5000"}},
-		"part taken": {once("SEND", fault{Status: 308, Header: map[string]string{"Range": "bytes=0-99"}}), []string{"START", "SEND", "SEND 100-4999/5000"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			y, a := newFakeYouTube(t)
 			y.Break(tc.fault)
-			if name == "part taken" {
-				y.Break(func(c string, n int) *fault {
-					if c == "SEND" && n == 1 {
-						y.Receive(1, newPost(t, a, 5000).file[:100])
-						return &fault{Status: 308, Header: map[string]string{"Range": "bytes=0-99"}}
-					}
-					return nil
-				})
-			}
 			p := newPost(t, a, 5000)
 			result, err := p.publish(t.Context())
 			if err != nil || !result.Pending {
@@ -182,14 +172,36 @@ func TestInterruptedUploads(t *testing.T) {
 	}
 }
 
+// YouTube says after each transfer how much it has. The next one goes on there, also when it is less than before.
+func TestPartsOfAFile(t *testing.T) {
+	y, a := newFakeYouTube(t)
+	p := newPost(t, a, 5000)
+	y.Break(func(c string, n int) *fault {
+		switch {
+		case c == "SEND" && n == 1:
+			y.Receive(1, p.file[:50])
+			return &fault{Status: 308, Header: map[string]string{"Range": "bytes=0-99"}}
+		case c == "SEND" && n == 2:
+			return &fault{Status: 308, Header: map[string]string{"Range": "bytes=0-49"}}
+		}
+		return nil
+	})
+	if result, err := p.publish(t.Context()); err != nil || !result.Pending {
+		t.Fatalf("%+v, %v", result, err)
+	}
+	if want := []string{"START", "SEND", "SEND 100-4999/5000", "SEND 50-4999/5000"}; !slices.Equal(y.Calls(), want) {
+		t.Fatalf("calls %q", y.Calls())
+	}
+	onlyVideo(t, y, p.file)
+}
+
 // The process ends in the middle: the next one goes on where YouTube is.
 func TestUploadGoesOnAfterARestart(t *testing.T) {
 	y, a := newFakeYouTube(t)
 	ctx, stop := context.WithCancel(t.Context())
 	y.Break(func(call string, n int) *fault {
 		if call == "SEND" && n == 1 {
-			stop()
-			return &fault{Keep: true, CutAt: 2000}
+			return &fault{Keep: true, CutAt: 2000, Then: stop}
 		}
 		return nil
 	})
@@ -216,8 +228,7 @@ func TestOnlyAsk(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	y.Break(func(call string, n int) *fault {
 		if call == "SEND" && n == 1 {
-			stop()
-			return &fault{Keep: true, CutAt: 2000}
+			return &fault{Keep: true, CutAt: 2000, Then: stop}
 		}
 		return nil
 	})
@@ -231,6 +242,13 @@ func TestOnlyAsk(t *testing.T) {
 	if want := []string{"START", "SEND", "ASK"}; !slices.Equal(y.Calls(), want) || p.handle[keySession] == "" || len(y.Videos()) != 0 {
 		t.Fatalf("calls %q, handle %v", y.Calls(), p.handle)
 	}
+	y.Break(func(string, int) *fault { return &fault{} })
+	result, err = p.publish(t.Context())
+	p.wantError(t, result, err, want{text: "YouTube không trả lời", retry: true}) // nobody knows how much has arrived
+	if want := []string{"START", "SEND", "ASK"}; !slices.Equal(slices.Compact(y.Calls()), want) {
+		t.Fatalf("calls %q", y.Calls())
+	}
+	y.Break(nil)
 	session := p.handle[keySession]
 	p.onlyAsk = false // the person wants it sent
 	if result, err = p.publish(t.Context()); err != nil || !result.Pending {
@@ -551,15 +569,16 @@ func TestEndlessTransfers(t *testing.T) {
 func TestNoAnswerInTime(t *testing.T) {
 	for _, call := range []string{"START", "ASK", "STATUS", "CHANNEL", "TOKEN"} {
 		t.Run(call, func(t *testing.T) {
+			t.Parallel()
 			y, a := newFakeYouTube(t)
-			a.reply = 50 * time.Millisecond
+			a.reply = 500 * time.Millisecond // the call has to reach YouTube within it, also on a busy machine
 			y.Break(func(c string, _ int) *fault {
 				if c == call {
 					return &fault{Mute: true, Hang: true}
 				}
 				return nil
 			})
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			p := newPost(t, a, 100)
 			var err error
@@ -611,7 +630,7 @@ func TestStorageThatDoesNotDeliver(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			y, a := newFakeYouTube(t)
-			stallOnce(a)
+			stallOnce(a, func() { y.Settle(1) })
 			p := newPost(t, a, 5000)
 			opened := 0
 			p.body = func(rest []byte) io.ReadCloser {
@@ -774,7 +793,7 @@ func TestSlowTransfer(t *testing.T) {
 // A transfer in which nothing moves is cut.
 func TestStalledTransfer(t *testing.T) {
 	y, a := newFakeYouTube(t)
-	stallOnce(a)
+	stallOnce(a, func() {})
 	release := make(chan struct{})
 	var hung atomic.Bool
 	inner := y.Config.Handler
