@@ -108,8 +108,8 @@ Studio hiện *Tạm hoãn* kèm giờ thử lại. Không cần làm gì: bài 
 ```bash
 docker exec -it shared-postgres psql -U fbposter -d fb_autoposter -c \
   "SELECT id, channel_id, next_retry_at, last_error_message FROM posts WHERE status = 'FAILED' AND last_error_code = 429 AND next_retry_at IS NOT NULL ORDER BY next_retry_at;"
-docker exec -it shared-redis redis-cli --scan --pattern 'postpilot:hold:*'
-docker exec -it shared-redis redis-cli GET postpilot:hold:platform:<NỀN TẢNG>
+docker exec -it shared-redis sh -c 'REDISCLI_AUTH=$REDIS_PASSWORD redis-cli --scan --pattern "postpilot:hold:*"'
+docker exec -it shared-redis sh -c 'REDISCLI_AUTH=$REDIS_PASSWORD redis-cli GET postpilot:hold:platform:<NỀN TẢNG>'
 ```
 
 Số đầu tiên của giá trị là lúc hết chờ (Unix, giây). Khoá còn thêm 1 giờ sau đó, nên có khoá chưa chắc là đang chờ.
@@ -119,12 +119,12 @@ Số đầu tiên của giá trị là lúc hết chờ (Unix, giây). Khoá cò
 * Một bài, khi chỉ kênh của nó bị giới hạn: bấm *Thử lại ngay*. Các bài khác giữ giờ đã hẹn.
 * Mọi bài của một kênh hoặc cả nền tảng: xoá giờ chờ trong Redis, rồi cho các bài thử lại ngay.
   ```bash
-  docker exec -it shared-redis redis-cli DEL postpilot:hold:platform:<NỀN TẢNG>   # một kênh: postpilot:hold:channel:<id kênh>
+  docker exec -it shared-redis sh -c 'REDISCLI_AUTH=$REDIS_PASSWORD redis-cli DEL postpilot:hold:platform:<NỀN TẢNG>'   # một kênh: postpilot:hold:channel:<id kênh>
   docker exec -it shared-postgres psql -U fbposter -d fb_autoposter -c \
     "UPDATE posts SET next_retry_at = NOW() WHERE status = 'FAILED' AND last_error_code = 429 AND next_retry_at > NOW()
      AND channel_id IN (SELECT id FROM channels WHERE platform = '<NỀN TẢNG>');"   # một kênh: AND channel_id = '<id kênh>'
   ```
-* Lý do là "workspace đã dùng hết lượt đăng…": xoá thêm khoá `postpilot:share:<NỀN TẢNG>:<kỳ>:<id workspace>`, tìm bằng `redis-cli --scan --pattern 'postpilot:share:*'`. Workspace được tính lại từ đầu cho cả kỳ, nên chỉ làm khi nền tảng đã tăng hạn mức.
+* Lý do là "workspace đã dùng hết lượt đăng…": xoá thêm khoá `postpilot:share:<NỀN TẢNG>:<kỳ>:<id workspace>`, tìm bằng `--scan --pattern "postpilot:share:*"` như trên. Workspace được tính lại từ đầu cho cả kỳ, nên chỉ làm khi nền tảng đã tăng hạn mức.
 
 ## Worker không đọc được tệp đã tải lên
 
