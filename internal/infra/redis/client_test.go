@@ -226,7 +226,7 @@ func TestLastHold(t *testing.T) {
 		if err := c.Release(ctx, "released"); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := c.LastHold(ctx, "released"); err != nil || got.Stands() || time.Since(got.Until) > 5*time.Second || got.Wait != released.Wait || got.Reason != released.Reason {
+		if got, err := c.LastHold(ctx, "released"); err != nil || got.Stands() || time.Since(got.Until) > 5*time.Second || got.Wait != released.Wait/2 || got.Reason != released.Reason {
 			t.Fatalf("released: %+v, %v", got, err)
 		}
 		if err := c.Release(ctx, "over"); err != nil {
@@ -284,6 +284,18 @@ func TestEnter(t *testing.T) {
 		}
 		want(Hold{}, "a")
 		want(Hold{}, "a")
+
+		for _, name := range []string{"d", "e"} {
+			hold(name, -time.Minute)
+		}
+		want(Hold{}, "d", "e")
+		want(wait("d"), "d")
+		if err := c.Leave(ctx, "d", "e"); err != nil { // it has nothing to try with
+			t.Fatal(err)
+		}
+		want(Hold{}, "e")
+		want(wait("e"), "d", "e")
+		want(Hold{}, "d") // which nobody tries because of e
 
 		hold("c", -time.Second)
 		if got, err := c.Enter(ctx, time.Second, "c"); err != nil || got.Stands() {
@@ -410,6 +422,9 @@ func TestHoldsAndSharesReportFailures(t *testing.T) {
 		}
 		if hold, err := client.LastHold(ctx, "b"); err == nil || !hold.Until.IsZero() {
 			t.Errorf("%s: LastHold: %+v, %v", name, hold, err)
+		}
+		if err := client.Leave(ctx, "b"); err == nil {
+			t.Errorf("%s: Leave: no error", name)
 		}
 		if err := client.Release(ctx, "b"); err == nil {
 			t.Errorf("%s: Release: no error", name)

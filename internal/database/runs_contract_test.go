@@ -537,7 +537,11 @@ func TestDuePostsStandInLineSinceTheyAreDue(t *testing.T) {
 			e.planned(p.ID, 0, &next)
 			return p
 		}
-		want := []string{again(5*time.Hour, 40*time.Minute).ID, due(30 * time.Minute).ID, again(9*time.Hour, 20*time.Minute).ID, due(10 * time.Minute).ID}
+		want := []string{again(5*time.Hour, 40*time.Minute).ID, due(30 * time.Minute).ID}
+		for hours := range 6 { // all waited for the same moment; the one planned first was made last
+			want = slices.Insert(want, 2, again(time.Duration(9+hours)*time.Hour, 20*time.Minute).ID)
+		}
+		want = append(want, due(10*time.Minute).ID)
 		again(9*time.Hour, -time.Minute) // not yet
 		for i, id := range want {
 			claimed, err := e.store.ClaimDuePosts(e.ctx, now, 1)

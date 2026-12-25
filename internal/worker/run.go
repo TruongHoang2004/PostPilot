@@ -18,6 +18,7 @@ type run struct {
 	channel domain.Channel
 	attempt int // the number of this attempt, from 1
 
+	entered bool                 // it may ask a platform with limits to start one, see held
 	started bool                 // this run has started the publication, instead of going on with one
 	handle  domain.PublishHandle // what is stored of the open publication; empty: none
 	moved   bool                 // the publication goes on: this run has changed it, or the platform works on it after all
@@ -154,10 +155,14 @@ func (p *Processor) attempt(ctx, running context.Context, r *run, stopRenewing f
 		end = p.giveUp(running, r)
 	}
 	if end != nil {
+		p.leave(ctx, r)
 		return end, nil
 	}
 	r.started = len(r.handle) == 0
 	outcome, err := p.call(running, r, publisher, token)
+	if outcome == nil || len(outcome.Steps) == 0 {
+		p.leave(ctx, r)
+	}
 	if isPublished(outcome) {
 		stopRenewing()
 		rec, err := p.storePublished(ctx, r, outcome.ExternalPostID) // first of all: a process that ends now would lose it

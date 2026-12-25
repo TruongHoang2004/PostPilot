@@ -87,7 +87,8 @@ func (p *Processor) takesAgain(ctx context.Context, r *run) {
 }
 
 // held ends an attempt before it sends anything if the channel or the platform has to wait; nil: neither has to. When a
-// wait is over, one post asks for all: the refused starts of a dozen worker loops could use up the share of the day.
+// wait is over, one post asks for all: the refused starts of a dozen worker loops could use up the share of the day. If it
+// does not get so far, it has to leave.
 func (p *Processor) held(ctx context.Context, r *run) *ending {
 	hold, err := p.redis.Enter(ctx, p.limits.HoldMin, channelHold(r.channel), platformHold(r.channel))
 	if err != nil {
@@ -95,9 +96,23 @@ func (p *Processor) held(ctx context.Context, r *run) *ending {
 		return nil
 	}
 	if hold.Until.IsZero() {
+		r.entered = true
 		return nil
 	}
 	return p.waitUntil(r, p.unsent(r, hold.Reason, "Throttled: %s takes no further post until %s", hold.Until), hold.Until, hold.Reason)
+}
+
+// leave lets the next post ask the platform, if this run may but has sent nothing.
+func (p *Processor) leave(ctx context.Context, r *run) {
+	if !r.entered {
+		return
+	}
+	r.entered = false
+	ctx, cancel := p.outliving(ctx)
+	defer cancel()
+	if err := p.redis.Leave(ctx, channelHold(r.channel), platformHold(r.channel)); err != nil {
+		p.logger.Warn("Other posts wait for one that does not ask the platform", "post_id", r.post.ID, "error", err)
+	}
 }
 
 // share is the part of a quota of all workspaces that one of them may use.

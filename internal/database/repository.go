@@ -1,6 +1,7 @@
 package database
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -518,7 +519,8 @@ func listPostsQuery(statusFilter string, limit int) domain.PostQuery {
 
 // ClaimDuePosts implements Tenant-Fair Scheduling using ROW_NUMBER() per organization combined with FOR UPDATE SKIP
 // LOCKED. The posts stand in line since they are due: one that is tried again since its new time. Otherwise posts that
-// wait for their platform would come before all others at every scan.
+// wait for their platform would come before all others at every scan. Those that waited for the same moment keep the
+// order of their schedule.
 func (s *PostgresStore) ClaimDuePosts(ctx context.Context, now time.Time, batchSize int) ([]domain.Post, error) {
 	if err := requireOrganization(ctx); err != nil {
 		return nil, err
@@ -529,7 +531,7 @@ func (s *PostgresStore) ClaimDuePosts(ctx context.Context, now time.Time, batchS
 	query := `
 	WITH due_candidates AS (
 		SELECT id, organization_id,
-		       ROW_NUMBER() OVER (PARTITION BY organization_id ORDER BY CASE status WHEN 'FAILED' THEN next_retry_at ELSE scheduled_at END) as rnum
+		       ROW_NUMBER() OVER (PARTITION BY organization_id ORDER BY CASE status WHEN 'FAILED' THEN next_retry_at ELSE scheduled_at END, scheduled_at) as rnum
 		FROM posts
 		WHERE organization_id = $3 AND ((status = 'SCHEDULED' AND scheduled_at <= $1)
 		   OR (status = 'FAILED' AND retry_count < max_retries AND next_retry_at IS NOT NULL AND next_retry_at <= $1))
@@ -2099,7 +2101,7 @@ func (m *InMemoryStore) ClaimDuePosts(ctx context.Context, now time.Time, batchS
 	for orgID, list := range byOrg {
 		orgKeys = append(orgKeys, orgID)
 		sort.Slice(list, func(i, j int) bool {
-			return dueSince(list[i]).Before(dueSince(list[j]))
+			return cmp.Or(dueSince(list[i]).Compare(dueSince(list[j])), list[i].ScheduledAt.Compare(list[j].ScheduledAt)) < 0
 		})
 	}
 	sort.Strings(orgKeys)

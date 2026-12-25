@@ -287,23 +287,36 @@ func latest(holds map[string]Hold) (last Hold) {
 }
 
 // Enter is Held for someone who wants to use the names; the zero Hold: go on. Whether a name can be used again after a
-// hold is not known yet, so one tries and the others wait for pause, until the name is forgotten or held again. Everybody
-// has to give the names in the same order: of two that try, each would keep the other from going on.
+// hold is not known yet, so one tries and the others wait for pause, until the name is forgotten or held again, or the one
+// that was let in leaves. Everybody has to give the names in the same order: of two that try, each would keep the other
+// from going on.
 func (c *Client) Enter(ctx context.Context, pause time.Duration, names ...string) (Hold, error) {
 	holds, err := c.lastHolds(ctx, names)
 	if hold := latest(holds); err != nil || hold.Stands() {
 		return hold, err
 	}
+	var taken []string
 	for _, name := range names {
 		ended, held := holds[name]
 		if !held {
 			continue
 		}
 		if first, err := c.first(ctx, FirstKeyPrefix+name, pause); err != nil || !first {
+			_ = c.Leave(ctx, taken...)
 			return Hold{Until: time.Now().UTC().Add(pause), Reason: ended.Reason}, err
 		}
+		taken = append(taken, name)
 	}
 	return Hold{}, nil
+}
+
+// Leave is for someone whom Enter has let in and who does not use the names after all: the next one may try.
+func (c *Client) Leave(ctx context.Context, names ...string) error {
+	var err error
+	for _, name := range names {
+		err = errors.Join(err, c.remove(ctx, FirstKeyPrefix+name))
+	}
+	return err
 }
 
 // first reports whether nobody else has asked for the key within the time before.
@@ -367,19 +380,20 @@ func (c *Client) lastHolds(ctx context.Context, names []string) (map[string]Hold
 	return holds, nil
 }
 
-// Release ends the hold on a name now, and the next one may try. It stays remembered.
+// Release ends the hold on a name now, and the next one may try. It stays remembered, but with half its wait: nobody has
+// waited so long, so whoever is refused now and lets the wait grow twofold comes to the same one again.
 func (c *Client) Release(ctx context.Context, name string) error {
 	hold, err := c.LastHold(ctx, name)
 	if err != nil || hold.Until.IsZero() {
 		return err
 	}
 	if hold.Stands() {
-		hold.Until = time.Now()
+		hold.Until, hold.Wait = time.Now(), hold.Wait/2
 		if err := c.Hold(ctx, name, hold); err != nil {
 			return err
 		}
 	}
-	return c.remove(ctx, FirstKeyPrefix+name)
+	return c.Leave(ctx, name)
 }
 
 // Forget removes what is remembered of the holds on the names that have ended.

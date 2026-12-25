@@ -120,6 +120,16 @@ func (f *limitFixture) hold(t *testing.T, name string, until time.Time, reason s
 	}
 }
 
+// over lets the time of a hold pass.
+func (f *limitFixture) over(t *testing.T, name string) {
+	t.Helper()
+	last, err := f.redis.LastHold(f.ctx, name)
+	last.Until = time.Now()
+	if err := errors.Join(err, f.redis.Hold(f.ctx, name, last), f.redis.Leave(f.ctx, name)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f *limitFixture) wantHeld(t *testing.T, wait time.Duration, names ...string) {
 	t.Helper()
 	hold, err := f.redis.Held(f.ctx, names...)
@@ -260,9 +270,7 @@ func TestRefusedAgainAndAgain(t *testing.T) {
 			allWait := func(minutes ...time.Duration) {
 				t.Helper()
 				for _, wait := range minutes {
-					if err := f.redis.Release(f.ctx, held); err != nil {
-						t.Fatal(err)
-					}
+					f.over(t, held)
 					f.a.started = nil
 					for _, post := range posts {
 						if got := f.run(t, post); got.WaitingUntil() == nil || time.Until(*got.NextRetryAt).Round(time.Minute) != wait*time.Minute {
@@ -281,9 +289,7 @@ func TestRefusedAgainAndAgain(t *testing.T) {
 			f.a.refuse(limitedFor(scope, time.Second))
 			allWait(60)
 
-			if err := f.redis.Release(f.ctx, held); err != nil {
-				t.Fatal(err)
-			}
+			f.over(t, held)
 			f.a.accept()
 			if got := f.run(t, posts[0]); got.Status != domain.PostStatusPublished {
 				t.Fatalf("%s %s", got.Status, got.LastErrorMessage)
@@ -346,17 +352,17 @@ func TestOneAsksForAll(t *testing.T) {
 			f.channel = f.a1
 			first := f.publish(t, f.a1, nil)
 			for _, answer := range []error{refusal, errors.New("cut"), nil} {
-				if err := f.redis.Release(f.ctx, held); err != nil {
-					t.Fatal(err)
-				}
+				f.over(t, held)
 				f.a.started = nil
 				f.a.answer = func(domain.PublishRequest) (*domain.PublishResult, error) {
 					if len(f.a.started) > 1 {
 						t.Fatal("two posts ask at once")
 					}
-					other := f.publish(t, f.a1, nil) // of another loop, while the platform has not answered yet
-					if f.wantWaiting(t, other, time.Minute, ""); !strings.HasPrefix(other.LastErrorMessage, "hết lượt (Throttled: ") {
-						t.Errorf("stored %q", other.LastErrorMessage)
+					for range 2 {
+						other := f.publish(t, f.a1, nil) // of another loop, while the platform has not answered yet
+						if f.wantWaiting(t, other, time.Minute, ""); !strings.HasPrefix(other.LastErrorMessage, "hết lượt (Throttled: ") {
+							t.Errorf("stored %q", other.LastErrorMessage)
+						}
 					}
 					if answer != nil {
 						return nil, answer
@@ -373,6 +379,59 @@ func TestOneAsksForAll(t *testing.T) {
 				if got := f.run(t, post); got.Status != domain.PostStatusPublished {
 					t.Fatalf("the platform takes posts again: %s %s", got.Status, got.LastErrorMessage)
 				}
+			}
+		})
+	}
+}
+
+// One that may ask for all and sends nothing after all lets the next one do it. After a call without a clear answer the
+// others wait as if it had not come back.
+func TestOneThatDoesNotAskLeaves(t *testing.T) {
+	cut := errors.New("cut")
+	for name, tc := range map[string]struct {
+		asked bool
+		run   func(*testing.T, *limitFixture)
+	}{
+		"its file is gone": {false, func(t *testing.T, f *limitFixture) {
+			f.a.ownMedia = true
+			f.publish(t, f.a1, clip(clipURL))
+			f.a.ownMedia = false
+		}},
+		"its channel has no token": {false, func(t *testing.T, f *limitFixture) {
+			if _, err := f.store.UpsertChannel(f.ctx, &domain.Channel{Platform: "A", ExternalID: "a1", Name: "a1", EncryptedAccessToken: "broken", TokenStatus: domain.TokenStatusActive, IsActive: true}); err != nil {
+				t.Fatal(err)
+			}
+			f.publish(t, f.a1, nil)
+		}},
+		"its share is used up": {false, func(t *testing.T, f *limitFixture) {
+			quota := &sharingPlatform{busyPlatform: f.a, period: "p", ends: time.Now().Add(time.Hour)}
+			f.use(t, quota)
+			f.publish(t, f.a1, nil)
+			quota.share = 1
+		}},
+		"the adapter finds a mistake": {false, func(t *testing.T, f *limitFixture) {
+			f.a.answer = func(domain.PublishRequest) (*domain.PublishResult, error) { return &domain.PublishResult{}, cut }
+			f.publish(t, f.a1, nil)
+		}},
+		"the platform is asked": {true, func(t *testing.T, f *limitFixture) {
+			f.a.answer = func(domain.PublishRequest) (*domain.PublishResult, error) {
+				return &domain.PublishResult{Steps: []domain.PublishStepOutcome{{Action: "START", Error: cut}}}, cut
+			}
+			f.publish(t, f.a1, nil)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLimitFixture(t)
+			for _, name := range []string{channelHold(*f.a1), platformHold(*f.a1)} {
+				f.hold(t, name, time.Now().Add(-time.Second), "")
+			}
+			tc.run(t, f)
+			f.a.accept()
+			if next := f.publish(t, f.a2, nil); (next.Status == domain.PostStatusPublished) == tc.asked {
+				t.Errorf("a post of another channel is %s %s", next.Status, next.LastErrorMessage)
+			}
+			if hold, err := f.redis.Enter(f.ctx, time.Minute, channelHold(*f.a1)); err != nil || hold.Stands() != tc.asked {
+				t.Errorf("the next post of the channel waits until %s, %v", hold.Until, err)
 			}
 		})
 	}
@@ -399,16 +458,15 @@ func TestRefusedAtTheSameTime(t *testing.T) {
 			f.wantHeld(t, tc.want, channelHold(*f.a1))
 
 			f.a.refuse(limitedFor(domain.LimitChannel, time.Second))
-			if err := f.redis.Release(f.ctx, channelHold(*f.a1)); err != nil {
-				t.Fatal(err)
-			}
+			f.over(t, channelHold(*f.a1))
 			f.publish(t, f.a1, nil)
 			f.wantHeld(t, tc.next, channelHold(*f.a1))
 		})
 	}
 }
 
-// Asked by a person, a platform that refuses still is not asked every minute from then on.
+// Asked by a person, a platform that refuses still is asked again after the same wait: not every minute from then on, and
+// not later with every click.
 func TestAskedByAPersonInVain(t *testing.T) {
 	f := newLimitFixture(t)
 	f.a.refuse(limitedFor(domain.LimitChannel, time.Second))
@@ -417,13 +475,19 @@ func TestAskedByAPersonInVain(t *testing.T) {
 	if err := f.redis.Hold(f.ctx, channelHold(*f.a1), redis.Hold{Until: time.Now().Add(20 * time.Minute), Wait: 32 * time.Minute}); err != nil {
 		t.Fatal(err)
 	}
-	if wait := f.limitedProcessor().AskAgain(f.ctx, post, false); wait != nil {
-		t.Fatalf("%+v", wait)
+	for range 3 {
+		f.a.started = nil
+		if wait := f.limitedProcessor().AskAgain(f.ctx, post, false); wait != nil {
+			t.Fatalf("%+v", wait)
+		}
+		f.run(t, post)
+		if len(f.a.started) != 1 {
+			t.Fatalf("asked %d times", len(f.a.started))
+		}
+		f.wantHeld(t, 32*time.Minute, channelHold(*f.a1))
 	}
+	f.over(t, channelHold(*f.a1))
 	f.run(t, post)
-	if len(f.a.started) != 1 {
-		t.Fatalf("asked %d times", len(f.a.started))
-	}
 	f.wantHeld(t, time.Hour, channelHold(*f.a1))
 }
 
@@ -634,9 +698,7 @@ func TestLimitThatEndsAPublication(t *testing.T) {
 	if post.HasPublishHandle() {
 		t.Fatal("the dead publication is kept")
 	}
-	if err := f.redis.Release(f.ctx, channelHold(*f.a1)); err != nil {
-		t.Fatal(err)
-	}
+	f.over(t, channelHold(*f.a1))
 	f.a.accept()
 	if got := f.run(t, post); got.Status != domain.PostStatusPublished || !slices.Equal(f.a.started, []string{"a1"}) {
 		t.Fatalf("%s; started %v", got.Status, f.a.started)
