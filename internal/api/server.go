@@ -149,6 +149,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /uploads/", http.StripPrefix("/uploads/", http.FileServer(http.Dir("./uploads"))))
 	mux.HandleFunc("POST /api/v1/media/upload", s.author(s.handleMediaUpload))
 	mux.HandleFunc("POST /api/v1/media/presign", s.author(s.handlePresignUpload))
+	mux.HandleFunc("POST /api/v1/media/upload-tickets", s.author(s.handleCreateUploadTicket))
 
 	// 7. AI Content Generation Module (ai_handler.go)
 	mux.HandleFunc("POST /api/v1/ai/generate", s.author(s.handleAIGenerateContent))

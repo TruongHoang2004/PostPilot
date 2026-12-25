@@ -27,6 +27,10 @@ type S3Service struct {
 	Bucket        string
 	AccessKey     string
 	SecretKey     string
+
+	// PutStream limits; zero means the defaults in stream.go.
+	StallTimeout   time.Duration
+	ConfirmTimeout time.Duration
 }
 
 // NewS3Service initializes the S3/MinIO media storage service.
@@ -55,7 +59,6 @@ func (s *S3Service) GeneratePresignedPutURL(fileName string, expiresSeconds int)
 		expiresSeconds = 900 // 15 minutes
 	}
 	now := time.Now().UTC()
-	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
 
 	cleanName := path.Base(strings.ReplaceAll(fileName, " ", "_"))
@@ -65,9 +68,28 @@ func (s *S3Service) GeneratePresignedPutURL(fileName string, expiresSeconds int)
 	}
 	storageKey := fmt.Sprintf("uploads/%s/%x_%s", dateStamp, nonce, cleanName)
 
+	uploadURL, err := s.presign(http.MethodPut, storageKey, now, expiresSeconds)
+	if err != nil {
+		return nil, err
+	}
+	publicURL := fmt.Sprintf("%s/%s", s.PublicBaseURL, escapeObjectPath(storageKey))
+
+	return &PresignedUploadResult{
+		StorageKey: storageKey,
+		UploadURL:  uploadURL,
+		PublicURL:  publicURL,
+		ExpiresIn:  expiresSeconds,
+	}, nil
+}
+
+// presign returns a SigV4 presigned URL for one method on one object.
+func (s *S3Service) presign(method, storageKey string, now time.Time, expiresSeconds int) (string, error) {
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
+
 	parsedEndpoint, err := url.Parse(s.Endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("invalid s3 endpoint: %w", err)
+		return "", fmt.Errorf("invalid s3 endpoint: %w", err)
 	}
 
 	host := parsedEndpoint.Host
@@ -88,7 +110,7 @@ func (s *S3Service) GeneratePresignedPutURL(fileName string, expiresSeconds int)
 	payloadHash := "UNSIGNED-PAYLOAD"
 
 	canonicalRequest := strings.Join([]string{
-		"PUT",
+		method,
 		canonicalURI,
 		canonicalQueryString,
 		canonicalHeaders,
@@ -106,15 +128,7 @@ func (s *S3Service) GeneratePresignedPutURL(fileName string, expiresSeconds int)
 	signingKey := getSignatureKey(s.SecretKey, dateStamp, s.Region, "s3")
 	signature := hex.EncodeToString(hmacSHA256(signingKey, []byte(stringToSign)))
 
-	uploadURL := fmt.Sprintf("%s%s?%s&X-Amz-Signature=%s", s.Endpoint, canonicalURI, canonicalQueryString, signature)
-	publicURL := fmt.Sprintf("%s/%s", s.PublicBaseURL, escapeObjectPath(storageKey))
-
-	return &PresignedUploadResult{
-		StorageKey: storageKey,
-		UploadURL:  uploadURL,
-		PublicURL:  publicURL,
-		ExpiresIn:  expiresSeconds,
-	}, nil
+	return fmt.Sprintf("%s%s?%s&X-Amz-Signature=%s", s.Endpoint, canonicalURI, canonicalQueryString, signature), nil
 }
 
 // Upload streams a file directly to S3/MinIO via a presigned PUT URL.

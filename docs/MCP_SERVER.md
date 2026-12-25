@@ -80,8 +80,32 @@ Fanpages, draft, schedule, edit and cancel posts. Publishing immediately still r
 Claude asks before tools marked destructive. On Team/Enterprise an owner adds the connector under
 Organization settings → Connectors and each member clicks Connect.
 
-Media: custom connectors receive no files attached in chat, and `upload_media` is not offered remotely. Use
-public image/video URLs in `media_urls`, or upload in the PostPilot studio first.
+Media: custom connectors receive no files attached in chat, and `upload_media` is not offered remotely.
+Clients with a shell on the user's machine (Claude Code) upload local files with `request_upload`, see
+[Ticket uploads](#ticket-uploads). Elsewhere, use public image/video URLs in `media_urls`, or upload in the
+PostPilot studio first.
+
+### Ticket uploads
+
+1. `request_upload` (`POST /api/v1/media/upload-tickets`, author role) takes `file_name` and `file_size_bytes` and
+   returns a ticket, its `expires_at` and a ready `curl` command.
+2. The client runs the command: `PUT /api/v1/media/ticket-upload` with the raw file as the body.
+3. The API streams the file to object storage while it arrives, then creates the media asset and returns
+   `public_url` and `media_asset_id`.
+
+The ticket is visible in the chat, so it only allows one upload of the declared type and exact size into one
+workspace. It lasts 10 minutes, is stored as a hash (`upload_tickets`, migration `000018`) and is spent as soon as
+the API starts handling the upload, even if the upload then fails. The user must still be an active author.
+Accepted types are those of `upload_media`; the limit is 99,000,000 bytes because Cloudflare refuses bodies over
+100 MB. An upload may take 15 minutes.
+
+Errors are JSON `{"code", "error"}`: `ticket_expired`, `ticket_used`, `ticket_invalid` (401), `size_mismatch`,
+`upload_interrupted` (400), `type_mismatch` (415), `storage_failed` (502; also when storage accepts no data for 30 s
+or does not confirm within 60 s), `metadata_failed` (500). After any of them, request a new ticket. Nothing is
+registered on failure, and an object that storage may have kept is deleted on a best-effort basis.
+
+The ingress must not buffer `PUT /api/v1/media/ticket-upload`: with request buffering the API sees the upload only
+after the whole file has arrived, so transfer time counts against the 10 minutes.
 
 ### Endpoints
 
@@ -93,6 +117,7 @@ public image/video URLs in `media_urls`, or upload in the PostPilot studio first
 | `POST /oauth/register` | RFC 7591 registration, public clients only. Redirect URIs limited to `https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback` and loopback `http://localhost|127.0.0.1:<port>/callback`. Stateless: the `client_id` is the signed registration metadata, nothing is stored. |
 | `GET/POST /oauth/authorize` | Server-rendered sign-in (Vietnamese). PKCE S256 required. 10 failed sign-ins per email per 15 min (per replica). |
 | `POST /oauth/token` | `authorization_code` (PKCE, single-use code, 5 min) and `refresh_token` (rotating). Access token 1 h, refresh 30 days. |
+| `PUT /api/v1/media/ticket-upload` | Raw file upload authenticated by an upload ticket. |
 | `DELETE /api/v1/auth/connector-tokens` | REST (signed-in user): revoke every connector token of the current user. |
 
 Tokens are opaque and stored as SHA-256 hashes (`oauth_tokens`, migration `000010`), bound to client, user,
