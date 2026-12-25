@@ -1032,12 +1032,14 @@ func TestAskAgainWhileAnotherOneAsks(t *testing.T) {
 // not wait, unless there is a hold. It does not give the turn away: it has not had it.
 func TestPressedWhileAnotherOneAsks(t *testing.T) {
 	for name, tc := range map[string]struct {
-		end   domain.RunFailure
-		waits bool
+		end    domain.RunFailure
+		handle domain.PublishHandle
+		waits  bool
 	}{
-		"an attempt left":  {domain.RunFailure{RetryCount: 1, Code: 7, Message: "refused"}, true},
-		"no attempt left":  {domain.RunFailure{RetryCount: 3, Code: 7, Message: "refused"}, false},
-		"it may be public": {domain.RunFailure{RetryCount: 1, OutcomeUnknown: true, Message: "outcome unknown: cut"}, false},
+		"an attempt left":           {domain.RunFailure{RetryCount: 1, Code: 7, Message: "refused"}, nil, true},
+		"no attempt left":           {domain.RunFailure{RetryCount: 3, Code: 7, Message: "refused"}, nil, false},
+		"it may be public":          {domain.RunFailure{RetryCount: 1, OutcomeUnknown: true, Message: "outcome unknown: cut"}, nil, false},
+		"sent again, not confirmed": {notConfirmed, domain.PublishHandle{"id": "first"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newLimitFixture(t)
@@ -1048,26 +1050,35 @@ func TestPressedWhileAnotherOneAsks(t *testing.T) {
 					t.Fatalf("the turn is taken until %s, %v", hold.Until, err)
 				}
 			}
+			run := func(post *domain.Post, start *domain.PublishResult, err error) *domain.Post {
+				t.Helper()
+				f.a.started = nil
+				f.a.answer = func(req domain.PublishRequest) (*domain.PublishResult, error) {
+					if len(req.Handle) > 0 {
+						return &domain.PublishResult{Pending: true}, nil // the platform still does not confirm it
+					}
+					return start, err
+				}
+				if tc.handle != nil {
+					return f.sendAgain(t, f.limitedProcessor(), post.ID)
+				}
+				return f.run(t, post)
+			}
 			f.hold(t, platform, time.Now().Add(-time.Second), "hết lượt")
-			pressed := f.ended(t, f.a2, tc.end, nil, nil)
-			if wait := f.limitedProcessor().AskAgain(f.ctx, pressed, tc.end.OutcomeUnknown); wait != nil {
+			pressed := f.ended(t, f.a2, tc.end, tc.handle, nil)
+			if wait := f.limitedProcessor().AskAgain(f.ctx, pressed, tc.end.OutcomeUnknown || tc.handle != nil); wait != nil {
 				t.Fatalf("has to wait: %+v", wait)
 			}
 			turn(true)
-			f.a.answer = func(domain.PublishRequest) (*domain.PublishResult, error) {
-				return nil, errors.New("a mistake in the post")
-			}
-			f.run(t, pressed)
+			run(pressed, nil, errors.New("a mistake in the post"))
 			turn(false)
-			f.a.accept()
-			post := f.run(t, f.ended(t, f.a2, tc.end, nil, nil))
+			post := run(f.ended(t, f.a2, tc.end, tc.handle, nil), called("v1", nil), nil)
 			if (post.Status == domain.PostStatusPublished) == tc.waits || (post.WaitingUntil() != nil) != tc.waits {
 				t.Fatalf("%s: %s", post.Status, post.LastErrorMessage)
 			}
 			f.hold(t, platform, time.Now().Add(time.Hour), "hết lượt")
-			f.a.started = nil
-			post = f.run(t, f.ended(t, f.a2, tc.end, nil, nil))
-			if post.Status != domain.PostStatusFailed || post.LastErrorCode != domain.ErrorCodeLimited || len(f.a.started) != 0 {
+			post = run(f.ended(t, f.a2, tc.end, tc.handle, nil), called("v1", nil), nil)
+			if post.Status != domain.PostStatusFailed || post.MayGiveUp() != (tc.handle != nil) || (post.LastErrorCode == domain.ErrorCodeLimited) == (tc.handle != nil) || len(f.a.started) != 0 {
 				t.Fatalf("held: %s: %s after %d starts", post.Status, post.LastErrorMessage, len(f.a.started))
 			}
 		})

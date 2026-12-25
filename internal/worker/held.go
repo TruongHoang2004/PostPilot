@@ -94,8 +94,9 @@ func (p *Processor) held(ctx context.Context, r *run) *ending {
 	names := []string{channelHold(r.channel), platformHold(r.channel)}
 	hold, err := p.redis.Enter(ctx, p.limits.HoldMin, r.post.OrganizationID, names...)
 	r.entered = err == nil && hold.Until.IsZero()
-	if err == nil && !r.entered && !canWait(r.post) {
-		hold, err = p.redis.Held(ctx, names...) // a person has sent it on its way: it goes on beside the one that asks
+	if err == nil && !r.entered && (r.anew || !canWait(r.post)) {
+		// A person has sent it on its way, and it would get no other try: it goes on beside the one that asks.
+		hold, err = p.redis.Held(ctx, names...)
 	}
 	if err != nil {
 		p.logger.Warn("Cannot see whether the platform is held", "post_id", r.post.ID, "error", err)
