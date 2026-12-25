@@ -28,6 +28,7 @@ const (
 	connectIncomplete = "Google chưa cấp đủ quyền YouTube. Kết nối lại và chọn mọi quyền."
 	connectNotLasting = "Google chưa cấp quyền lâu dài. Kết nối lại."
 	connectNoChannel  = "Tài khoản Google này chưa có kênh YouTube."
+	connectNotEnabled = "Ứng dụng Google của PostPilot chưa bật YouTube Data API."
 	connectUnread     = "Chưa đọc được kênh YouTube. Thử lại."
 	connectRefused    = "YouTube chưa chấp nhận kết nối. Thử lại."
 )
@@ -125,7 +126,13 @@ func (a *Adapter) Exchange(ctx context.Context, app domain.OAuthApp, code, codeV
 func (a *Adapter) ListAccounts(ctx context.Context, _ domain.OAuthApp, grant domain.ConnectGrant) (*domain.ConnectListing, error) {
 	id, name, err := a.channel(ctx, grant.AccessToken)
 	if err != nil {
-		return nil, &domain.ConnectError{Message: connectUnread}
+		text := connectUnread
+		if refused, ok := asAPIError(err); ok && refused.reason == "youtubeSignupRequired" {
+			text = connectNoChannel
+		} else if ok && refused.reason == "accessNotConfigured" {
+			text = connectNotEnabled
+		}
+		return nil, &domain.ConnectError{Message: text}
 	}
 	if id == "" {
 		return nil, &domain.ConnectError{Message: connectNoChannel}

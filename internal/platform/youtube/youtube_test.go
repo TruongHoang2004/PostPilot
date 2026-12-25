@@ -250,6 +250,8 @@ func TestListAccounts(t *testing.T) {
 		want   string
 	}{
 		"no channel":   {200, `{"items":[]}`, "Tài khoản Google này chưa có kênh YouTube."},
+		"no sign-up":   {401, youtubetest.Refusal(401, "youtubeSignupRequired").Body, "Tài khoản Google này chưa có kênh YouTube."},
+		"not enabled":  {403, youtubetest.Refusal(403, "accessNotConfigured").Body, "Ứng dụng Google của PostPilot chưa bật YouTube Data API."},
 		"refused":      {403, `{}`, unread},
 		"not readable": {200, `<html>`, unread},
 		"no answer":    {0, ``, unread},

@@ -224,6 +224,33 @@ func TestPostgresRemoveChannelWhileAnotherIsConnected(t *testing.T) {
 	})
 }
 
+// A post that is being stored at that moment is not lost without a word when a run has it already.
+func TestPostgresRemoveChannelWhileAPostIsStored(t *testing.T) {
+	onPostgres(t, func(t *testing.T, e *credEnv) {
+		ch := e.connect("", cred{access: "a", refresh: "r"})
+		tx, err := e.postgres.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(t.Context(), `INSERT INTO posts (organization_id, channel_id, content, status, scheduled_at) VALUES ($1, $2, 'new', 'PROCESSING', NOW())`, e.org, ch.ID); err != nil {
+			t.Fatal(err)
+		}
+		removed := make(chan error, 1)
+		go func() {
+			_, _, err := e.store.RemoveChannel(e.ctx, ch.ID, false, 5*time.Second)
+			removed <- err
+		}()
+		time.Sleep(300 * time.Millisecond)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-removed; !errors.Is(err, domain.ErrChannelBusy) {
+			t.Fatalf("got %v", err)
+		}
+	})
+}
+
 func TestRenameChannel(t *testing.T) {
 	onBothStores(t, func(t *testing.T, e *credEnv) {
 		ch := e.connect("", cred{access: "a", refresh: "r"})
