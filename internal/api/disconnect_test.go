@@ -19,6 +19,9 @@ import (
 
 func (p *expiringPlatform) Revoke(_ context.Context, _ domain.OAuthApp, held domain.TokenGrant) error {
 	p.revoked = append(p.revoked, held)
+	if p.onRevoke != nil {
+		p.onRevoke()
+	}
 	return p.revokeErr
 }
 
@@ -60,6 +63,11 @@ func TestDeleteAChannelWithRenewableAccess(t *testing.T) {
 		t.Fatalf("a refused deletion did something: %+v", f.plat.revoked)
 	}
 
+	f.plat.onRevoke = func() { // the process may not live until the platform has answered
+		if logs, err := f.s.store.ListAuditLogs(f.tenant(t), domain.DefaultOrganizationID, 10); err != nil || len(logs) != 1 || !strings.Contains(f.logs.String(), `msg="Channel deleted"`) {
+			t.Errorf("not recorded before the platform is asked: %+v, %v, %s", logs, err, f.logs)
+		}
+	}
 	if code, body := f.delete(t, ch.ID, "?abandon=true"); code != http.StatusOK || body != strings.ReplaceAll(gone, "CHANNEL", ch.ID) {
 		t.Fatalf("%d %s", code, body)
 	}
@@ -242,6 +250,51 @@ func TestCheckWithoutAnAnswer(t *testing.T) {
 		}
 		if got := f.verify(t, ch.ID); got["is_valid"] != true || asked != 1 {
 			t.Fatalf("%s: %v after %d questions", name, got, asked)
+		}
+	}
+}
+
+// What the platform has said of the connection before does not count for the new one: it is asked again, and at once.
+func TestCheckAfterConnectingAgain(t *testing.T) {
+	worker := func(f *expiringFixture, id string) { // found by somebody else than the person who checks
+		if err := f.s.store.UpdateChannelTokenStatus(f.tenant(t), id, domain.TokenStatusExpired, time.Now().Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		problem func(*expiringPlatform)
+		meet    func(*expiringFixture, string)
+	}{
+		"another account":  {problem: func(p *expiringPlatform) { p.account = "s2" }},
+		"refresh rejected": {problem: func(p *expiringPlatform) { p.refuseAll, p.refreshErr = true, domain.ErrRefreshRejected }},
+		"by the worker":    {meet: worker},
+	} {
+		for _, silent := range []bool{false, true} {
+			f := newExpiringFixture(t)
+			ch := f.channel(t, "good", false)
+			asked := 0
+			f.plat.onVerify = func() { asked++ }
+			if tc.problem != nil {
+				tc.problem(f.plat)
+			}
+			if got := f.verify(t, ch.ID); got["is_valid"] != (tc.problem == nil) || asked != 1 {
+				t.Fatalf("%s: %v after %d questions", name, got, asked)
+			}
+			if tc.meet != nil {
+				tc.meet(f, ch.ID)
+			}
+			f.plat.account, f.plat.refuseAll, f.plat.refreshErr = "", false, nil
+			f.plat.accounts, f.plat.grant = []string{"s1"}, domain.ConnectGrant{AccessToken: "good", RefreshToken: "hush", ExpiresAt: time.Now().Add(time.Hour)}
+			wantRedirect(t, f.finish(t, "testplat", "code=c", f.begin(t)), "/?oauth=success&count=1")
+			if silent {
+				f.plat.verifyErr = errProviderLeak
+			}
+			for i := range 2 {
+				got := f.verify(t, ch.ID)
+				if asked != 2 || got["is_valid"] != !silent || silent && got["error"] != cannotSay || !silent && (got["debug_info"] != nil) != (i == 0) {
+					t.Fatalf("%s, connected again, silent %t, check %d: %v after %d questions", name, silent, i+1, got, asked)
+				}
+			}
 		}
 	}
 }

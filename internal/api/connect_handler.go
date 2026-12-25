@@ -284,6 +284,9 @@ func (s *Server) connectAccounts(ctx context.Context, target *connectTarget, gra
 		if err != nil {
 			return saved, taken, fmt.Errorf("%scould not save %s %s; retry after storage is available", progress, desc.AccountNoun, acc.ExternalID)
 		}
+		if encRefresh != "" {
+			_ = s.redis.ForgetFirst(ctx, verifyTurn(ch)) // a check of the connection before says nothing about this one
+		}
 		ch.MaskedToken = crypto.MaskToken(acc.AccessToken)
 		saved = append(saved, ch)
 	}

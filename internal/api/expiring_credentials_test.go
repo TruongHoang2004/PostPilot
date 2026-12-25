@@ -33,6 +33,7 @@ type expiringPlatform struct {
 	onVerify   func()
 	revoked    []domain.TokenGrant
 	revokeErr  error
+	onRevoke   func()
 }
 
 type refusal struct{ error }
@@ -166,12 +167,12 @@ func TestVerifyTokenOfAnExpiringChannel(t *testing.T) {
 			}
 		}, 200, valid, domain.TokenStatusExpired, true},
 		{"refused, renewed, refused again", "stale", false, func(f *expiringFixture) { f.plat.refuseAll = true }, 200, unavailable, domain.TokenStatusActive, false},
-		{"refused, refresh rejected", "stale", false, func(f *expiringFixture) { f.plat.refreshErr = domain.ErrRefreshRejected }, 200, disconnected, domain.TokenStatusExpired, true},
+		{"refused, refresh rejected", "stale", false, func(f *expiringFixture) { f.plat.refreshErr = domain.ErrRefreshRejected }, 200, disconnected, domain.TokenStatusExpired, false},
 		{"refused, refresh unavailable", "stale", false, func(f *expiringFixture) { f.plat.refreshErr = errProviderLeak }, 200, unavailable, domain.TokenStatusActive, false},
 		{"no answer", "good", false, func(f *expiringFixture) { f.plat.verifyErr = errProviderLeak }, 200, unavailable, domain.TokenStatusActive, false},
 		{"the same account", "good", false, func(f *expiringFixture) { f.plat.account = "s1" }, 200, valid, domain.TokenStatusActive, true},
-		{"another account", "good", false, func(f *expiringFixture) { f.plat.account = "s2" }, 200, moved, domain.TokenStatusExpired, true},
-		{"due, rejected", "old", true, func(f *expiringFixture) { f.plat.refreshErr = domain.ErrRefreshRejected }, 200, disconnected, domain.TokenStatusExpired, true},
+		{"another account", "good", false, func(f *expiringFixture) { f.plat.account = "s2" }, 200, moved, domain.TokenStatusExpired, false},
+		{"due, rejected", "old", true, func(f *expiringFixture) { f.plat.refreshErr = domain.ErrRefreshRejected }, 200, disconnected, domain.TokenStatusExpired, false},
 		{"due, unavailable", "old", true, func(f *expiringFixture) { f.plat.refreshErr = errProviderLeak }, 200, unavailable, domain.TokenStatusActive, false},
 		{"due, no application", "old", true, func(f *expiringFixture) { f.app = false }, 500, `{"error":"platform is not configured"}`, domain.TokenStatusActive, false},
 	} {

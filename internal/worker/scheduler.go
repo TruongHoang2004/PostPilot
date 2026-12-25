@@ -209,7 +209,6 @@ func (s *Scheduler) checkOrganizationTokens(ctx context.Context) {
 			s.logger.Error("Failed to decrypt channel token during health check", "channel_id", channel.ExternalID, "error", err)
 			continue
 		case errors.Is(err, credentials.ErrChannelDisconnected):
-			_ = s.store.MarkChannelTokenChecked(ctx, channel.ID, now)
 			s.alertDisconnected(ctx, channel, publisher.Describe(), err)
 			continue
 		case errors.Is(err, credentials.ErrCredentialUnavailable):

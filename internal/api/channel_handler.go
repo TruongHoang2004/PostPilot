@@ -188,7 +188,7 @@ func (s *Server) handleVerifyChannelToken(w http.ResponseWriter, r *http.Request
 				s.writeCredentialCheck(w, r, channel, nil, credentials.ErrCredentialUnavailable) // the last question got no answer
 				return
 			}
-			// A channel that was disconnected since then did not get past AccessToken.
+			// The platform has called the connection good since then, and a disconnected channel does not get past AccessToken.
 			writeJSON(w, http.StatusOK, map[string]any{"channel_id": channel.ID, "token_status": channel.TokenStatus, "is_valid": true, "last_checked_at": channel.LastCheckedAt})
 			return
 		}
@@ -232,9 +232,11 @@ const verifyEvery = 10 * time.Minute
 
 // checkedLately is true when the platform is not to be asked about the channel again yet, also when nobody can say.
 func (s *Server) checkedLately(ctx context.Context, channel *domain.Channel) bool {
-	first, err := s.redis.First(ctx, "verify:"+channel.ID, verifyEvery)
+	first, err := s.redis.First(ctx, verifyTurn(channel), verifyEvery)
 	return err != nil || !first
 }
+
+func verifyTurn(channel *domain.Channel) string { return "verify:" + channel.ID }
 
 // writeCredentialCheck answers verify-token for a channel with a refresh token. Its status is never written here: only
 // a refused refresh token or a change of the account disconnects such a channel, and the credential service records that
@@ -244,6 +246,7 @@ func (s *Server) writeCredentialCheck(w http.ResponseWriter, r *http.Request, ch
 	switch {
 	case err == nil:
 		body["debug_info"] = health.Info
+		_ = s.store.MarkChannelTokenChecked(r.Context(), channel.ID, time.Now().UTC())
 	case errors.Is(err, credentials.ErrChannelDisconnected):
 		body["error"] = "token invalid"
 		if errors.Is(err, credentials.ErrAccountChanged) {
@@ -251,13 +254,10 @@ func (s *Server) writeCredentialCheck(w http.ResponseWriter, r *http.Request, ch
 		}
 	case errors.Is(err, credentials.ErrCredentialUnavailable):
 		body["error"] = "token verification unavailable; check connection and retry"
-		writeJSON(w, http.StatusOK, body)
-		return
 	default:
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	_ = s.store.MarkChannelTokenChecked(r.Context(), channel.ID, time.Now().UTC())
 	writeJSON(w, http.StatusOK, body)
 }
 
@@ -316,11 +316,12 @@ func (s *Server) disconnectChannel(w http.ResponseWriter, r *http.Request, chann
 		return
 	}
 	_ = s.redis.DeleteChannelRateLimit(ctx, channel.RateLimitKey())
-	revoked := s.creds.Revoke(ctx, removed) == nil
-	s.logger.Info("Channel deleted", "channel_id", channel.ID, "name", channel.Name, "platform", channel.Platform, "abandoned_posts", open, "access_revoked", revoked)
+	// Recorded first: the platform may need more time than this process has left.
+	s.logger.Info("Channel deleted", "channel_id", channel.ID, "name", channel.Name, "platform", channel.Platform, "abandoned_posts", open)
 	if open > 0 {
 		s.audit(ctx, "CHANNEL_DELETE", "CHANNEL", channel.ID, map[string]any{"name": channel.Name, "platform": channel.Platform, "abandoned_posts": open})
 	}
+	revoked := s.creds.Revoke(ctx, removed) == nil // a failure has its own log line
 	writeJSON(w, http.StatusOK, map[string]any{"message": "Channel deleted successfully", "channel_id": channel.ID, "access_revoked": revoked})
 }
 

@@ -320,7 +320,7 @@ func (c *Client) Enter(ctx context.Context, pause time.Duration, group string, n
 func (c *Client) Leave(ctx context.Context, group string, names ...string) error {
 	var err error
 	for _, name := range names {
-		err = errors.Join(err, c.remove(ctx, FirstKeyPrefix+turn(group, name)))
+		err = errors.Join(err, c.ForgetFirst(ctx, turn(group, name)))
 	}
 	return err
 }
@@ -341,6 +341,11 @@ func (c *Client) First(ctx context.Context, name string, within time.Duration) (
 	}
 	resp, err := c.execCommand(ctx, 3*time.Second, "SET", key, "1", "PX", strconv.FormatInt(within.Milliseconds(), 10), "NX")
 	return resp != nil, err
+}
+
+// ForgetFirst makes the next one who asks First about the name the first.
+func (c *Client) ForgetFirst(ctx context.Context, name string) error {
+	return c.remove(ctx, FirstKeyPrefix+name)
 }
 
 // LastHold returns the last hold on a name, also one that has ended within the last hour.

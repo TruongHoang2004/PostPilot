@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -382,6 +383,20 @@ func TestReadsDoNotShareAConnection(t *testing.T) {
 	if body, _ := io.ReadAll(resp.Body); string(body) != "HTTP/1.1" {
 		t.Fatalf("read over %s", body)
 	}
+}
+
+// Somebody in between could read the signed address and exchange the file.
+func TestStorageHasToProveWhoItIs(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("a request got through") }))
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.StartTLS()
+	defer server.Close()
+	_, err := NewS3Service(server.URL, "https://cdn.example.com", "auto", "media", "test-access", "test-secret").Open(t.Context(), "uploads/secret-name.mp4", 0)
+	var untrusted *tls.CertificateVerificationError
+	if !errors.As(err, &untrusted) {
+		t.Fatalf("got %v", err)
+	}
+	assertNoAddress(t, err)
 }
 
 func TestOpenEndsWithItsContext(t *testing.T) {

@@ -476,10 +476,10 @@ func TestTokenCheckOfAnExpiringChannel(t *testing.T) {
 			}
 		}, domain.TokenStatusExpired, true, []string{"good"}, nil},
 		{"refused, renewed, refused again", "stale", false, func(f *clipsFixture) { f.plat.refuseAll = true }, domain.TokenStatusActive, false, []string{"stale", "fresh"}, nil},
-		{"refused, refresh rejected", "stale", false, func(f *clipsFixture) { f.plat.refreshErr = domain.ErrRefreshRejected }, domain.TokenStatusExpired, true, []string{"stale"}, alert},
+		{"refused, refresh rejected", "stale", false, func(f *clipsFixture) { f.plat.refreshErr = domain.ErrRefreshRejected }, domain.TokenStatusExpired, false, []string{"stale"}, alert},
 		{"refused, refresh unavailable", "stale", false, func(f *clipsFixture) { f.plat.refreshErr = errLeaky }, domain.TokenStatusActive, false, []string{"stale"}, nil},
 		{"no answer", "good", false, func(f *clipsFixture) { f.plat.verifyErr = errLeaky }, domain.TokenStatusActive, false, []string{"good"}, nil},
-		{"due, rejected", "old", true, func(f *clipsFixture) { f.plat.refreshErr = domain.ErrRefreshRejected }, domain.TokenStatusExpired, true, nil, alert},
+		{"due, rejected", "old", true, func(f *clipsFixture) { f.plat.refreshErr = domain.ErrRefreshRejected }, domain.TokenStatusExpired, false, nil, alert},
 		{"due, unavailable", "old", true, func(f *clipsFixture) { f.plat.refreshErr = errLeaky }, domain.TokenStatusActive, false, nil, nil},
 		{"due, no application", "old", true, func(f *clipsFixture) { f.app = false }, domain.TokenStatusActive, false, nil, nil},
 	} {

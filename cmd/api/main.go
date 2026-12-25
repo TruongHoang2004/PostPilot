@@ -103,12 +103,10 @@ func main() {
 	logger.Info("Shutting down API server gracefully...")
 
 	// A platform may already have replaced a refresh token whose answer is not stored yet.
+	closeCtx, cancelClose := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancelClose()
 	credsClosed := make(chan error, 1)
-	go func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		credsClosed <- creds.Close(closeCtx)
-	}()
+	go func() { credsClosed <- creds.Close(closeCtx) }()
 	runsEnded := make(chan struct{})
 	go func() {
 		defer close(runsEnded)
@@ -121,4 +119,5 @@ func main() {
 	if err := <-credsClosed; err != nil {
 		logger.Error("Stopped before a refreshed credential was stored", "error", err)
 	}
+	_ = creds.Close(closeCtx) // a channel that was being deleted at the signal: its access is revoked only after that
 }

@@ -275,7 +275,8 @@ func (s *Service) Revoke(ctx context.Context, removed domain.ChannelCredential) 
 	return nil
 }
 
-// Close stops new provider calls and waits until the answers of running ones are stored, or ctx ends.
+// Close stops new provider calls and waits until the answers of running ones are stored, or ctx ends. Only Revoke still
+// begins after that; another Close waits for it.
 func (s *Service) Close(ctx context.Context) error {
 	s.mu.Lock()
 	s.closing = true
