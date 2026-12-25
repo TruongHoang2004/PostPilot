@@ -10,16 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/TruongHoang2004/PostPilot/internal/mediatype"
 )
 
 // maxUploadBytes matches the API limit on POST /api/v1/media/upload.
 const maxUploadBytes = 512 << 20
-
-// uploadMIME lists the file extensions upload_media accepts and the MIME type sent for each.
-var uploadMIME = map[string]string{
-	".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp",
-	".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
-}
 
 // MediaRoots holds the directories upload_media may read from. Paths are cleaned, absolute and
 // symlink-resolved so a file is checked against where it really lives.
@@ -95,22 +91,9 @@ func sniffMatches(path, mimeType string) error {
 		return err
 	}
 	defer f.Close()
-	head := make([]byte, 512)
+	head := make([]byte, mediatype.HeadSize)
 	n, _ := io.ReadFull(f, head)
-	detected := http.DetectContentType(head[:n])
-	if strings.HasPrefix(mimeType, "image/") {
-		if detected != mimeType {
-			return fmt.Errorf("refused: file content looks like %s, not %s", detected, mimeType)
-		}
-		return nil
-	}
-	// The standard library does not recognise every video container (e.g. QuickTime), so for
-	// video only reject content that is clearly text or another known non-video type.
-	if strings.HasPrefix(detected, "text/") || strings.HasPrefix(detected, "image/") ||
-		detected == "application/pdf" || detected == "application/zip" || detected == "application/x-gzip" {
-		return fmt.Errorf("refused: file content looks like %s, not a video", detected)
-	}
-	return nil
+	return mediatype.CheckContent(head[:n], mimeType)
 }
 
 func uploadMediaTool(roots MediaRoots) Tool {
@@ -138,9 +121,9 @@ func uploadMedia(ctx context.Context, c *Client, roots MediaRoots, filePath, fil
 	if err != nil {
 		return "", err
 	}
-	mimeType, ok := uploadMIME[strings.ToLower(filepath.Ext(real))]
+	mimeType, ok := mediatype.FromName(real)
 	if !ok {
-		return "", fmt.Errorf("refused: unsupported file type %q (allowed: images .jpg .jpeg .png .gif .webp, videos .mp4 .m4v .mov .webm)", filepath.Ext(real))
+		return "", fmt.Errorf("refused: unsupported file type %q (allowed: %s)", filepath.Ext(real), mediatype.Accepted)
 	}
 	if info.Size() == 0 {
 		return "", errors.New("refused: file is empty")
@@ -191,4 +174,23 @@ func uploadMedia(ctx context.Context, c *Client, roots MediaRoots, filePath, fil
 		"next":           "Pass public_url in media_urls with media_type " + hint + ".",
 	})
 	return string(res), nil
+}
+
+// requestUploadTool issues a single-use ticket; the client then sends the file itself with curl.
+func requestUploadTool() Tool {
+	return Tool{
+		Name:  "request_upload",
+		Write: true,
+		Description: "Get a single-use ticket to upload one local image or video to PostPilot. Requires a shell on the machine that has the file. " +
+			"Replace FILE_PATH in the returned command and run it; its JSON output has the public_url to put in media_urls of create_post, " +
+			"update_post or bulk_create, and the media_asset_id for comment attachments. The ticket expires after 10 minutes and is spent as " +
+			"soon as the upload starts: if the upload fails for any reason, call request_upload again for a new ticket. " +
+			"Accepted: " + mediatype.Accepted + ", max 99000000 bytes. Uploading does not publish anything.",
+		method: http.MethodPost, path: "/api/v1/media/upload-tickets", body: []string{"file_name", "file_size_bytes"},
+		props: map[string]any{
+			"file_name":       str("File name with its extension, e.g. promo.mp4."),
+			"file_size_bytes": integer("Exact file size in bytes, read from disk. The upload is refused if it differs."),
+		},
+		required: []string{"file_name", "file_size_bytes"},
+	}
 }

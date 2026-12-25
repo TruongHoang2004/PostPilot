@@ -47,6 +47,10 @@ type Store interface {
 	GetOAuthAccessToken(ctx context.Context, hash string) (*domain.OAuthToken, error)
 	ConsumeOAuthRefreshToken(ctx context.Context, hash string) (*domain.OAuthToken, error)
 	DeleteOAuthTokensForUser(ctx context.Context, userID string) (int, error)
+	// Upload tickets (upload_ticket_store.go). Tenant-free: ids are explicit. Consume spends the ticket
+	// atomically and otherwise returns ErrUploadTicketInvalid, ErrUploadTicketExpired or ErrUploadTicketUsed.
+	CreateUploadTicket(ctx context.Context, t *domain.UploadTicket) error
+	ConsumeUploadTicket(ctx context.Context, hash string) (*domain.UploadTicket, error)
 	Ping(ctx context.Context) error
 	ListOrganizationsForWorker(ctx context.Context) ([]domain.Organization, error)
 	ClaimLegacyWorkspace(ctx context.Context, userID string) error
@@ -1617,7 +1621,8 @@ type oauthState struct {
 }
 
 type InMemoryStore struct {
-	oauth                   *memOAuth // OAuth connector tables (oauth_store.go)
+	oauth                   *memOAuth        // OAuth connector tables (oauth_store.go)
+	uploadTickets           memUploadTickets // upload_ticket_store.go
 	oauthStates             map[string]oauthState
 	mu                      sync.RWMutex
 	users                   map[string]*domain.User
