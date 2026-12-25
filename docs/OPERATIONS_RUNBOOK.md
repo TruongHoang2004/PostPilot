@@ -156,7 +156,8 @@ Trên k3s, API và worker cùng đọc secret `postpilot-env`. Thêm biến: ch�
 2. Bật *YouTube Data API v3*.
 3. OAuth consent screen: loại *External*, scope `youtube.upload` và `youtube.readonly`, link tới trang Quyền riêng tư và Điều khoản. **Publish app** ("In production") trước khi kết nối kênh đầu tiên: ở "Testing" mọi kết nối hết hạn sau 7 ngày.
 4. Tạo OAuth client loại *Web application* với redirect URI ở bảng trên.
-5. Điền biến môi trường rồi khởi động lại API và worker.
+5. Đưa các điều khoản ở mục *Trước khi xin xác minh* bên dưới lên ba trang pháp lý: từ bước sau, mọi workspace đều kết nối được kênh YouTube.
+6. Điền biến môi trường rồi khởi động lại API và worker.
 
 Khi Google chưa xác minh ứng dụng, người kết nối thấy cảnh báo của Google và tối đa 100 người kết nối được, tính suốt đời project. Video vẫn đăng công khai được: từ 02/11/2026 YouTube [không còn khoá video](https://developers.google.com/youtube/v3/revision_history) của ứng dụng chưa qua kiểm tra.
 
@@ -165,6 +166,8 @@ Người từng cho một ứng dụng MCP truy cập là đồng ý khi PostPil
 ```bash
 docker exec -it shared-postgres psql -U fbposter -d fb_autoposter -c 'DELETE FROM oauth_tokens;'
 ```
+
+Lệnh này không đụng tới ứng dụng chạy `cmd/mcp`: nó đăng nhập bằng email và mật khẩu của một tài khoản PostPilot, và làm được mọi việc tài khoản đó làm được.
 
 ### Hạn mức
 
@@ -236,10 +239,11 @@ TikTok phải duyệt ứng dụng thì mọi người mới dùng được. [Ti
 2. Xin hai scope `user.info.basic` và `video.upload`.
 3. Khai redirect URI ở bảng trên: phải là `https`, không có tham số.
 4. Xác minh tên miền của `R2_PUBLIC_BASE_URL`, vì TikTok tự tải video từ đó. Phải là tên miền riêng, không dùng được `r2.dev`, và không được chuyển hướng. Xác minh `hexta.org` bằng DNS thì mọi tên miền con cũng được tính, kể cả trang web và các trang pháp lý mà TikTok cũng đòi xác minh. Cache trước tên miền này phải phân biệt tham số của địa chỉ (`x-start`, `x-visit`), như mặc định của Cloudflare; nếu không, người duyệt và TikTok có thể nhận bản cũ của một tệp đã tải lên lại.
-5. Tạo Sandbox, thêm các tài khoản thử. Điền key hiện ở trang Sandbox vào biến môi trường rồi khởi động lại API và worker.
-6. Quay video minh hoạ trên đúng tên miền đã khai: kết nối tài khoản, gửi một video, mở nó trong hộp thư TikTok. Tối đa 5 video, mỗi video 50 MB. Gửi ứng dụng đi duyệt.
-7. Được duyệt thì đổi sang key của bản production. Tài khoản nào thành *Hết hạn* thì kết nối lại.
-8. Nếu chưa từng bật YouTube: xoá các quyền đã cấp cho ứng dụng MCP trước khi kết nối tài khoản đầu tiên, bằng lệnh ở phần YouTube.
+5. Đưa điều khoản về TikTok lên ba trang pháp lý.
+6. Tạo Sandbox, thêm các tài khoản thử. Điền key hiện ở trang Sandbox vào biến môi trường rồi khởi động lại API và worker.
+7. Nếu chưa từng bật YouTube: xoá các quyền đã cấp cho ứng dụng MCP, bằng lệnh ở phần YouTube, trước khi kết nối tài khoản đầu tiên.
+8. Quay video minh hoạ trên đúng tên miền đã khai: kết nối tài khoản, gửi một video, mở nó trong hộp thư TikTok. Tối đa 5 video, mỗi video 50 MB. Gửi ứng dụng đi duyệt.
+9. Được duyệt thì xoá các tài khoản đã kết nối, đổi sang key của bản production, rồi kết nối lại. TikTok cấp mã tài khoản riêng cho từng ứng dụng, nên với key mới PostPilot có thể coi tài khoản cũ là tài khoản khác và không gỡ được quyền cũ.
 
 ### PostPilot báo gì, làm gì
 
@@ -276,16 +280,34 @@ Các migration này chỉ thêm cột có giá trị mặc định và một ind
 
 **Triển khai**: chạy `migrate`, dừng worker cũ, rồi khởi động `api` và worker mới. Không chạy hai phiên bản worker cùng lúc: bản cũ không kiểm tra `publish_run`.
 
-Trên k3s, merge vào `main` là triển khai luôn: CI build image, `Hexta-infra` đổi tag, Argo CD chạy job `migrate` rồi thay API và worker (worker dùng `Recreate`, nên hai bản không chạy cùng lúc). Job `migrate` hỏng thì bản cũ vẫn chạy.
+Trên k3s, merge vào `main` là triển khai luôn: CI build image, `Hexta-infra` đổi tag, Argo CD chạy job `migrate` rồi thay API và worker (worker dùng `Recreate`, nên hai bản không chạy cùng lúc). Job `migrate` hỏng thì bản cũ vẫn chạy; Argo CD thử lại vài lần rồi dừng, khi đó bấm *Sync*.
 
-**Rollback** chỉ đổi image và giữ nguyên schema: bản cũ chạy được khi có thêm các cột này. Đừng chạy `migrate down`: mất refresh token, tuỳ chọn YouTube và TikTok của bài và thông tin bài nào có thể đã công khai. Bản cũ không tự phục hồi bài kẹt, không biết bài nào có thể đã công khai và không đăng được YouTube hay TikTok, nên làm đủ các bước theo thứ tự:
+Lần đầu lên bản này, merge vào lúc vắng. Worker cũ bỏ ngang bài đang đăng khi bị dừng, và API cũ còn nhận yêu cầu cạnh worker mới cho tới khi API mới sẵn sàng. Trước khi merge, câu này không được trả về bài nào:
+```sql
+SELECT id, status, scheduled_at, updated_at FROM posts
+WHERE status IN ('QUEUED', 'PROCESSING') OR (status = 'SCHEDULED' AND scheduled_at < NOW() + INTERVAL '30 minutes')
+   OR (status = 'FAILED' AND retry_count < max_retries AND next_retry_at < NOW() + INTERVAL '30 minutes');
+```
+Trừ những bài đã kẹt từ trước (`updated_at` đã nhiều giờ). Bản mới kết thúc bài kẹt ở `PROCESSING` và báo qua Telegram. Bài kẹt ở `QUEUED` thì nó **đăng** nếu quá giờ hẹn chưa tới 24 giờ, lâu hơn thì cũng kết thúc và báo. Bài nào không muốn đăng nữa thì huỷ trước khi merge.
+
+Trong lúc triển khai đừng bấm đăng. Sau đó:
+
+* Bài *Chưa rõ đã đăng hay chưa*: kiểm tra trên Page trước khi đăng lại.
+* Bài vừa được đưa vào hàng đợi mà trạng thái không đổi: bấm lại.
+
+**Rollback** chỉ đổi image và giữ nguyên schema: bản cũ chạy được khi có thêm các cột này. Đừng chạy `migrate down`: mất tuỳ chọn YouTube và TikTok của bài, thông tin bài nào có thể đã công khai và refresh token. Lệnh này lùi số lớn nhất chứ không phải migration chạy sau cùng, nên lần thứ ba nó xoá bảng `upload_tickets` (000018) mà bản cũ đang dùng. Bản cũ không tự phục hồi bài kẹt, không biết bài nào có thể đã công khai và không đăng được YouTube hay TikTok, nên làm đủ các bước theo thứ tự:
 
 1. Gỡ lịch hoặc huỷ các bài YouTube và TikTok đang chờ. Bản cũ sẽ báo hỏng từng bài khi tới giờ:
    ```sql
    SELECT p.id, p.status, p.scheduled_at FROM posts p JOIN channels c ON c.id = p.channel_id
    WHERE c.platform IN ('YOUTUBE', 'TIKTOK') AND (p.status = 'AWAITING_PLATFORM' AND c.platform = 'TIKTOK' OR p.status IN ('SCHEDULED', 'QUEUED') OR (p.status = 'FAILED' AND p.next_retry_at IS NOT NULL));
    ```
-2. Dừng `api` và mọi worker. Trên k3s, tắt auto-sync trước, nếu không Argo CD bật lại chúng ngay: bỏ `automated` trong `hexta/argocd/apps/postpilot.yaml` của `Hexta-infra`, push, đợi Argo CD hết báo auto-sync, rồi `kubectl -n postpilot scale deployment api worker --replicas=0`.
+2. Dừng `api` và mọi worker. Trên k3s, tắt auto-sync trước, nếu không Argo CD bật lại chúng ngay: bỏ `automated` trong `hexta/argocd/apps/postpilot.yaml` của `Hexta-infra`, push, đợi Argo CD hết báo auto-sync, rồi:
+   ```bash
+   kubectl -n postpilot scale deployment api worker --replicas=0
+   kubectl -n postpilot wait --for=delete pod -l 'app.kubernetes.io/name in (api,worker)' --timeout=90s
+   ```
+   Lệnh thứ hai đợi các bài đang đăng dừng hẳn; báo không tìm thấy pod nào cũng là xong.
 3. Kết thúc các lần đăng dở. Bản cũ hoặc không bao giờ lấy lại chúng, hoặc sẽ đăng lại từ đầu:
    ```sql
    UPDATE posts SET status = 'FAILED', next_retry_at = NULL, outcome_unknown = TRUE, publish_run = gen_random_uuid()::text,
@@ -297,13 +319,19 @@ Trên k3s, merge vào `main` là triển khai luôn: CI build image, `Hexta-infr
    ```sql
    SELECT id, channel_id, status, last_error_message FROM posts
    WHERE (outcome_unknown OR encrypted_publish_handle <> '') AND status NOT IN ('PUBLISHED', 'CANCELLED');
+   UPDATE posts SET status = 'CANCELLED', encrypted_publish_handle = '' WHERE id IN ('<id bài>');
    ```
-5. Xoá các hàng đợi Redis: `DEL postpilot:queue:fast postpilot:queue:heavy postpilot:queue:upload`. Bản cũ không đọc hàng đợi thứ ba.
+5. Xoá các hàng đợi Redis. Bản cũ không đọc hàng đợi thứ ba:
+   ```bash
+   docker exec -it shared-redis sh -c 'REDISCLI_AUTH=$REDIS_PASSWORD redis-cli DEL postpilot:queue:fast postpilot:queue:heavy postpilot:queue:upload'
+   ```
 6. Trả các bài đang chờ về lịch; job của chúng đã bị xoá ở bước 5:
    ```sql
    UPDATE posts SET status = 'SCHEDULED' WHERE status = 'QUEUED';
    ```
 7. Đổi sang image cũ và khởi động lại. Trên k3s: chạy workflow *Release* của `Hexta-infra` với app `postpilot` và tag cũ, rồi bật lại `automated`. Revert ở `main` của PostPilot trước lần merge kế tiếp, vì lần đó sẽ đưa bản mới trở lại.
+
+Bản cũ xoá kênh YouTube hay TikTok mà không gỡ quyền ở nền tảng, nên đợi bản mới rồi hãy xoá, hoặc nhắc chủ tài khoản tự gỡ.
 
 ## Migration 000007 và bài soạn sẵn
 
