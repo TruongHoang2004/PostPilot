@@ -225,7 +225,8 @@ func (s *Server) connectAccounts(ctx context.Context, target *connectTarget, gra
 		return nil, nil, errors.New(connectFailureText(desc, err))
 	}
 
-	if s.refreshes(desc.Platform) {
+	lasting := s.refreshes(desc.Platform)
+	if lasting {
 		for _, acc := range listing.Accounts {
 			if acc.RefreshToken == "" { // it would stop working within hours
 				return nil, nil, &domain.ConnectError{Message: desc.DisplayName + " did not grant lasting access; connect again and approve every permission"}
@@ -234,14 +235,23 @@ func (s *Server) connectAccounts(ctx context.Context, target *connectTarget, gra
 	}
 
 	connectionID := ""
-	if listing.AccountID != "" {
+	record := func() error {
+		if connectionID != "" || listing.AccountID == "" {
+			return nil
+		}
 		conn, err := s.store.UpsertConnection(ctx, &domain.ChannelConnection{
 			Platform: desc.Platform, AccountID: listing.AccountID, AccountName: listing.AccountName, ConnectedByUserID: userID,
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("cannot record the %s connection; retry after storage is available", desc.DisplayName)
+			return fmt.Errorf("cannot record the %s connection; retry after storage is available", desc.DisplayName)
 		}
 		connectionID = conn.ID
+		return nil
+	}
+	if !lasting { // otherwise only with the first channel: nobody could delete what an account of another workspace leaves
+		if err := record(); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	for _, acc := range listing.Accounts {
@@ -266,6 +276,9 @@ func (s *Server) connectAccounts(ctx context.Context, target *connectTarget, gra
 			if encRefresh, err = s.creds.SealRefreshToken(orgID, desc.Platform, acc.ExternalID, acc.RefreshToken); err != nil {
 				return saved, taken, fmt.Errorf("%scannot encrypt credential for %s %s", progress, desc.AccountNoun, acc.ExternalID)
 			}
+		}
+		if err := record(); err != nil {
+			return saved, taken, err
 		}
 		ch, err := s.store.UpsertChannel(ctx, &domain.Channel{
 			OrganizationID:        orgID,

@@ -337,6 +337,42 @@ func TestRenameChannel(t *testing.T) {
 	})
 }
 
+// A connection that is the account itself is called what the account is called. The person behind another one is not.
+func TestRenameChannelRenamesItsConnection(t *testing.T) {
+	onBothStores(t, func(t *testing.T, e *credEnv) {
+		own, shared := e.connect("", cred{access: "a", refresh: "r"}), e.connect("", cred{access: "b", refresh: "s"})
+		e.connectedBy(own, own.ExternalID)
+		e.connectedBy(shared, "person")
+		foreign, _ := e.workspace()
+		if err := e.store.RenameChannel(foreign, own.ID, "Foreign"); err == nil {
+			t.Fatal("another workspace must not touch the channel")
+		}
+		names := func() string {
+			t.Helper()
+			all, err := e.store.ListConnections(e.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := map[string]string{}
+			for _, c := range all {
+				name[c.AccountID] = c.AccountName
+			}
+			return name[own.ExternalID] + ", " + name["person"]
+		}
+		if got := names(); got != "Account, Account" {
+			t.Fatalf("before: %s", got)
+		}
+		for _, ch := range []*domain.Channel{own, shared} {
+			if err := e.store.RenameChannel(e.ctx, ch.ID, "Tên mới"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := names(); got != "Tên mới, Account" {
+			t.Fatalf("after: %s", got)
+		}
+	})
+}
+
 // leavable is a platform where access can be taken back and an account can change behind its token.
 type leavable struct {
 	*rotatingPlatform

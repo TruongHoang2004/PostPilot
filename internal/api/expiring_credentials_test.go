@@ -292,6 +292,27 @@ func TestConnectRefusesAnAccountThatWouldStopWorking(t *testing.T) {
 	}
 }
 
+// What belongs to another workspace leaves nothing here, not even its name: nobody could delete it again.
+func TestAnAccountOfAnotherWorkspaceLeavesNothing(t *testing.T) {
+	f := newExpiringFixture(t)
+	other := domain.WithTenantContext(t.Context(), &domain.TenantContext{OrganizationID: "11111111-2222-3333-4444-555555555555"})
+	if _, err := f.s.store.UpsertChannel(other, &domain.Channel{Platform: "TESTPLAT", ExternalID: "s1", Name: "x", EncryptedAccessToken: "x", IsActive: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.plat.grant = domain.ConnectGrant{AccessToken: "a1", RefreshToken: "r1", ExpiresAt: time.Now().Add(time.Hour)}
+	f.plat.accounts = []string{"s1"}
+	wantRedirect(t, f.finish(t, "testplat", "code=c1", f.begin(t)),
+		connectFailure("Các tài khoản TestPlat sau đã được liên kết với một workspace khác nên không thể kết nối lại: Studio s1"))
+	if left := f.connections(t); len(left) != 0 {
+		t.Fatalf("left behind: %+v", left)
+	}
+	f.plat.accounts = []string{"s1", "s2"}
+	wantRedirect(t, f.finish(t, "testplat", "code=c2", f.begin(t)), "/?oauth=success&count=1&skipped=Studio+s1")
+	if made := f.connections(t); len(made) != 1 || made[0].AccountID != "tp-user" || made[0].PageCount != 1 {
+		t.Fatalf("got %+v", made)
+	}
+}
+
 func TestFacebookChannelsHaveNoRefreshCredential(t *testing.T) {
 	f := newConnectFixture(t, &connectGraph{})
 	if rec := f.exchange(t, "OWNER", `{"short_lived_user_token":"x"}`); rec.Code != http.StatusOK {

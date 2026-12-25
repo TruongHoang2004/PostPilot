@@ -259,6 +259,9 @@ func TestConnectSkipsPagesOfAnotherWorkspace(t *testing.T) {
 	state, cookie = f.start(t)
 	wantRedirect(t, f.callback("code=c&state="+url.QueryEscape(state), cookie),
 		connectFailure("Các Fanpage sau đã được liên kết với một workspace khác nên không thể kết nối lại: Shop A, Shop B"))
+	if who := f.connections(t); len(who) != 1 || who[0].PageCount != 0 {
+		t.Fatalf("the person who signed in is kept: %+v", who)
+	}
 }
 
 func TestConnectCallbackFailures(t *testing.T) {

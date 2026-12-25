@@ -188,13 +188,18 @@ func (s *PostgresStore) removedAfterAll(ctx context.Context, orgID, id string) b
 	return errors.Is(err, domain.ErrChannelNotFound)
 }
 
-// RenameChannel stores the name the platform shows for the account now.
+// RenameChannel stores the name the platform shows for the account now, also for its connection when that is the account
+// itself. The connection goes first: a channel that keeps its old name is renamed again after the next check.
 func (s *PostgresStore) RenameChannel(ctx context.Context, id, name string) error {
 	if err := requireOrganization(ctx); err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, "UPDATE channels SET name = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3",
-		name, id, TenantFromContext(ctx).OrganizationID)
+	orgID := TenantFromContext(ctx).OrganizationID
+	if _, err := s.db.ExecContext(ctx, `UPDATE channel_connections a SET account_name = $1, updated_at = NOW() FROM channels c
+		WHERE c.id = $2 AND c.organization_id = $3 AND a.id = c.connection_id AND a.organization_id = $3 AND a.account_id = c.external_id`, name, id, orgID); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, "UPDATE channels SET name = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3", name, id, orgID)
 	return affected(res, err)
 }
 
@@ -395,6 +400,9 @@ func (m *InMemoryStore) RenameChannel(ctx context.Context, id, name string) erro
 		return domain.ErrChannelNotFound
 	}
 	c.Name, c.UpdatedAt = name, time.Now().UTC()
+	if a := m.connections[c.ConnectionID]; a != nil && a.AccountID == c.ExternalID {
+		a.AccountName, a.UpdatedAt = name, c.UpdatedAt
+	}
 	return nil
 }
 
