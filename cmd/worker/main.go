@@ -84,7 +84,7 @@ func main() {
 		if cfg.AppEnv == "production" && files.IsLocal() {
 			logger.Warn("Object storage is this machine; give the worker the storage settings of the API", "host", files.Host())
 		}
-	} else { // not fatal: only platforms whose files PostPilot sends itself cannot publish
+	} else { // not fatal: only platforms that take nothing but uploaded files cannot publish
 		logger.Warn("Object storage is not configured; uploaded files cannot be read", "provider", files.Provider, "problems", files.Problems())
 	}
 

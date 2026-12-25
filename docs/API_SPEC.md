@@ -184,25 +184,25 @@ Thông tin lô bài (`batch`: tên, loại `BULK`/`FANOUT`, `schedule_plan`, `it
 ### `GET /api/v1/posts/{id}`
 Xem chi tiết bài viết (`post`) và toàn bộ lịch sử `publish_logs` (`action`, `http_status`, `error_code`, `error_subcode`, `duration_ms`, `response_body`).
 
-`post.publication_unconfirmed = true` nghĩa là yêu cầu đăng đã gửi đi nhưng không rõ bài đã công khai hay chưa. Bài như vậy không được tự thử lại, không sửa/đổi lịch/gỡ lịch được; chỉ có thể đăng lại với `resend=true` hoặc huỷ.
+`post.publication_unconfirmed = true` nghĩa là yêu cầu đăng đã gửi đi nhưng không rõ bài đã công khai hay chưa. Bài như vậy không sửa/đổi lịch/gỡ lịch được. Nếu nền tảng đang giữ lần đăng thì PostPilot tự hỏi tiếp, trừ bài `NOT_CONFIRMED` bên dưới. Nếu không thì PostPilot không tự thử lại; chỉ có thể đăng lại với `resend=true` hoặc huỷ.
 
 `post.publication_state = "NOT_CONFIRMED"` nghĩa là nền tảng đang giữ lần đăng nhưng sau 24 giờ vẫn chưa xác nhận, hoặc từ chối trả lời. PostPilot không tự làm gì nữa: người có quyền duyệt cho hỏi lại (`publish-now`, bài giữ nguyên `scheduled_at`) hoặc đăng lại (`publish-now?resend=true`).
 
 `post.status = "AWAITING_PLATFORM"` nghĩa là nền tảng đã nhận đủ và còn đang xử lý. PostPilot tự hỏi lại tối đa 24 giờ. Trong lúc đó bài không sửa, gỡ lịch, huỷ hay đăng lại được (`409`).
 
-`post.waiting_until` chỉ có ở bài `FAILED` đang chờ vì nền tảng tạm không nhận thêm bài (hết hạn mức, kênh chạm giới hạn). Bài chưa hỏng: PostPilot tự thử lại vào giờ đó và không trừ lượt thử. Sửa và đổi lịch được như bài `FAILED`, trừ khi `publication_unconfirmed = true`; lúc nào cũng huỷ được. Quá 24 giờ kể từ giờ hẹn (hoặc giờ duyệt nếu muộn hơn) mà nền tảng vẫn chưa nhận thì bài hỏng hẳn, có cảnh báo.
+`post.waiting_until` chỉ có ở bài `FAILED` đang chờ vì nền tảng tạm không nhận thêm bài (hết hạn mức, kênh chạm giới hạn). Bài chưa hỏng: PostPilot tự thử lại vào giờ đó và không trừ lượt thử. Sửa và đổi lịch được như bài `FAILED`, trừ khi `publication_unconfirmed = true`; lúc nào cũng huỷ được. Lần thử kế tiếp muộn hơn 24 giờ kể từ giờ hẹn (hoặc giờ duyệt nếu muộn hơn) thì bài hỏng hẳn ngay, có cảnh báo.
 ```bash
 curl -s http://localhost:8080/api/v1/posts/<POST_UUID>
 ```
 
 ### `POST /api/v1/posts/{id}/publish-now?sync=true`
-Đăng bài `SCHEDULED` hoặc `FAILED` ngay. Mặc định bài vào hàng đợi (`202`). `?sync=true` chờ kết quả tối đa 50 giây; hết thời gian hoặc client ngắt kết nối thì lượt đăng vẫn chạy tiếp. `&resend=true` xác nhận đăng lại một bài chưa rõ kết quả (chỉ người có quyền duyệt); mỗi lần gửi lại được ghi vào audit log (`POST_RESEND`). Bài `NOT_CONFIRMED`: không có `resend=true` thì PostPilot chỉ hỏi nền tảng về lần đăng cũ. Có thì PostPilot cũng hỏi trước, nền tảng vẫn không xác nhận mới bỏ lần đăng cũ và đăng mới; việc này luôn qua hàng đợi (`202`).
+Đăng bài `SCHEDULED` hoặc `FAILED` ngay. Mặc định bài vào hàng đợi (`202`). `?sync=true` chờ kết quả tối đa 50 giây; hết thời gian hoặc client ngắt kết nối thì lượt đăng vẫn chạy tiếp. `&resend=true` xác nhận đăng lại một bài chưa rõ kết quả (chỉ người có quyền duyệt); mỗi lần gửi lại được ghi vào audit log (`POST_RESEND`). Bài `NOT_CONFIRMED`: không có `resend=true` thì PostPilot chỉ hỏi nền tảng về lần đăng cũ. Có thì PostPilot cũng hỏi trước, nền tảng vẫn không xác nhận mới bỏ lần đăng cũ và đăng mới; việc này luôn qua hàng đợi (`202`). Nền tảng từng từ chối mà nay đang xử lý tiếp lần đăng cũ thì bài về `AWAITING_PLATFORM`, không đăng mới.
 
 | Mã | Khi nào |
 | --- | --- |
 | `200` | `sync=true` và bài đã đăng |
-| `202` | Đã vào hàng đợi, đang đăng sau 50 giây chờ, nền tảng còn đang xử lý bài (`AWAITING_PLATFORM`), hoặc API đang chạy đủ 4 lượt đồng bộ |
-| `409` | Bài `DRAFT`; bài đang đăng hoặc nền tảng đang xử lý; người khác vừa đăng hoặc sửa bài; bài chưa rõ kết quả mà thiếu `resend=true` (kèm `"publication_unconfirmed": true`); `resend=true` cho bài đang chờ được hỏi lại |
+| `202` | Đã vào hàng đợi, đang đăng sau 50 giây chờ, nền tảng còn đang xử lý bài (`AWAITING_PLATFORM`), nền tảng chỉ nhận tệp từ PostPilot (`own_media_only`, kể cả với `sync=true`), hoặc API đang chạy đủ 4 lượt đồng bộ |
+| `409` | Bài `DRAFT`; bài đang đăng hoặc nền tảng đang xử lý; người khác vừa đăng hoặc sửa bài; bài chưa rõ kết quả, nền tảng không giữ lần đăng nào, mà thiếu `resend=true` (kèm `"publication_unconfirmed": true`); `resend=true` cho bài đang chờ được hỏi lại |
 | `409` + `waiting_until`, `reason` | Cả nền tảng đang tạm ngưng nhận bài, hoặc workspace đã dùng hết phần của mình. Bài giữ nguyên, chưa vào hàng đợi |
 | `502` | `sync=true` và đăng lỗi; `publication_unconfirmed` cho biết bài có thể đã công khai, kể cả khi chưa ghi được kết quả đăng |
 | `503` | Không đẩy được vào hàng đợi; bài vẫn `QUEUED` và worker sẽ tự đăng sau |

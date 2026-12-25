@@ -101,7 +101,7 @@ Log `The post is on the platform twice` hoặc `could not be stored` (mức ERRO
 
 ## Bài tạm hoãn vì giới hạn của nền tảng
 
-Studio hiện *Tạm hoãn* kèm giờ thử lại. Không cần làm gì: bài tự đăng khi nền tảng nhận lại. Phải chờ hơn 1 giờ thì Telegram báo một lần cho mỗi đợt chờ; quá 24 giờ kể từ giờ hẹn thì bài hỏng hẳn và có cảnh báo.
+Studio hiện *Tạm hoãn* kèm giờ thử lại. Không cần làm gì: bài tự đăng khi nền tảng nhận lại. Phải chờ hơn 1 giờ thì Telegram báo một lần cho mỗi đợt chờ. Lần thử kế tiếp muộn hơn 24 giờ kể từ giờ hẹn thì bài hỏng hẳn ngay và có cảnh báo.
 
 ```bash
 docker exec -it fbposter-postgres psql -U fbposter -d fb_autoposter -c \
@@ -111,12 +111,25 @@ docker exec -it fbposter-redis redis-cli --scan --pattern 'postpilot:hold:*'
 
 Đã xử lý xong nguyên nhân (ví dụ được tăng hạn mức) mà không muốn chờ:
 
-* Một kênh: bấm *Thử lại ngay* ở từng bài đang tạm hoãn của kênh đó.
-* Cả nền tảng: `DEL postpilot:hold:platform:<NỀN TẢNG>` trong Redis, rồi bấm *Thử lại ngay* ở từng bài đang tạm hoãn.
+* Một bài, khi chỉ kênh của nó bị giới hạn: bấm *Thử lại ngay*. Các bài khác giữ giờ đã hẹn.
+* Mọi bài của một kênh hoặc cả nền tảng: xoá giờ chờ trong Redis, rồi cho các bài thử lại ngay.
+  ```bash
+  docker exec -it fbposter-redis redis-cli DEL postpilot:hold:platform:<NỀN TẢNG>   # một kênh: postpilot:hold:channel:<id kênh>
+  docker exec -it fbposter-postgres psql -U fbposter -d fb_autoposter -c \
+    "UPDATE posts SET next_retry_at = NOW() WHERE status = 'FAILED' AND last_error_code = 429 AND next_retry_at > NOW()
+     AND channel_id IN (SELECT id FROM channels WHERE platform = '<NỀN TẢNG>');"   # một kênh: AND channel_id = '<id kênh>'
+  ```
+* Lý do là "workspace đã dùng hết lượt đăng…": xoá thêm `postpilot:share:<NỀN TẢNG>:<kỳ>:<workspace>`. Workspace được tính lại từ đầu cho cả kỳ, nên chỉ làm khi nền tảng đã tăng hạn mức.
 
 ## Worker không đọc được tệp đã tải lên
 
-Bài hỏng với lý do "chưa đọc được tệp của bài" ở mọi kênh: xem dòng log đầu tiên của worker (`uploaded files are read from the object storage`). Nhà cung cấp, host và bucket phải giống API.
+Xem dòng log `uploaded files are read from the object storage` của worker: nhà cung cấp, host và bucket phải giống API.
+
+| Lý do, ở mọi kênh | Nghĩa là | Các bài |
+| --- | --- | --- |
+| không tìm thấy tệp của bài trong PostPilot | Worker đọc kho khác với API | Hỏng ngay lần đầu; sửa xong bấm *Thử lại ngay* từng bài |
+| chưa đọc được tệp của bài | Không kết nối được kho, hoặc kho từ chối khoá | Tự thử lại, tối đa 3 lần |
+| PostPilot chưa cấu hình nơi lưu tệp | Worker thiếu biến môi trường của kho | Hỏng ngay lần đầu; sửa xong bấm *Thử lại ngay* từng bài |
 
 ## Triển khai & rollback migration 000016 và 000017
 
