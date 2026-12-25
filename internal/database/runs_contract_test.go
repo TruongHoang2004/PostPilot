@@ -852,6 +852,7 @@ func (c lossyConn) ExecContext(ctx context.Context, query string, args []driver.
 	res, err := c.pgConnection.ExecContext(ctx, query, args)
 	if c.late && strings.HasPrefix(query, "UPDATE posts") {
 		<-ctx.Done()
+		time.Sleep(20 * time.Millisecond) // the context of the transaction is derived from this one, and ends after it
 	}
 	return res, err
 }
