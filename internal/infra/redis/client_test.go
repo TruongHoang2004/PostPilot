@@ -186,11 +186,11 @@ func TestHold(t *testing.T) {
 		want(long, "a", "nothing", "b")
 		want(long, "b", "a")
 
-		if err := c.Release(ctx, "b"); err != nil {
+		if err := c.Release(ctx, "ours", "b"); err != nil {
 			t.Fatal(err)
 		}
 		want(short, "b", "a")
-		if err := c.Release(ctx, "nothing"); err != nil {
+		if err := c.Release(ctx, "ours", "nothing"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -231,13 +231,13 @@ func TestLastHold(t *testing.T) {
 		want("long over", Hold{})
 
 		released := set("released", time.Hour)
-		if err := c.Release(ctx, "released"); err != nil {
+		if err := c.Release(ctx, "ours", "released"); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := c.LastHold(ctx, "released"); err != nil || got.Stands() || time.Since(got.Until) > 5*time.Second || got.Wait != released.Wait/2 || got.Reason != released.Reason {
 			t.Fatalf("released: %+v, %v", got, err)
 		}
-		if err := c.Release(ctx, "over"); err != nil {
+		if err := c.Release(ctx, "ours", "over"); err != nil {
 			t.Fatal(err)
 		}
 		want("over", over)
@@ -251,7 +251,7 @@ func TestLastHold(t *testing.T) {
 	})
 }
 
-// After a hold one may try, and the others wait until it is known whether the name can be used again.
+// After a hold one of the group may try, and the others of it wait until it is known whether the name can be used again.
 func TestEnter(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *Client) {
 		ctx := t.Context()
@@ -265,7 +265,7 @@ func TestEnter(t *testing.T) {
 		}
 		want := func(want Hold, names ...string) {
 			t.Helper()
-			got, err := c.Enter(ctx, time.Minute, names...)
+			got, err := c.Enter(ctx, time.Minute, "ours", names...)
 			if off := got.Until.Sub(want.Until).Abs(); err != nil || got.Reason != want.Reason || off > 5*time.Second {
 				t.Fatalf("%v: %+v, %v, want %+v", names, got, err, want)
 			}
@@ -282,7 +282,7 @@ func TestEnter(t *testing.T) {
 		want(wait("a"), "a")
 		want(Hold{}, "b")
 
-		if err := c.Release(ctx, "a"); err != nil { // a person asks for another try
+		if err := c.Release(ctx, "ours", "a"); err != nil { // a person asks for another try
 			t.Fatal(err)
 		}
 		want(Hold{}, "a")
@@ -298,15 +298,42 @@ func TestEnter(t *testing.T) {
 		}
 		want(Hold{}, "d", "e")
 		want(wait("d"), "d")
-		if err := c.Leave(ctx, "d", "e"); err != nil { // it has nothing to try with
+		if err := c.Leave(ctx, "ours", "d", "e"); err != nil { // it has nothing to try with
 			t.Fatal(err)
 		}
 		want(Hold{}, "e")
 		want(wait("e"), "d", "e")
 		want(Hold{}, "d") // which nobody tries because of e
 
+		hold("f", -time.Second) // every group tries for itself, and the hold is everybody's
+		want(Hold{}, "f")
+		other := func(want bool) {
+			t.Helper()
+			if got, err := c.Enter(ctx, time.Minute, "theirs", "f"); err != nil || got.Stands() == want {
+				t.Fatalf("the other group: %+v, %v", got, err)
+			}
+		}
+		other(true)
+		other(false)
+		if err := c.Leave(ctx, "ours", "f"); err != nil {
+			t.Fatal(err)
+		}
+		other(false)
+		want(Hold{}, "f")
+		hold("f", time.Hour)
+		other(false)
+		if err := c.Release(ctx, "ours", "f"); err != nil {
+			t.Fatal(err)
+		}
+		want(Hold{}, "f")
+		other(false)
+		if err := c.Forget(ctx, "f"); err != nil {
+			t.Fatal(err)
+		}
+		other(true)
+
 		hold("c", -time.Second)
-		if got, err := c.Enter(ctx, time.Second, "c"); err != nil || got.Stands() {
+		if got, err := c.Enter(ctx, time.Second, "ours", "c"); err != nil || got.Stands() {
 			t.Fatalf("%+v, %v", got, err)
 		}
 		time.Sleep(1100 * time.Millisecond) // the one who tried has not come back
@@ -321,7 +348,7 @@ func TestEnter(t *testing.T) {
 			var all sync.WaitGroup
 			for range 10 {
 				all.Go(func() {
-					if got, err := c.Enter(ctx, time.Minute, names...); err != nil {
+					if got, err := c.Enter(ctx, time.Minute, "ours", names...); err != nil {
 						t.Error(err)
 					} else if !got.Stands() {
 						let.Add(1)
@@ -419,7 +446,7 @@ func TestHoldsAndSharesReportFailures(t *testing.T) {
 	s.mu.Lock()
 	s.full = true
 	s.mu.Unlock()
-	if hold, err := c.Enter(t.Context(), time.Minute, "ended"); err == nil || !hold.Until.IsZero() {
+	if hold, err := c.Enter(t.Context(), time.Minute, "ours", "ended"); err == nil || !hold.Until.IsZero() {
 		t.Errorf("nobody can be first in a Redis that takes no writes: %+v, %v", hold, err)
 	}
 	s.mu.Lock()
@@ -434,16 +461,16 @@ func TestHoldsAndSharesReportFailures(t *testing.T) {
 		if hold, err := client.Held(ctx, "b"); err == nil || !hold.Until.IsZero() {
 			t.Errorf("%s: Held: %+v, %v", name, hold, err)
 		}
-		if hold, err := client.Enter(ctx, time.Minute, "b"); err == nil || !hold.Until.IsZero() {
+		if hold, err := client.Enter(ctx, time.Minute, "ours", "b"); err == nil || !hold.Until.IsZero() {
 			t.Errorf("%s: Enter: %+v, %v", name, hold, err)
 		}
 		if hold, err := client.LastHold(ctx, "b"); err == nil || !hold.Until.IsZero() {
 			t.Errorf("%s: LastHold: %+v, %v", name, hold, err)
 		}
-		if err := client.Leave(ctx, "b"); err == nil {
+		if err := client.Leave(ctx, "ours", "b"); err == nil {
 			t.Errorf("%s: Leave: no error", name)
 		}
-		if err := client.Release(ctx, "b"); err == nil {
+		if err := client.Release(ctx, "ours", "b"); err == nil {
 			t.Errorf("%s: Release: no error", name)
 		}
 		if err := client.Forget(ctx, "b"); err == nil {

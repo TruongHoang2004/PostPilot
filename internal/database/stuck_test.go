@@ -275,6 +275,40 @@ func TestTheWorkerDiesDuringAQuestion(t *testing.T) {
 	})
 }
 
+// The platform goes on with the publication after all, and the worker dies before that is stored. A handle that has changed
+// tells: the post is an ordinary open one again and comes out by itself. The same handle tells nothing.
+func TestTheWorkerDiesAfterItWentOn(t *testing.T) {
+	further := domain.PublishHandle{"publish_id": "secret-1", "sent": "everything"}
+	for name, saved := range map[string]domain.PublishHandle{"another handle": further, "the same handle": secretHandle} {
+		for _, message := range []string{domain.NotConfirmedMessage, domain.NotConfirmedBecause("refused (403)")} {
+			t.Run(name+": "+message, func(t *testing.T) {
+				onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
+					w := newWorld(t)
+					post := w.stuck(message, false)
+					w.site.publish = inTurn(saving(saved, stillWorking), isOut)
+					queued, err := w.store.QueuePost(w.ctx, post.ID, post.PublishRun, time.Now().UTC())
+					if err != nil {
+						t.Fatal(err)
+					}
+					a := w.process(fault{kind: dieBefore, name: "MarkPostAwaiting"})
+					a.do(t, func() { _ = a.ProcessJob(w.ctx, queued.Job(time.Now().UTC())) })
+					for range 4 {
+						w.age(16 * time.Minute)
+						w.tick(w.healthy())
+					}
+					if name == "the same handle" {
+						w.wantEnd(post.ID, ends{status: domain.PostStatusFailed, retries: 1, message: message, handle: true, notice: noticeUnknown})
+						return
+					}
+					if got := w.read(post.ID); got.Status != domain.PostStatusPublished || !slices.Equal(w.calls(), []string{"ask secret-1", "ask secret-1"}) || !slices.Equal(w.site.notices, []string{noticePublished}) {
+						t.Fatalf("%s after %q, the operators read %q", w.state(post.ID), w.calls(), w.site.notices)
+					}
+				})
+			})
+		}
+	}
+}
+
 // A worker that is stopped after the question starts nothing, and forgets nothing.
 func TestStoppedBeforeTheNewStart(t *testing.T) {
 	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {

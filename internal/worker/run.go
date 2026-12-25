@@ -284,7 +284,7 @@ func (p *Processor) prepare(ctx context.Context, r *run) (domain.PublisherPort, 
 	usage, _ := p.redis.GetChannelRateLimit(ctx, r.channel.RateLimitKey())
 	if usage.MaxPercent() >= p.cfg.RateLimitThresholdPercent {
 		end := blocked(32, fmt.Sprintf("Throttled: Channel rate-limit usage is %d%% (threshold %d%%), delayed 5m", usage.MaxPercent(), p.cfg.RateLimitThresholdPercent), errThrottled)
-		if r.post.RetryCount < r.post.MaxRetries && !r.post.OutcomeUnknown {
+		if canWait(r.post) {
 			next := time.Now().UTC().Add(throttleDelay)
 			end.store.NextRetryAt, end.alert = &next, alertNone
 		} else {

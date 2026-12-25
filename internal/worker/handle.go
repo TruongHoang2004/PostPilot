@@ -49,6 +49,9 @@ func (p *Processor) call(ctx context.Context, r *run, publisher domain.Publisher
 // means a post nobody can ask about.
 func (p *Processor) saveHandle(ctx context.Context, r *run) func(domain.PublishHandle) error {
 	return func(handle domain.PublishHandle) error {
+		if len(handle) > 0 && !r.unsaved && maps.Equal(r.handle, handle) {
+			return nil // it is stored, and the publication has not gone on
+		}
 		r.secrets.add(handle)
 		sealed, err := p.creds.SealHandle(ctx, r.post, handle)
 		if err == nil {
@@ -63,8 +66,7 @@ func (p *Processor) saveHandle(ctx context.Context, r *run) func(domain.PublishH
 			p.logger.Error("Could not store the publish handle", "post_id", r.post.ID, "error", err)
 			return errHandleNotSaved
 		}
-		r.moved = r.moved || !maps.Equal(r.handle, handle)
-		r.handle, r.unsaved = maps.Clone(handle), false
+		r.handle, r.moved, r.unsaved = maps.Clone(handle), true, false
 		return nil
 	}
 }

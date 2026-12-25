@@ -87,22 +87,27 @@ func (p *Processor) takesAgain(ctx context.Context, r *run) {
 }
 
 // held ends an attempt before it sends anything if the channel or the platform has to wait; nil: neither has to. When a
-// wait is over, one post asks for all: the refused starts of a dozen worker loops could use up the share of the day. If it
-// does not get so far, it has to leave.
+// wait is over, one post of each workspace asks for the others: the refused starts of a dozen worker loops could use up the
+// share of the day. If it does not get so far, it has to leave. Workspaces do not wait for each other: what the platform
+// refuses may be the post, and a batch of such posts would hold up everybody.
 func (p *Processor) held(ctx context.Context, r *run) *ending {
-	hold, err := p.redis.Enter(ctx, p.limits.HoldMin, channelHold(r.channel), platformHold(r.channel))
+	names := []string{channelHold(r.channel), platformHold(r.channel)}
+	hold, err := p.redis.Enter(ctx, p.limits.HoldMin, r.post.OrganizationID, names...)
+	r.entered = err == nil && hold.Until.IsZero()
+	if err == nil && !r.entered && !canWait(r.post) {
+		hold, err = p.redis.Held(ctx, names...) // a person has sent it on its way: it goes on beside the one that asks
+	}
 	if err != nil {
 		p.logger.Warn("Cannot see whether the platform is held", "post_id", r.post.ID, "error", err)
 		return nil
 	}
 	if hold.Until.IsZero() {
-		r.entered = true
 		return nil
 	}
 	return p.waitUntil(r, p.unsent(r, hold.Reason, "Throttled: %s takes no further post until %s", hold.Until), hold.Until, hold.Reason)
 }
 
-// leave lets the next post ask the platform, if this run may but has sent nothing.
+// leave lets the next post of the workspace ask the platform, if this run may but has sent nothing.
 func (p *Processor) leave(ctx context.Context, r *run) {
 	if !r.entered {
 		return
@@ -110,7 +115,7 @@ func (p *Processor) leave(ctx context.Context, r *run) {
 	r.entered = false
 	ctx, cancel := p.outliving(ctx)
 	defer cancel()
-	if err := p.redis.Leave(ctx, channelHold(r.channel), platformHold(r.channel)); err != nil {
+	if err := p.redis.Leave(ctx, r.post.OrganizationID, channelHold(r.channel), platformHold(r.channel)); err != nil {
 		p.logger.Warn("Other posts wait for one that does not ask the platform", "post_id", r.post.ID, "error", err)
 	}
 }
@@ -163,7 +168,7 @@ func (p *Processor) unsent(r *run, reason, format string, until time.Time) *endi
 func (p *Processor) waitUntil(r *run, end *ending, until time.Time, reason string) *ending {
 	end.store.RetryCount, end.store.Code, end.reason = r.post.RetryCount, domain.ErrorCodeLimited, limitReason(reason)
 	due := r.post.Due()
-	if r.post.RetryCount >= r.post.MaxRetries || r.post.OutcomeUnknown || until.After(due.Add(p.limits.Ages.TooLate)) {
+	if !canWait(r.post) || until.After(due.Add(p.limits.Ages.TooLate)) {
 		end.tried = max(1, r.post.RetryCount)
 		return end
 	}
@@ -172,6 +177,11 @@ func (p *Processor) waitUntil(r *run, end *ending, until time.Time, reason strin
 		end.alert = alertWaiting
 	}
 	return end
+}
+
+// canWait reports whether the due scan would take the post again.
+func canWait(post *domain.Post) bool {
+	return post.RetryCount < post.MaxRetries && !post.OutcomeUnknown
 }
 
 // toldToWait reports whether the operators know that the post waits: it did before, for as long. When the time it waited
@@ -188,9 +198,9 @@ type Wait struct {
 }
 
 // AskAgain is called when a person wants a post published now, anew: also if a publication is open. It releases the post's
-// channel: the person may have removed the cause, and one call tells. The post does not wait for another one that asks for
-// all either. Asking again does not help against a limit of the whole platform or a share that is used up: that is what it
-// returns. nil: the post can be started, or goes on with its publication.
+// channel: the person may have removed the cause, and one call tells. The post does not wait for another one of the
+// workspace that asks either. Asking again does not help against a limit of the whole platform or a share that is used up:
+// that is what it returns. nil: the post can be started, or goes on with its publication.
 func (p *Processor) AskAgain(ctx context.Context, post *domain.Post, anew bool) *Wait {
 	publisher, err := p.registry.Get(post.Platform)
 	if err != nil || !publisher.Describe().HasLimits || post.HasPublishHandle() && !anew {
@@ -214,7 +224,8 @@ func (p *Processor) AskAgain(ctx context.Context, post *domain.Post, anew bool) 
 			return &Wait{share.ends, shareReason(publisher.Describe())}
 		}
 	}
-	if err := errors.Join(p.redis.Release(ctx, channelHold(channel)), p.redis.Leave(ctx, platformHold(channel))); err != nil {
+	group := post.OrganizationID
+	if err := errors.Join(p.redis.Release(ctx, group, channelHold(channel)), p.redis.Leave(ctx, group, platformHold(channel))); err != nil {
 		p.logger.Warn("Cannot release the channel", "post_id", post.ID, "error", err)
 	}
 	return nil

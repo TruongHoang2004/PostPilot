@@ -322,7 +322,10 @@ func TestWritesOfAnOpenPublication(t *testing.T) {
 	onBothStores(t, func(t *testing.T, e *credEnv) {
 		post := e.duePost(e.page(), nil)
 		later := time.Now().UTC().Add(time.Hour)
-		e.planned(post.ID, 1, &later)
+		e.force(post.ID, domain.PostStatusProcessing, "before", false)
+		if err := e.store.MarkPostFailedOrRetry(e.ctx, post.ID, "before", domain.RunFailure{NewRun: "ended", RetryCount: 1, NextRetryAt: &later, Code: 7, Message: "refused (7)"}); err != nil {
+			t.Fatal(err)
+		}
 		e.force(post.ID, domain.PostStatusProcessing, "run", false)
 		if err := e.store.MarkPostAwaiting(e.ctx, post.ID, "run", time.Minute); !errors.Is(err, domain.ErrRunConflict) {
 			t.Fatalf("waits without a handle: %v", err)
@@ -331,8 +334,11 @@ func TestWritesOfAnOpenPublication(t *testing.T) {
 			t.Fatalf("saved an empty handle: %v", err)
 		}
 		for _, sealed := range []string{"one", "two", "two"} {
-			if err := e.store.SavePublishHandle(e.ctx, post.ID, "run", sealed); err != nil || e.read(post.ID).EncryptedPublishHandle != sealed {
-				t.Fatalf("%v, %s", err, e.state(post.ID))
+			if err := e.store.SavePublishHandle(e.ctx, post.ID, "run", sealed); err != nil {
+				t.Fatal(err)
+			}
+			if p := e.read(post.ID); p.EncryptedPublishHandle != sealed || p.LastErrorCode != 0 || p.LastErrorMessage != "" || p.RetryCount != 1 { // how the earlier run ended is over
+				t.Fatalf("%s", e.state(post.ID))
 			}
 		}
 		if err := e.store.MarkPostAwaiting(e.ctx, post.ID, "run", time.Minute); err != nil {

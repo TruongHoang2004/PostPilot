@@ -285,30 +285,35 @@ func TestMediaThatCannotBeOpened(t *testing.T) {
 	}
 }
 
-// A publication that is open at the platform may be past the point where it needs the file.
+// A publication that is open at the platform may be past the point where it needs the file. If it does need it, the
+// adapter hears why it cannot have it.
 func TestOpenPublicationGoesOnWithoutItsFile(t *testing.T) {
-	var handles []domain.PublishHandle
-	f := newClipFixture(t, func(_ context.Context, req domain.PublishRequest) (*domain.PublishResult, error) {
-		handles = append(handles, req.Handle)
-		return &domain.PublishResult{ExternalPostID: "v1"}, nil
-	})
-	post := f.postIn(t, domain.PostStatusQueued, 0, clip("https://media.example/uploads/gone.mp4"))
-	sealed, err := testCreds(f.store, f.cipher, f.registry).SealHandle(f.ctx, post, domain.PublishHandle{"video": "v1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	if _, err := f.store.StartPost(f.ctx, post.ID, post.PublishRun, "earlier"); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.SavePublishHandle(f.ctx, post.ID, "earlier", sealed); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.MarkPostFailedOrRetry(f.ctx, post.ID, "earlier", domain.RunFailure{RetryCount: 1, NextRetryAt: &now}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.publishClip(t, nil, post); err != nil || len(handles) != 1 || handles[0]["video"] != "v1" {
-		t.Fatalf("%v, handles %v", err, handles)
+	for url, want := range map[string]error{"https://media.example/uploads/gone.mp4": domain.ErrMediaNotFound, clipURL: errNoStorage} {
+		var handles []domain.PublishHandle
+		var read error
+		f := newClipFixture(t, func(ctx context.Context, req domain.PublishRequest) (*domain.PublishResult, error) {
+			handles = append(handles, req.Handle)
+			_, read = req.OpenMedia(ctx, url, 0)
+			return &domain.PublishResult{ExternalPostID: "v1"}, nil
+		})
+		post := f.postIn(t, domain.PostStatusQueued, 0, clip(url))
+		sealed, err := testCreds(f.store, f.cipher, f.registry).SealHandle(f.ctx, post, domain.PublishHandle{"video": "v1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		if _, err := f.store.StartPost(f.ctx, post.ID, post.PublishRun, "earlier"); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.store.SavePublishHandle(f.ctx, post.ID, "earlier", sealed); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.store.MarkPostFailedOrRetry(f.ctx, post.ID, "earlier", domain.RunFailure{RetryCount: 1, NextRetryAt: &now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.publishClip(t, nil, post); err != nil || len(handles) != 1 || handles[0]["video"] != "v1" || !errors.Is(read, want) {
+			t.Fatalf("%v, handles %v, the file: %v", err, handles, read)
+		}
 	}
 }
 

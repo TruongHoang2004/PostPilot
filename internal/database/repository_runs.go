@@ -120,7 +120,9 @@ func (s *PostgresStore) RenewRun(ctx context.Context, postID, run string) error 
 	return err
 }
 
-// SavePublishHandle stores the sealed handle of the publication the run, or the poll that goes on with it, works on.
+// SavePublishHandle stores the sealed handle of the publication the run, or the poll that goes on with it, works on. How an
+// earlier run ended says nothing about it any more: recovery would take a publication that has gone on for one that nobody
+// confirms.
 func (s *PostgresStore) SavePublishHandle(ctx context.Context, postID, run, sealed string) error {
 	if err := requireOrganization(ctx); err != nil {
 		return err
@@ -128,7 +130,7 @@ func (s *PostgresStore) SavePublishHandle(ctx context.Context, postID, run, seal
 	if run == "" || sealed == "" || !isUUID(postID) {
 		return domain.ErrRunConflict
 	}
-	n, err := s.updatePost(ctx, `UPDATE posts SET encrypted_publish_handle = $1, updated_at = NOW()
+	n, err := s.updatePost(ctx, `UPDATE posts SET encrypted_publish_handle = $1, last_error_code = 0, last_error_message = '', updated_at = NOW()
 		WHERE id = $2::uuid AND organization_id = $3 AND status IN ('PROCESSING', 'AWAITING_PLATFORM') AND publish_run = $4`,
 		sealed, postID, TenantFromContext(ctx).OrganizationID, run)
 	if err == nil && n == 0 {
@@ -466,7 +468,7 @@ func (m *InMemoryStore) SavePublishHandle(ctx context.Context, postID, run, seal
 	if err != nil || sealed == "" {
 		return domain.ErrRunConflict
 	}
-	p.EncryptedPublishHandle, p.UpdatedAt = sealed, time.Now().UTC()
+	p.EncryptedPublishHandle, p.LastErrorCode, p.LastErrorMessage, p.UpdatedAt = sealed, 0, "", time.Now().UTC()
 	return nil
 }
 

@@ -130,9 +130,24 @@ func (f *limitFixture) over(t *testing.T, name string) {
 	t.Helper()
 	last, err := f.redis.LastHold(f.ctx, name)
 	last.Until = time.Now()
-	if err := errors.Join(err, f.redis.Hold(f.ctx, name, last), f.redis.Leave(f.ctx, name)); err != nil {
+	if err := errors.Join(err, f.redis.Hold(f.ctx, name, last), f.redis.Leave(f.ctx, f.a1.OrganizationID, name), f.redis.Leave(f.ctx, theirID, name)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+const theirID = "11111111-1111-4111-8111-111111111111"
+
+// elsewhere runs do in another workspace, which has a channel of A.
+func (f *limitFixture) elsewhere(t *testing.T, do func(theirs *domain.Channel)) {
+	t.Helper()
+	defer func(ctx context.Context) { f.ctx = ctx }(f.ctx)
+	f.ctx = domain.WithTenantContext(context.Background(), &domain.TenantContext{OrganizationID: theirID})
+	enc, _ := f.cipher.Encrypt("token")
+	theirs, err := f.store.UpsertChannel(f.ctx, &domain.Channel{OrganizationID: theirID, Platform: "A", ExternalID: "x1", Name: "x1", EncryptedAccessToken: enc, TokenStatus: domain.TokenStatusActive, IsActive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	do(theirs)
 }
 
 func (f *limitFixture) wantHeld(t *testing.T, wait time.Duration, names ...string) {
@@ -346,7 +361,7 @@ func TestWhatEndsARefusal(t *testing.T) {
 	}
 }
 
-// After a wait one post asks for all. The others wait for its answer, whatever the number of loops that try them.
+// After a wait one post of the workspace asks. The others wait for its answer, whatever the number of loops that try them.
 func TestOneAsksForAll(t *testing.T) {
 	for name, scope := range map[string]domain.LimitScope{"account": domain.LimitChannel, "application": domain.LimitPlatform} {
 		t.Run(name, func(t *testing.T) {
@@ -389,8 +404,47 @@ func TestOneAsksForAll(t *testing.T) {
 	}
 }
 
-// One that may ask for all and sends nothing after all lets the next one do it. After a call without a clear answer the
-// others wait as if it had not come back.
+// A workspace whose posts are refused for what they are does not hold up the others. A limit holds everybody.
+func TestEveryWorkspaceAsks(t *testing.T) {
+	f := newLimitFixture(t)
+	platform := platformHold(*f.a1)
+	f.hold(t, platform, time.Now().Add(-time.Second), "hết lượt")
+	f.a.refuse(errors.New("title too long"))
+	f.publish(t, f.a1, nil)
+	f.a.refuse(limitedFor(domain.LimitPlatform, time.Second))
+	f.wantWaiting(t, f.publish(t, f.a2, nil), time.Minute, "")
+	if n := len(f.a.started); n != 1 {
+		t.Fatalf("%d posts of the workspace have asked", n)
+	}
+	f.elsewhere(t, func(theirs *domain.Channel) {
+		if f.publish(t, theirs, nil); len(f.a.started) != 2 {
+			t.Fatal("the other workspace has to wait")
+		}
+	})
+	f.wantHeld(t, time.Minute, platform)
+	f.over(t, platform)
+	f.publish(t, f.a1, nil)
+	f.elsewhere(t, func(theirs *domain.Channel) {
+		if f.publish(t, theirs, nil); len(f.a.started) != 3 {
+			t.Fatal("the platform was asked although it takes no post")
+		}
+	})
+	f.over(t, platform)
+	f.a.accept()
+	f.elsewhere(t, func(theirs *domain.Channel) {
+		if post := f.publish(t, theirs, nil); post.Status != domain.PostStatusPublished {
+			t.Fatalf("%s %s", post.Status, post.LastErrorMessage)
+		}
+	})
+	for range 2 {
+		if post := f.publish(t, f.a1, nil); post.Status != domain.PostStatusPublished {
+			t.Fatalf("the platform takes posts again: %s %s", post.Status, post.LastErrorMessage)
+		}
+	}
+}
+
+// One that may ask and sends nothing after all lets the next one do it. After a call without a clear answer the others
+// wait as if it had not come back.
 func TestOneThatDoesNotAskLeaves(t *testing.T) {
 	cut := errors.New("cut")
 	for name, tc := range map[string]struct {
@@ -451,7 +505,7 @@ func TestOneThatDoesNotAskLeaves(t *testing.T) {
 			if next := f.publish(t, f.a2, nil); (next.Status == domain.PostStatusPublished) == tc.asked {
 				t.Errorf("a post of another channel is %s %s", next.Status, next.LastErrorMessage)
 			}
-			if hold, err := f.redis.Enter(f.ctx, time.Minute, channelHold(*f.a1)); err != nil || hold.Stands() != tc.asked {
+			if hold, err := f.redis.Enter(f.ctx, time.Minute, f.a1.OrganizationID, channelHold(*f.a1)); err != nil || hold.Stands() != tc.asked {
 				t.Errorf("the next post of the channel waits until %s, %v", hold.Until, err)
 			}
 		})
@@ -825,18 +879,11 @@ func TestWorkspaceShare(t *testing.T) {
 	}
 	f.wantHeld(t, 0, platformHold(*f.a1), channelHold(*f.a2)) // other workspaces go on
 
-	stranger := domain.WithTenantContext(context.Background(), &domain.TenantContext{OrganizationID: "11111111-1111-4111-8111-111111111111"})
-	enc, _ := f.cipher.Encrypt("token")
-	theirs, err := f.store.UpsertChannel(stranger, &domain.Channel{OrganizationID: "11111111-1111-4111-8111-111111111111", Platform: "A", ExternalID: "x1", Name: "x1", EncryptedAccessToken: enc, TokenStatus: domain.TokenStatusActive, IsActive: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := f.ctx
-	f.ctx = stranger
-	if post := f.publish(t, theirs, nil); post.Status != domain.PostStatusPublished {
-		t.Fatalf("another workspace: %s %s", post.Status, post.LastErrorMessage)
-	}
-	f.ctx = ctx
+	f.elsewhere(t, func(theirs *domain.Channel) {
+		if post := f.publish(t, theirs, nil); post.Status != domain.PostStatusPublished {
+			t.Fatalf("another workspace: %s %s", post.Status, post.LastErrorMessage)
+		}
+	})
 
 	quota.period, quota.ends = "2026-12-26", time.Now().Add(27*time.Hour)
 	if post := f.publish(t, f.a1, nil); post.Status != domain.PostStatusPublished {
@@ -959,7 +1006,7 @@ func TestAskAgain(t *testing.T) {
 	})
 }
 
-// A person's post does not wait for another one that asks for all. Without an attempt left it could not even wait.
+// A person's post does not wait for another one that asks. Without an attempt left it could not even wait.
 func TestAskAgainWhileAnotherOneAsks(t *testing.T) {
 	f := newLimitFixture(t)
 	f.hold(t, platformHold(*f.a1), time.Now().Add(-time.Second), "")
@@ -978,6 +1025,52 @@ func TestAskAgainWhileAnotherOneAsks(t *testing.T) {
 	}
 	if post := f.publish(t, f.a1, nil); post.Status != domain.PostStatusPublished || len(f.a.started) != 2 {
 		t.Fatalf("%s after %d starts", post.Status, len(f.a.started))
+	}
+}
+
+// Another due post takes the turn between the press and the run of the pressed one. That one goes on beside it if it could
+// not wait, unless there is a hold. It does not give the turn away: it has not had it.
+func TestPressedWhileAnotherOneAsks(t *testing.T) {
+	for name, tc := range map[string]struct {
+		end   domain.RunFailure
+		waits bool
+	}{
+		"an attempt left":  {domain.RunFailure{RetryCount: 1, Code: 7, Message: "refused"}, true},
+		"no attempt left":  {domain.RunFailure{RetryCount: 3, Code: 7, Message: "refused"}, false},
+		"it may be public": {domain.RunFailure{RetryCount: 1, OutcomeUnknown: true, Message: "outcome unknown: cut"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLimitFixture(t)
+			platform := platformHold(*f.a1)
+			turn := func(free bool) {
+				t.Helper()
+				if hold, err := f.redis.Enter(f.ctx, time.Minute, f.a1.OrganizationID, platform); err != nil || hold.Stands() == free {
+					t.Fatalf("the turn is taken until %s, %v", hold.Until, err)
+				}
+			}
+			f.hold(t, platform, time.Now().Add(-time.Second), "hết lượt")
+			pressed := f.ended(t, f.a2, tc.end, nil, nil)
+			if wait := f.limitedProcessor().AskAgain(f.ctx, pressed, tc.end.OutcomeUnknown); wait != nil {
+				t.Fatalf("has to wait: %+v", wait)
+			}
+			turn(true)
+			f.a.answer = func(domain.PublishRequest) (*domain.PublishResult, error) {
+				return nil, errors.New("a mistake in the post")
+			}
+			f.run(t, pressed)
+			turn(false)
+			f.a.accept()
+			post := f.run(t, f.ended(t, f.a2, tc.end, nil, nil))
+			if (post.Status == domain.PostStatusPublished) == tc.waits || (post.WaitingUntil() != nil) != tc.waits {
+				t.Fatalf("%s: %s", post.Status, post.LastErrorMessage)
+			}
+			f.hold(t, platform, time.Now().Add(time.Hour), "hết lượt")
+			f.a.started = nil
+			post = f.run(t, f.ended(t, f.a2, tc.end, nil, nil))
+			if post.Status != domain.PostStatusFailed || post.LastErrorCode != domain.ErrorCodeLimited || len(f.a.started) != 0 {
+				t.Fatalf("held: %s: %s after %d starts", post.Status, post.LastErrorMessage, len(f.a.started))
+			}
+		})
 	}
 }
 

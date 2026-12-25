@@ -287,10 +287,10 @@ func latest(holds map[string]Hold) (last Hold) {
 }
 
 // Enter is Held for someone who wants to use the names; the zero Hold: go on. Whether a name can be used again after a
-// hold is not known yet, so one tries and the others wait for pause, until the name is forgotten or held again, or the one
-// that was let in leaves. Everybody has to give the names in the same order: of two that try, each would keep the other
-// from going on.
-func (c *Client) Enter(ctx context.Context, pause time.Duration, names ...string) (Hold, error) {
+// hold is not known yet, so one of each group tries and the others of the group wait for pause, until the name is
+// forgotten or held again, or the one that was let in leaves. Everybody has to give the names in the same order: of two
+// that try, each would keep the other from going on.
+func (c *Client) Enter(ctx context.Context, pause time.Duration, group string, names ...string) (Hold, error) {
 	holds, err := c.lastHolds(ctx, names)
 	if hold := latest(holds); err != nil || hold.Stands() {
 		return hold, err
@@ -301,12 +301,12 @@ func (c *Client) Enter(ctx context.Context, pause time.Duration, names ...string
 		if !held {
 			continue
 		}
-		first, err := c.first(ctx, FirstKeyPrefix+name, pause)
+		first, err := c.first(ctx, firstKey(group, name), pause)
 		if err == nil && first {
 			taken = append(taken, name)
 			continue
 		}
-		_ = c.Leave(ctx, taken...)
+		_ = c.Leave(ctx, group, taken...)
 		if err != nil {
 			return Hold{}, err
 		}
@@ -315,15 +315,17 @@ func (c *Client) Enter(ctx context.Context, pause time.Duration, names ...string
 	return Hold{}, nil
 }
 
-// Leave is for someone whom Enter has let in and who does not use the names after all: the next one may try. It does not
-// look whose turn it is: after longer than the pause it may be another one's, and then two try at once.
-func (c *Client) Leave(ctx context.Context, names ...string) error {
+// Leave is for someone whom Enter has let in and who does not use the names after all: the next one of the group may try.
+// It does not look whose turn it is: after longer than the pause it may be another one's, and then two try at once.
+func (c *Client) Leave(ctx context.Context, group string, names ...string) error {
 	var err error
 	for _, name := range names {
-		err = errors.Join(err, c.remove(ctx, FirstKeyPrefix+name))
+		err = errors.Join(err, c.remove(ctx, firstKey(group, name)))
 	}
 	return err
 }
+
+func firstKey(group, name string) string { return FirstKeyPrefix + name + ":" + group }
 
 // first reports whether nobody else has asked for the key within the time before.
 func (c *Client) first(ctx context.Context, key string, within time.Duration) (bool, error) {
@@ -386,9 +388,9 @@ func (c *Client) lastHolds(ctx context.Context, names []string) (map[string]Hold
 	return holds, nil
 }
 
-// Release ends the hold on a name now, and the next one may try. It stays remembered, but with half its wait: nobody has
-// waited so long, so whoever is refused now and lets the wait grow twofold comes to the same one again.
-func (c *Client) Release(ctx context.Context, name string) error {
+// Release ends the hold on a name now, and the next one of the group may try. It stays remembered, but with half its wait:
+// nobody has waited so long, so whoever is refused now and lets the wait grow twofold comes to the same one again.
+func (c *Client) Release(ctx context.Context, group, name string) error {
 	hold, err := c.LastHold(ctx, name)
 	if err != nil || hold.Until.IsZero() {
 		return err
@@ -399,7 +401,7 @@ func (c *Client) Release(ctx context.Context, name string) error {
 			return err
 		}
 	}
-	return c.Leave(ctx, name)
+	return c.Leave(ctx, group, name)
 }
 
 // Forget removes what is remembered of the holds on the names that have ended.
