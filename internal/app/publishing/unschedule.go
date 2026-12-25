@@ -38,7 +38,7 @@ func (s *Service) Unschedule(ctx context.Context, postID string) (*domain.Librar
 		return nil, s.storageFailure("loading the post comments", err)
 	}
 	if post.LibraryItemID != "" {
-		if item, err := s.store.GetLibraryItem(ctx, post.LibraryItemID); err == nil && !item.Archived() && sameContent(item, post) && s.sameComments(ctx, item.ID, postComments) {
+		if item, err := s.store.GetLibraryItem(ctx, post.LibraryItemID); err == nil && !item.Archived() && sameContent(item, post) && s.sameOptions(item, post) && s.sameComments(ctx, item.ID, postComments) {
 			free, err := s.store.QueryLibraryItems(ctx, domain.LibraryQuery{Unscheduled: true, Search: item.Content, Limit: domain.MaxLibraryQueryLimit})
 			if err == nil && slices.ContainsFunc(free, func(f domain.LibraryItem) bool { return f.ID == item.ID }) {
 				return item, nil
@@ -46,7 +46,7 @@ func (s *Service) Unschedule(ctx context.Context, postID string) (*domain.Librar
 		}
 	}
 	created, err := s.store.CreateLibraryItem(ctx, &domain.LibraryItem{ChannelID: post.ChannelID, Content: post.Content, LinkURL: post.LinkURL, MediaType: post.MediaType, MediaURLs: post.MediaURLs,
-		Comments: toPostComments(domain.CommentDrafts(postComments)), CreatedBy: tc.UserID})
+		PlatformOptions: post.PlatformOptions, Comments: toPostComments(domain.CommentDrafts(postComments)), CreatedBy: tc.UserID})
 	if err != nil {
 		return nil, s.storageFailure("saving the unscheduled post as a draft", err)
 	}

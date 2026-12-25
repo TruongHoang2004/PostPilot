@@ -26,6 +26,8 @@ func (stubCatalog) Describe(p domain.PlatformType) (domain.PlatformDescriptor, b
 	return domain.PlatformDescriptor{}, false
 }
 
+func (stubCatalog) Rules(domain.PlatformType) domain.PostRules { return nil }
+
 func platformFixture(t *testing.T, role domain.OrgRole) (svc *Service, store *database.InMemoryStore, queue *fakeQueue, ctx context.Context, fb, video, unknown string) {
 	t.Helper()
 	svc, store, queue, ctx, ids := newFixtureN(t, role, 1)

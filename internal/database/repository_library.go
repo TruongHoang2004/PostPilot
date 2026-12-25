@@ -21,18 +21,20 @@ import (
 
 const librarySelectColumns = `l.id, l.organization_id::text, COALESCE(l.channel_id::text, ''), COALESCE(c.name, ''),
 	l.title, l.content, l.link_url, l.media_type, l.media_urls::text, l.publish_count::text,
-	COALESCE(l.last_published_at::text, ''), COALESCE(l.archived_at::text, ''), l.created_by, l.created_at::text, l.updated_at::text`
+	COALESCE(l.last_published_at::text, ''), COALESCE(l.archived_at::text, ''), l.created_by, l.created_at::text, l.updated_at::text,
+	l.platform_options::text`
 
 const librarySelectFrom = ` FROM library_items l
 	LEFT JOIN channels c ON c.id = l.channel_id AND c.organization_id = l.organization_id `
 
 func scanLibraryItem(sc rowScanner) (*domain.LibraryItem, error) {
 	var item domain.LibraryItem
-	var orgID, mediaStr, countStr, lastStr, archivedStr, createdStr, updatedStr string
+	var orgID, mediaStr, countStr, lastStr, archivedStr, createdStr, updatedStr, optionsStr string
 	if err := sc.Scan(&item.ID, &orgID, &item.ChannelID, &item.ChannelName, &item.Title, &item.Content, &item.LinkURL, &item.MediaType,
-		&mediaStr, &countStr, &lastStr, &archivedStr, &item.CreatedBy, &createdStr, &updatedStr); err != nil {
+		&mediaStr, &countStr, &lastStr, &archivedStr, &item.CreatedBy, &createdStr, &updatedStr, &optionsStr); err != nil {
 		return nil, err
 	}
+	item.PlatformOptions = readOptions(optionsStr)
 	item.OrganizationID = orgID
 	_ = json.Unmarshal([]byte(mediaStr), &item.MediaURLs)
 	if item.MediaURLs == nil {
@@ -86,6 +88,10 @@ func (s *PostgresStore) CreateLibraryItem(ctx context.Context, item *domain.Libr
 	if err != nil {
 		return nil, err
 	}
+	options, err := optionsJSON(item.PlatformOptions)
+	if err != nil {
+		return nil, err
+	}
 	createdBy := item.CreatedBy
 	if createdBy == "" {
 		createdBy = tc.UserID
@@ -97,9 +103,9 @@ func (s *PostgresStore) CreateLibraryItem(ctx context.Context, item *domain.Libr
 	defer func() { _ = tx.Rollback() }()
 	var id string
 	if err := tx.QueryRowContext(ctx, `
-	INSERT INTO library_items (organization_id, channel_id, title, content, link_url, media_type, media_urls, created_by)
-	VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7::jsonb, $8)
-	RETURNING id;`, tc.OrganizationID, item.ChannelID, item.Title, item.Content, item.LinkURL, item.MediaType, string(mediaJSON), createdBy).Scan(&id); err != nil {
+	INSERT INTO library_items (organization_id, channel_id, title, content, link_url, media_type, media_urls, created_by, platform_options)
+	VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb)
+	RETURNING id;`, tc.OrganizationID, item.ChannelID, item.Title, item.Content, item.LinkURL, item.MediaType, string(mediaJSON), createdBy, options).Scan(&id); err != nil {
 		return nil, err
 	}
 	comments := append([]domain.PostComment(nil), item.Comments...)
@@ -171,7 +177,7 @@ func (s *PostgresStore) QueryLibraryItems(ctx context.Context, q domain.LibraryQ
 	}
 	if q.Search != "" {
 		ph := next(likePattern(q.Search))
-		where = append(where, "(l.title ILIKE "+ph+" OR l.content ILIKE "+ph+")")
+		where = append(where, "(l.title ILIKE "+ph+" OR l.content ILIKE "+ph+" OR l.platform_options #>> '{YOUTUBE,title}' ILIKE "+ph+")")
 	}
 	query := "SELECT " + librarySelectColumns + librarySelectFrom + " WHERE " + strings.Join(where, " AND ") +
 		" ORDER BY l.updated_at DESC, l.id LIMIT " + next(q.Limit) + " OFFSET " + next(q.Offset)
@@ -230,6 +236,13 @@ func (s *PostgresStore) UpdateLibraryItem(ctx context.Context, id string, patch 
 			return nil, err
 		}
 		sets = append(sets, "media_urls = "+next(string(raw))+"::jsonb")
+	}
+	if patch.PlatformOptions != nil {
+		options, err := optionsJSON(*patch.PlatformOptions)
+		if err != nil {
+			return nil, err
+		}
+		sets = append(sets, "platform_options = "+next(options)+"::jsonb")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -464,6 +477,7 @@ func (m *InMemoryStore) enrichLibraryItemLocked(item *domain.LibraryItem) domain
 	} else {
 		cp.MediaURLs = append([]string{}, cp.MediaURLs...)
 	}
+	cp.PlatformOptions = cp.PlatformOptions.Clone()
 	cp.ChannelName = ""
 	if cp.ChannelID != "" {
 		if ch, ok := m.channels[cp.ChannelID]; ok && ch.OrganizationID == cp.OrganizationID {
@@ -498,6 +512,7 @@ func (m *InMemoryStore) CreateLibraryItem(ctx context.Context, item *domain.Libr
 		stored.CreatedBy = tc.UserID
 	}
 	stored.MediaURLs = append([]string{}, item.MediaURLs...)
+	stored.PlatformOptions = item.PlatformOptions.Clone()
 	stored.PublishCount, stored.LastPublishedAt, stored.ArchivedAt = 0, nil, nil
 	now := time.Now().UTC()
 	stored.CreatedAt, stored.UpdatedAt = now, now
@@ -606,6 +621,9 @@ func (m *InMemoryStore) UpdateLibraryItem(ctx context.Context, id string, patch 
 	}
 	if patch.MediaURLs != nil {
 		item.MediaURLs = append([]string{}, (*patch.MediaURLs)...)
+	}
+	if patch.PlatformOptions != nil {
+		item.PlatformOptions = patch.PlatformOptions.Clone()
 	}
 	if patch.Comments != nil {
 		m.libraryComments[item.ID] = comments

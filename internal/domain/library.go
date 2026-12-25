@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -35,6 +36,8 @@ type LibraryItem struct {
 	PublishCount    int        `json:"publish_count"`
 	LastPublishedAt *time.Time `json:"last_published_at,omitempty"`
 	ArchivedAt      *time.Time `json:"archived_at,omitempty"`
+	// PlatformOptions may name any number of platforms, and may be unfinished.
+	PlatformOptions PlatformOptions `json:"platform_options,omitempty"`
 	// Comments are copied into the post's own comments when the item is scheduled. Loaded on demand
 	// (single item reads), not in listings.
 	Comments  []PostComment `json:"comments,omitempty"`
@@ -55,11 +58,13 @@ type LibraryPatch struct {
 	MediaType *string
 	MediaURLs *[]string
 	Comments  *[]CommentDraft // replaces every comment of the item when set
+	// PlatformOptions replaces the options of the item when set; an empty map means none.
+	PlatformOptions *PlatformOptions
 }
 
 // IsEmpty reports whether the patch changes nothing.
 func (p LibraryPatch) IsEmpty() bool {
-	return p.Title == nil && p.ChannelID == nil && p.Content == nil && p.LinkURL == nil && p.MediaType == nil && p.MediaURLs == nil && p.Comments == nil
+	return p.Title == nil && p.ChannelID == nil && p.Content == nil && p.LinkURL == nil && p.MediaType == nil && p.MediaURLs == nil && p.Comments == nil && p.PlatformOptions == nil
 }
 
 // ChangesContent reports whether the patch touches post content (as opposed to labels only).
@@ -111,7 +116,9 @@ func (q LibraryQuery) Matches(item *LibraryItem) bool {
 	}
 	if q.Search != "" {
 		needle := strings.ToLower(q.Search)
-		if !strings.Contains(strings.ToLower(item.Title), needle) && !strings.Contains(strings.ToLower(item.Content), needle) {
+		if !slices.ContainsFunc([]string{item.Title, item.Content, item.PlatformOptions.youtubeTitle()}, func(text string) bool {
+			return strings.Contains(strings.ToLower(text), needle)
+		}) {
 			return false
 		}
 	}

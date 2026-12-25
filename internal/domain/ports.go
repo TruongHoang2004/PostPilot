@@ -274,6 +274,12 @@ func (r *PublisherRegistry) Describe(platform PlatformType) (PlatformDescriptor,
 	return d.clone(), ok
 }
 
+// Rules returns the platform's own rules for posts and their options; nil: it has none, or is not registered.
+func (r *PublisherRegistry) Rules(platform PlatformType) PostRules {
+	rules, _ := r.publishers[NormalizePlatform(platform)].(PostRules)
+	return rules
+}
+
 // Platforms lists the registered descriptors sorted by platform; it is never nil.
 func (r *PublisherRegistry) Platforms() []PlatformDescriptor {
 	out := make([]PlatformDescriptor, 0, len(r.descriptors))

@@ -19,6 +19,8 @@ type LibraryInput struct {
 	MediaType string
 	MediaURLs []string
 	Comments  []domain.CommentDraft
+	// PlatformOptions may name any number of platforms, and may be unfinished.
+	PlatformOptions domain.PlatformOptions
 }
 
 // libraryFailure maps store sentinels to HTTP errors; anything else is an opaque 500.
@@ -164,8 +166,12 @@ func (s *Service) CreateLibraryItem(ctx context.Context, in LibraryInput) (*doma
 	if ferr != nil {
 		return nil, ferr
 	}
+	options, ferr := s.draftOptions(in.PlatformOptions, nil)
+	if ferr != nil {
+		return nil, ferr
+	}
 	tc := domain.TenantFromContext(ctx)
-	created, serr := s.store.CreateLibraryItem(ctx, &domain.LibraryItem{ChannelID: channelID, Title: title, Content: content, LinkURL: link, MediaType: mediaType, MediaURLs: urls, Comments: toPostComments(comments), CreatedBy: tc.UserID})
+	created, serr := s.store.CreateLibraryItem(ctx, &domain.LibraryItem{ChannelID: channelID, Title: title, Content: content, LinkURL: link, MediaType: mediaType, MediaURLs: urls, PlatformOptions: options, Comments: toPostComments(comments), CreatedBy: tc.UserID})
 	if serr != nil {
 		return nil, s.libraryFailure("creating library item", serr)
 	}
@@ -212,6 +218,13 @@ func (s *Service) UpdateLibraryItem(ctx context.Context, id string, patch domain
 		}
 		patch.Comments = &comments
 	}
+	if patch.PlatformOptions != nil {
+		options, ferr := s.draftOptions(*patch.PlatformOptions, item.PlatformOptions)
+		if ferr != nil {
+			return nil, ferr
+		}
+		patch.PlatformOptions = &options
+	}
 	merged := *item
 	if patch.Content != nil {
 		merged.Content = *patch.Content
@@ -236,7 +249,7 @@ func (s *Service) UpdateLibraryItem(ctx context.Context, id string, patch domain
 	if serr != nil {
 		return nil, s.libraryFailure("updating library item", serr)
 	}
-	s.audit(ctx, "LIBRARY_UPDATE", "LIBRARY_ITEM", item.ID, map[string]any{"content_changed": patch.ChangesContent(), "comments_changed": patch.Comments != nil})
+	s.audit(ctx, "LIBRARY_UPDATE", "LIBRARY_ITEM", item.ID, map[string]any{"content_changed": patch.ChangesContent() || patch.PlatformOptions != nil, "comments_changed": patch.Comments != nil})
 	return updated, nil
 }
 
@@ -311,8 +324,9 @@ func (s *Service) ScheduleLibraryItem(ctx context.Context, id string, targets Ta
 	}
 	draft := Draft{
 		Content: item.Content, LinkURL: item.LinkURL, MediaType: item.MediaType, MediaURLs: item.MediaURLs,
-		Comments:    domain.CommentDrafts(comments), // copied: later edits to the item never change this post
-		ScheduledAt: sched.ScheduledAt.UTC(), MaxRetries: sched.MaxRetries,
+		Comments:        domain.CommentDrafts(comments), // copied: later edits to the item never change this post
+		PlatformOptions: s.usableOptions(item.PlatformOptions),
+		ScheduledAt:     sched.ScheduledAt.UTC(), MaxRetries: sched.MaxRetries,
 		LibraryItemID: item.ID, DeleteAfterPublish: sched.DeleteAfterPublish,
 	}
 	result, ferr := s.Create(ctx, targets, draft, Options{SubmitForApproval: sched.SubmitForApproval})

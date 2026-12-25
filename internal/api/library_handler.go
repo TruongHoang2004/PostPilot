@@ -24,10 +24,12 @@ type libraryBody struct {
 	MediaURLs *[]string `json:"media_urls"`
 	// Comments replace every comment of the item when present (create or edit).
 	Comments *[]domain.CommentDraft `json:"comments"`
+	// PlatformOptions replace all options of the item when present; {} removes them, null changes nothing.
+	PlatformOptions *domain.PlatformOptions `json:"platform_options"`
 }
 
 func (b libraryBody) patch() domain.LibraryPatch {
-	return domain.LibraryPatch{Title: b.Title, ChannelID: b.ChannelID, Content: b.Content, LinkURL: b.LinkURL, MediaType: b.MediaType, MediaURLs: b.MediaURLs, Comments: b.Comments}
+	return domain.LibraryPatch{Title: b.Title, ChannelID: b.ChannelID, Content: b.Content, LinkURL: b.LinkURL, MediaType: b.MediaType, MediaURLs: b.MediaURLs, Comments: b.Comments, PlatformOptions: b.PlatformOptions}
 }
 
 func deref(s *string) string {
@@ -107,6 +109,9 @@ func (s *Server) handleCreateLibraryItem(w http.ResponseWriter, r *http.Request)
 	}
 	if body.Comments != nil {
 		in.Comments = *body.Comments
+	}
+	if body.PlatformOptions != nil {
+		in.PlatformOptions = *body.PlatformOptions
 	}
 	item, ferr := s.publishing.CreateLibraryItem(r.Context(), in)
 	if ferr != nil {

@@ -195,6 +195,8 @@ func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 		PublishNow        bool                  `json:"publish_now"`
 		SubmitForApproval bool                  `json:"submit_for_approval"`
 		MaxRetries        int                   `json:"max_retries"`
+
+		PlatformOptions domain.PlatformOptions `json:"platform_options"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
@@ -213,7 +215,7 @@ func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, ferr := s.publishing.Create(r.Context(), targets,
-		publishing.Draft{Content: req.Content, LinkURL: req.LinkURL, MediaType: req.MediaType, MediaURLs: req.MediaURLs, Comments: req.Comments, ScheduledAt: schedTime, MaxRetries: req.MaxRetries},
+		publishing.Draft{Content: req.Content, LinkURL: req.LinkURL, MediaType: req.MediaType, MediaURLs: req.MediaURLs, Comments: req.Comments, PlatformOptions: req.PlatformOptions, ScheduledAt: schedTime, MaxRetries: req.MaxRetries},
 		publishing.Options{PublishNow: req.PublishNow, SubmitForApproval: req.SubmitForApproval})
 	if ferr != nil {
 		writePublishingError(w, ferr)
@@ -250,6 +252,8 @@ type bulkItemBody struct {
 	MediaURLs   []string              `json:"media_urls"`
 	Comments    []domain.CommentDraft `json:"comments"`
 	ScheduledAt string                `json:"scheduled_at"`
+
+	PlatformOptions domain.PlatformOptions `json:"platform_options"`
 }
 
 func decodeBulkRequest(w http.ResponseWriter, r *http.Request) (*publishing.BulkRequest, *publishing.Error) {
@@ -266,7 +270,7 @@ func decodeBulkRequest(w http.ResponseWriter, r *http.Request) (*publishing.Bulk
 		MaxRetries:        body.MaxRetries,
 	}
 	for i, item := range body.Items {
-		bi := publishing.BulkItem{Content: item.Content, LinkURL: item.LinkURL, MediaType: item.MediaType, MediaURLs: item.MediaURLs, Comments: item.Comments}
+		bi := publishing.BulkItem{Content: item.Content, LinkURL: item.LinkURL, MediaType: item.MediaType, MediaURLs: item.MediaURLs, Comments: item.Comments, PlatformOptions: item.PlatformOptions}
 		if strings.TrimSpace(item.ScheduledAt) != "" {
 			parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(item.ScheduledAt))
 			if err != nil {
@@ -351,7 +355,8 @@ func (s *Server) handleUpdatePost(w http.ResponseWriter, r *http.Request) {
 }
 
 // decodePostPatch reads the edits shared by "update" and "submit for approval". An empty body or an
-// empty scheduled_at changes nothing; comments replace every comment of the post when present.
+// empty scheduled_at changes nothing; comments replace every comment of the post when present, and platform_options
+// all options ({} removes them, null changes nothing).
 func decodePostPatch(w http.ResponseWriter, r *http.Request) (domain.PostPatch, bool) {
 	var body struct {
 		ScheduledAt *string                `json:"scheduled_at"`
@@ -360,12 +365,14 @@ func decodePostPatch(w http.ResponseWriter, r *http.Request) (domain.PostPatch, 
 		MediaType   *string                `json:"media_type"`
 		MediaURLs   *[]string              `json:"media_urls"`
 		Comments    *[]domain.CommentDraft `json:"comments"`
+
+		PlatformOptions *domain.PlatformOptions `json:"platform_options"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return domain.PostPatch{}, false
 	}
-	patch := domain.PostPatch{Content: body.Content, LinkURL: body.LinkURL, MediaType: body.MediaType, MediaURLs: body.MediaURLs, Comments: body.Comments}
+	patch := domain.PostPatch{Content: body.Content, LinkURL: body.LinkURL, MediaType: body.MediaType, MediaURLs: body.MediaURLs, Comments: body.Comments, PlatformOptions: body.PlatformOptions}
 	if body.ScheduledAt != nil && strings.TrimSpace(*body.ScheduledAt) != "" {
 		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(*body.ScheduledAt))
 		if err != nil {
@@ -406,9 +413,6 @@ func (s *Server) handlePostSubmitApproval(w http.ResponseWriter, r *http.Request
 	patch, ok := decodePostPatch(w, r)
 	if !ok {
 		return
-	}
-	if patch.Content != nil && *patch.Content == "" {
-		patch.Content = nil // "" has always meant "keep the current text" on this endpoint
 	}
 	updated, ferr := s.publishing.Resubmit(r.Context(), r.PathValue("id"), patch)
 	if ferr != nil {

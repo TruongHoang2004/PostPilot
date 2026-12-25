@@ -6,12 +6,56 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"reflect"
 	"strings"
 	"unicode"
 )
 
 // PlatformOptions are what only one platform knows about a post, by platform, in the form its adapter has normalised.
 type PlatformOptions map[PlatformType]json.RawMessage
+
+// Clone copies the map; without options it is nil.
+func (o PlatformOptions) Clone() PlatformOptions {
+	if len(o) == 0 {
+		return nil
+	}
+	return maps.Clone(o)
+}
+
+// Only returns the options of one platform; nil: there are none.
+func (o PlatformOptions) Only(platform PlatformType) PlatformOptions {
+	raw, ok := o[NormalizePlatform(platform)]
+	if !ok {
+		return nil
+	}
+	return PlatformOptions{NormalizePlatform(platform): raw}
+}
+
+// youtubeTitle is the title of the video on YouTube: the name people know a post by that has no text.
+func (o PlatformOptions) youtubeTitle() string {
+	var own struct {
+		Title string `json:"title"`
+	}
+	_ = json.Unmarshal(o[PlatformYouTube], &own)
+	return own.Title
+}
+
+// SameOptions compares the options of one platform by value: the database keeps neither spelling nor order of the fields.
+func SameOptions(a, b json.RawMessage) bool {
+	x, okX := optionsValue(a)
+	y, okY := optionsValue(b)
+	return okX && okY && reflect.DeepEqual(x, y)
+}
+
+func optionsValue(raw json.RawMessage) (value any, ok bool) {
+	if len(raw) == 0 {
+		return nil, true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	return value, decoder.Decode(&value) == nil
+}
 
 // PostRules is an optional adapter capability: the options of the platform, and its own limits for a post. A platform
 // without it takes no options, and every post within its media types.

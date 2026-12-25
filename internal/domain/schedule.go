@@ -422,6 +422,8 @@ type PostPatch struct {
 	MediaType   *string
 	MediaURLs   *[]string
 	Comments    *[]CommentDraft // replaces every comment of the post when set
+	// PlatformOptions replaces the options of the post when set; an empty map means none.
+	PlatformOptions *PlatformOptions
 	// Resubmit marks an author sending a DRAFT or REJECTED post (back) to review: those two statuses
 	// are accepted instead of the editable ones. Always combined with RequireReview.
 	Resubmit bool
@@ -432,12 +434,12 @@ type PostPatch struct {
 	SubmittedBy string
 }
 
-// ChangesContent reports whether the patch touches what a reviewer approved (text, link, media or comments).
+// ChangesContent reports whether the patch touches what a reviewer approved (text, link, media, comments or options).
 func (p PostPatch) ChangesContent() bool {
-	return p.Content != nil || p.LinkURL != nil || p.MediaType != nil || p.MediaURLs != nil || p.Comments != nil
+	return p.Content != nil || p.LinkURL != nil || p.MediaType != nil || p.MediaURLs != nil || p.Comments != nil || p.PlatformOptions != nil
 }
 
 // IsEmpty reports whether the patch changes nothing.
 func (p PostPatch) IsEmpty() bool {
-	return p.ScheduledAt == nil && p.Content == nil && p.LinkURL == nil && p.MediaType == nil && p.MediaURLs == nil && p.Comments == nil
+	return p.ScheduledAt == nil && !p.ChangesContent()
 }

@@ -135,6 +135,8 @@ type Post struct {
 	LibraryItemID  string `json:"library_item_id,omitempty"`
 	// DeleteAfterPublish soft-deletes the source library item once this post is published.
 	DeleteAfterPublish bool `json:"delete_after_publish"`
+	// PlatformOptions holds the options of the post's own platform only.
+	PlatformOptions PlatformOptions `json:"platform_options,omitempty"`
 	// Comments are posted under the post, in order, right after it is published. Their outcome is
 	// tracked per comment and never changes Status. Loaded on demand (detail view), not in lists.
 	Comments          []PostComment `json:"comments,omitempty"`
@@ -147,22 +149,20 @@ type Post struct {
 	LinkURL           string        `json:"link_url,omitempty"`
 	MediaType         string        `json:"media_type"`
 	MediaURLs         []string      `json:"media_urls"`
-	// PlatformOptions holds the options of the post's own platform only.
-	PlatformOptions  PlatformOptions `json:"platform_options,omitempty"`
-	Status           string          `json:"status"`
-	QueueTier        string          `json:"queue_tier"`
-	ScheduledAt      time.Time       `json:"scheduled_at"`
-	PublishedAt      *time.Time      `json:"published_at,omitempty"`
-	ExternalPostID   string          `json:"external_post_id,omitempty"`
-	SubmittedBy      string          `json:"submitted_by,omitempty"`
-	ReviewedBy       string          `json:"reviewed_by,omitempty"`
-	ReviewedAt       *time.Time      `json:"reviewed_at,omitempty"`
-	RejectionNote    string          `json:"rejection_note,omitempty"`
-	RetryCount       int             `json:"retry_count"`
-	MaxRetries       int             `json:"max_retries"`
-	NextRetryAt      *time.Time      `json:"next_retry_at,omitempty"`
-	LastErrorCode    int             `json:"last_error_code,omitempty"`
-	LastErrorMessage string          `json:"last_error_message,omitempty"`
+	Status            string        `json:"status"`
+	QueueTier         string        `json:"queue_tier"`
+	ScheduledAt       time.Time     `json:"scheduled_at"`
+	PublishedAt       *time.Time    `json:"published_at,omitempty"`
+	ExternalPostID    string        `json:"external_post_id,omitempty"`
+	SubmittedBy       string        `json:"submitted_by,omitempty"`
+	ReviewedBy        string        `json:"reviewed_by,omitempty"`
+	ReviewedAt        *time.Time    `json:"reviewed_at,omitempty"`
+	RejectionNote     string        `json:"rejection_note,omitempty"`
+	RetryCount        int           `json:"retry_count"`
+	MaxRetries        int           `json:"max_retries"`
+	NextRetryAt       *time.Time    `json:"next_retry_at,omitempty"`
+	LastErrorCode     int           `json:"last_error_code,omitempty"`
+	LastErrorMessage  string        `json:"last_error_message,omitempty"`
 	// PublishRun, OutcomeUnknown and EncryptedPublishHandle: see run.go. Clients see publication_unconfirmed instead.
 	PublishRun     string `json:"-"`
 	OutcomeUnknown bool   `json:"-"`
@@ -364,6 +364,9 @@ func (p *Post) ApplyPatch(patch PostPatch, now time.Time) error {
 	}
 	if p.MediaURLs == nil {
 		p.MediaURLs = []string{}
+	}
+	if patch.PlatformOptions != nil {
+		p.PlatformOptions = patch.PlatformOptions.Clone()
 	}
 	p.MediaType = NormalizeMediaType(p.MediaType, p.LinkURL)
 	p.QueueTier = DetermineQueueTier(p.MediaType)
