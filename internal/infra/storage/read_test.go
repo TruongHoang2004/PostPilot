@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -356,6 +358,29 @@ func TestErrorsNeverQuoteTheAnswer(t *testing.T) {
 func TestStorageHasToAnswer(t *testing.T) {
 	if wait := readClient.Transport.(*http.Transport).ResponseHeaderTimeout; wait != 30*time.Second {
 		t.Fatalf("waits %s for an answer", wait)
+	}
+}
+
+// A storage that offers HTTP/2 is read over HTTP/1.1, where every read has a connection of its own.
+func TestReadsDoNotShareAConnection(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, r.Proto) }))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	transport := readClient.Transport.(*http.Transport).Clone()
+	defer transport.CloseIdleConnections()
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = &tls.Config{}
+	}
+	transport.TLSClientConfig.RootCAs = x509.NewCertPool()
+	transport.TLSClientConfig.RootCAs.AddCert(server.Certificate())
+	resp, err := (&http.Client{Transport: transport}).Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if body, _ := io.ReadAll(resp.Body); string(body) != "HTTP/1.1" {
+		t.Fatalf("read over %s", body)
 	}
 }
 

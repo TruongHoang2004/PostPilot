@@ -2,6 +2,8 @@ package rest
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net"
@@ -53,8 +55,10 @@ func TestDo(t *testing.T) {
 	untrusted.StartTLS()
 	defer untrusted.Close()
 
+	unknown := &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "host.invalid", IsNotFound: true}}
 	for name, tc := range map[string]struct {
 		address string
+		dial    error // instead of a connection; the resolver of this machine is not asked
 		status  int
 		body    int
 		err     string
@@ -69,7 +73,7 @@ func TestDo(t *testing.T) {
 		"reset":               {address: server.URL + "/reset", err: "the connection broke"},
 		"too slow":            {address: server.URL + "/slow", err: "no answer in time"},
 		"nobody listens":      {address: "http://" + closed.Addr().String() + "/", err: "no connection", unsent: true},
-		"unknown host":        {address: "http://host.invalid/", err: "the address was not found", unsent: true},
+		"unknown host":        {address: "http://host.invalid/", dial: unknown, err: "the address was not found", unsent: true},
 		"bad certificate":     {address: untrusted.URL, err: "the certificate is not valid", unsent: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -79,7 +83,11 @@ func TestDo(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			answer, err := Do(NewClient(), req)
+			client := NewClient()
+			if tc.dial != nil {
+				client.Transport.(*http.Transport).DialContext = func(context.Context, string, string) (net.Conn, error) { return nil, tc.dial }
+			}
+			answer, err := Do(client, req)
 			if tc.err == "" {
 				if err != nil || answer.Status != tc.status || (tc.body > 0 && len(answer.Body) != tc.body) || answer.Took <= 0 {
 					t.Fatalf("status %d, %d bytes, %v", answer.Status, len(answer.Body), err)
@@ -100,6 +108,57 @@ func TestDo(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// A platform that stops reading one file, or a connection that has died without a word, holds up no other call.
+func TestCallsDoNotShareAConnection(t *testing.T) {
+	stuck, over := make(chan struct{}), make(chan struct{})
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/stuck" {
+			_, _ = io.ReadFull(r.Body, make([]byte, 10))
+			close(stuck)
+			<-over // over HTTP/1.1 it would not notice that the client has gone
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, r.Proto)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	defer close(over)
+	client := NewClient()
+	transport := client.Transport.(*http.Transport)
+	if transport.TLSClientConfig == nil { // otherwise what it offers to the server counts
+		transport.TLSClientConfig = &tls.Config{}
+	}
+	transport.TLSClientConfig.RootCAs = x509.NewCertPool()
+	transport.TLSClientConfig.RootCAs.AddCert(server.Certificate())
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first, _ := http.NewRequestWithContext(ctx, http.MethodPut, server.URL+"/stuck", io.LimitReader(endless{}, 64<<20))
+	ended := make(chan error, 1)
+	go func() {
+		_, err := Do(client, first)
+		ended <- err
+	}()
+	select {
+	case <-stuck:
+	case err := <-ended:
+		t.Fatalf("set-up: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond) // whatever the server is willing to buffer is full
+	soon, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	second, _ := http.NewRequestWithContext(soon, http.MethodPost, server.URL+"/", strings.NewReader("body"))
+	if answer, err := Do(client, second); err != nil || string(answer.Body) != "HTTP/1.1" {
+		t.Errorf("%q, %v", answer.Body, err)
+	}
+	cancel()
+	if err := <-ended; err == nil || err.Error() != "the call was cut" {
+		t.Errorf("the first call: %v", err)
+	}
 }
 
 type endless struct{}

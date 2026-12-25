@@ -20,6 +20,9 @@ var readClient = &http.Client{
 		t := http.DefaultTransport.(*http.Transport).Clone()
 		t.ResponseHeaderTimeout = 30 * time.Second
 		t.DisableCompression = true // offsets count the stored bytes
+		t.Protocols = new(http.Protocols)
+		t.Protocols.SetHTTP1(true) // over HTTP/2 a connection that has died silently would take every new read too
+		t.TLSClientConfig = nil    // the copy would go on offering HTTP/2 to the storage
 		return t
 	}(),
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

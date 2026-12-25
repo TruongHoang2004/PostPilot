@@ -20,10 +20,15 @@ import (
 const maxAnswer = 8 << 20
 
 // NewClient returns a client that follows no redirect, because the request would take its token along. It has no time
-// limit: every request needs a context that has one.
+// limit: every request needs a context that has one. It speaks HTTP/1.1, so that no two calls share a connection: over
+// HTTP/2 a file the platform stops reading would hold up every other call, and a connection that has died silently would
+// take each new one.
 func NewClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = 8
+	transport.Protocols = new(http.Protocols)
+	transport.Protocols.SetHTTP1(true)
+	transport.TLSClientConfig = nil // the copy would go on offering HTTP/2 to the server
 	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
