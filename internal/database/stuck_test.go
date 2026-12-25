@@ -250,6 +250,31 @@ func TestRefusedForGood(t *testing.T) {
 	})
 }
 
+// The worker dies while it asks about a publication for a person, and nobody hears that the platform has given it up.
+// Recovery plans nothing: that would start another one, which the person has not decided.
+func TestTheWorkerDiesDuringAQuestion(t *testing.T) {
+	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
+		w := newWorld(t)
+		message := domain.NotConfirmedBecause("refused (403)")
+		post := w.stuck(message, false)
+		w.site.publish = inTurn(died(limited{refusal{code: 4, retryable: true}, domain.Limit{Scope: domain.LimitChannel, Wait: 10 * time.Minute}}), isOut)
+		queued, err := w.store.QueuePost(w.ctx, post.ID, post.PublishRun, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := w.process(fault{kind: dieBefore, name: "MarkPostFailedOrRetry"})
+		a.do(t, func() { _ = a.ProcessJob(w.ctx, queued.Job(time.Now().UTC())) })
+		for range 4 {
+			w.age(16 * time.Minute)
+			w.tick(w.healthy())
+		}
+		w.wantEnd(post.ID, ends{status: domain.PostStatusFailed, retries: 1, message: message, handle: true, notice: noticeUnknown})
+		if got := w.calls(); !slices.Equal(got, []string{"ask secret-1"}) || !strings.Contains(w.site.texts[0], "PostPilot bị ngắt giữa lúc đăng") {
+			t.Fatalf("the platform got %q, the operators %q", got, w.site.texts)
+		}
+	})
+}
+
 // A worker that is stopped after the question starts nothing, and forgets nothing.
 func TestStoppedBeforeTheNewStart(t *testing.T) {
 	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {

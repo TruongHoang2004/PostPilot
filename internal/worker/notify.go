@@ -81,8 +81,6 @@ func (p *Processor) notifyUnknown(ctx context.Context, post *domain.Post, channe
 	why := desc.DisplayName + " không trả lời rõ ràng"
 	switch {
 	case reason == nil:
-	case errors.Is(reason, errInterrupted):
-		why = "PostPilot bị ngắt giữa lúc đăng"
 	case errors.Is(reason, errNotConfirmed):
 		why = desc.DisplayName + " chưa xác nhận sau 24 giờ"
 	case errors.Is(reason, errQueuedTooLong):
@@ -182,6 +180,8 @@ func failureReason(desc domain.PlatformDescriptor, err error) string {
 		return throttledReason(desc)
 	case mediaReason(err) != "":
 		return mediaReason(err)
+	case errors.Is(err, errInterrupted):
+		return "PostPilot bị ngắt giữa lúc đăng"
 	case errors.Is(err, errQueuedTooLong):
 		return "kẹt hơn 24 giờ, chưa gửi lên " + desc.DisplayName
 	case errors.Is(err, errCommentsHeld):

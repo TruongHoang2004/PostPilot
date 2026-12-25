@@ -740,6 +740,42 @@ func TestRecoverRuns(t *testing.T) {
 	})
 }
 
+// A run that was cut while it asked about a publication for a person leaves the post as it was: whether another one is
+// started is still for them to decide.
+func TestRecoverACutQuestion(t *testing.T) {
+	onBothStores(t, func(t *testing.T, e *credEnv) {
+		page := e.page()
+		for message, asked := range map[string]bool{
+			domain.NotConfirmedMessage:                  true,
+			domain.NotConfirmedBecause("refused (403)"): true,
+			"connection reset":                          false,
+		} {
+			post := e.duePost(page, nil)
+			e.force(post.ID, domain.PostStatusProcessing, "before", false)
+			e.hold(post.ID, "sealed")
+			if err := e.store.MarkPostFailedOrRetry(e.ctx, post.ID, "before", domain.RunFailure{NewRun: "ended", RetryCount: 1, Code: 7, Message: message}); err != nil {
+				t.Fatal(err)
+			}
+			queued, err := e.store.QueuePost(e.ctx, post.ID, "ended", time.Now().UTC())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.store.StartPost(e.ctx, post.ID, queued.PublishRun, "cut"); err != nil {
+				t.Fatal(err)
+			}
+			e.age(6 * time.Minute)
+			r, got := e.recover()[post.ID], e.read(post.ID)
+			if r.Action != domain.RecoveredCut || r.Post.PublishRun != got.PublishRun || got.PublishRun == "cut" || got.Status != domain.PostStatusFailed ||
+				got.EncryptedPublishHandle != "sealed" || got.OutcomeUnknown || got.LastErrorCode != 0 || (r.Post.NextRetryAt == nil) != asked || (got.NextRetryAt == nil) != asked || got.MayGiveUp() != asked {
+				t.Errorf("%s: %+v, stored %s", message, r, e.state(post.ID))
+			}
+			if want := map[bool]int{true: 1, false: 2}[asked]; got.RetryCount != want || asked && got.LastErrorMessage != message {
+				t.Errorf("%s: %s", message, e.state(post.ID))
+			}
+		}
+	})
+}
+
 // Somebody may change a due post between the moment a claim sees it and the moment the claim locks it.
 func TestPostgresClaimLeavesAPostThatWasJustCancelled(t *testing.T) {
 	onPostgres(t, func(t *testing.T, e *credEnv) {

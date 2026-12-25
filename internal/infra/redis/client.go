@@ -315,7 +315,8 @@ func (c *Client) Enter(ctx context.Context, pause time.Duration, names ...string
 	return Hold{}, nil
 }
 
-// Leave is for someone whom Enter has let in and who does not use the names after all: the next one may try.
+// Leave is for someone whom Enter has let in and who does not use the names after all: the next one may try. It does not
+// look whose turn it is: after longer than the pause it may be another one's, and then two try at once.
 func (c *Client) Leave(ctx context.Context, names ...string) error {
 	var err error
 	for _, name := range names {

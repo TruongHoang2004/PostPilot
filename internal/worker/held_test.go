@@ -959,6 +959,28 @@ func TestAskAgain(t *testing.T) {
 	})
 }
 
+// A person's post does not wait for another one that asks for all. Without an attempt left it could not even wait.
+func TestAskAgainWhileAnotherOneAsks(t *testing.T) {
+	f := newLimitFixture(t)
+	f.hold(t, platformHold(*f.a1), time.Now().Add(-time.Second), "")
+	pressed := f.ended(t, f.a2, domain.RunFailure{RetryCount: 3, Code: 7, Message: "refused"}, nil, nil)
+	f.a.answer = func(domain.PublishRequest) (*domain.PublishResult, error) {
+		if len(f.a.started) > 1 {
+			return called("v2", nil), nil
+		}
+		if wait := f.limitedProcessor().AskAgain(f.ctx, pressed, false); wait != nil {
+			t.Errorf("has to wait: %+v", wait)
+		}
+		if got := f.run(t, pressed); got.Status != domain.PostStatusPublished {
+			t.Errorf("%s: %s", got.Status, got.LastErrorMessage)
+		}
+		return called("v1", nil), nil
+	}
+	if post := f.publish(t, f.a1, nil); post.Status != domain.PostStatusPublished || len(f.a.started) != 2 {
+		t.Fatalf("%s after %d starts", post.Status, len(f.a.started))
+	}
+}
+
 func TestPollPause(t *testing.T) {
 	p := newLimitFixture(t).limitedProcessor()
 	for _, tc := range []struct {

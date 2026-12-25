@@ -438,6 +438,9 @@ func (p *Processor) judge(running context.Context, r *run, outcome *domain.Publi
 	case errors.As(err, &platErr):
 		return p.refused(running, r, outcome, platErr, end)
 	case outcome == nil || len(outcome.Steps) == 0 || domain.IsNothingPublic(err):
+		if running.Err() != nil {
+			end.reason = errInterrupted
+		}
 		if running.Err() != nil || errors.Is(err, errMediaUnread) {
 			p.planRetry(r, end)
 		}

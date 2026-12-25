@@ -85,6 +85,7 @@ type PublishResult struct {
 	// ExternalPostID says that the post is public now: nobody asks about it again. An id that is known while the platform
 	// is still working belongs into the handle.
 	ExternalPostID string
+	// Steps are the calls to the platform, also those that failed. None: nothing was sent.
 	Steps          []PublishStepOutcome
 	FinalRateLimit RateLimitUsage
 

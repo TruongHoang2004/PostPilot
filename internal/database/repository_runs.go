@@ -276,9 +276,12 @@ func (s *PostgresStore) RecoverRuns(ctx context.Context, ages domain.RecoveryAge
 		older = "updated_at < NOW() - $2::double precision * INTERVAL '1 second'"
 		dueAt = "GREATEST(scheduled_at, next_retry_at, reviewed_at)"
 		late  = "NOW() - $3::double precision * INTERVAL '1 second'"
-		// Post.MayGiveUp: its platform is only asked about the publication, and it is never too late for that.
-		asked = "(encrypted_publish_handle <> '' AND starts_with(last_error_message, $4))"
 	)
+	// Post.MayGiveUp: a person has the platform asked about the publication. That is never too late, and what follows from
+	// the answer is for the person to decide.
+	asked := func(notConfirmed string) string {
+		return "(encrypted_publish_handle <> '' AND starts_with(last_error_message, " + notConfirmed + "))"
+	}
 	var recovered []domain.RecoveredPost
 	for _, step := range []struct {
 		action domain.RecoveryAction
@@ -291,17 +294,19 @@ func (s *PostgresStore) RecoverRuns(ctx context.Context, ages domain.RecoveryAge
 			 last_error_code = 0, last_error_message = $3, outcome_unknown = TRUE`,
 			[]any{ages.Running.Seconds(), domain.RecoveredCutMessage}},
 		{domain.RecoveredCut, "status = 'PROCESSING' AND encrypted_publish_handle <> '' AND " + older,
-			// The next run continues the publication. Without an attempt left a person decides.
-			`status = 'FAILED', publish_run = gen_random_uuid()::text, retry_count = p.retry_count + 1,
-			 next_retry_at = CASE WHEN p.retry_count + 1 < p.max_retries AND NOT p.outcome_unknown
-				THEN NOW() + (CASE p.retry_count + 1 WHEN 1 THEN $4 WHEN 2 THEN $5 ELSE $6 END)::double precision * INTERVAL '1 second' END,
-			 last_error_code = 0, last_error_message = $3`,
-			[]any{ages.Running.Seconds(), domain.RecoveredOpenMessage, domain.RetryDelay(1).Seconds(), domain.RetryDelay(2).Seconds(), domain.RetryDelay(3).Seconds()}},
-		{domain.RecoveredLate, "status = 'QUEUED' AND " + older + " AND " + dueAt + " < " + late + " AND NOT " + asked,
+			// The next run continues the publication. Without an attempt left a person decides, as they do after a question,
+			// which has brought nothing and leaves the post as it was.
+			`status = 'FAILED', publish_run = gen_random_uuid()::text, last_error_code = 0,
+			 retry_count = CASE WHEN ` + asked("$7") + ` THEN p.retry_count ELSE p.retry_count + 1 END,
+			 last_error_message = CASE WHEN ` + asked("$7") + ` THEN p.last_error_message ELSE $3 END,
+			 next_retry_at = CASE WHEN p.retry_count + 1 < p.max_retries AND NOT p.outcome_unknown AND NOT ` + asked("$7") + `
+				THEN NOW() + (CASE p.retry_count + 1 WHEN 1 THEN $4 WHEN 2 THEN $5 ELSE $6 END)::double precision * INTERVAL '1 second' END`,
+			[]any{ages.Running.Seconds(), domain.RecoveredOpenMessage, domain.RetryDelay(1).Seconds(), domain.RetryDelay(2).Seconds(), domain.RetryDelay(3).Seconds(), domain.NotConfirmed}},
+		{domain.RecoveredLate, "status = 'QUEUED' AND " + older + " AND " + dueAt + " < " + late + " AND NOT " + asked("$4"),
 			`status = 'FAILED', publish_run = gen_random_uuid()::text, next_retry_at = NULL,
 			 last_error_code = 0, last_error_message = CASE WHEN p.outcome_unknown OR p.encrypted_publish_handle <> '' THEN $6 ELSE $5 END`,
 			[]any{ages.Queued.Seconds(), ages.TooLate.Seconds(), domain.NotConfirmed, domain.RecoveredLateMessage, domain.RecoveredLateUnknownMessage}},
-		{domain.RecoveredQueued, "status = 'QUEUED' AND " + older + " AND (" + dueAt + " >= " + late + " OR " + asked + ")",
+		{domain.RecoveredQueued, "status = 'QUEUED' AND " + older + " AND (" + dueAt + " >= " + late + " OR " + asked("$4") + ")",
 			`publish_run = p.publish_run`,
 			[]any{ages.Queued.Seconds(), ages.TooLate.Seconds(), domain.NotConfirmed}},
 	} {
@@ -599,7 +604,9 @@ func (m *InMemoryStore) RecoverRuns(ctx context.Context, ages domain.RecoveryAge
 		if taken[action]++; taken[action] > recoveryBatch {
 			continue
 		}
-		if action != domain.RecoveredQueued {
+		if action == domain.RecoveredCut && p.MayGiveUp() {
+			p.Status, p.PublishRun, p.LastErrorCode, p.NextRetryAt = domain.PostStatusFailed, domain.NewRunID(), 0, nil
+		} else if action != domain.RecoveredQueued {
 			p.LastErrorCode, p.LastErrorMessage, p.NextRetryAt = 0, domain.RecoveredLateMessage, nil
 			if p.MayBePublic() {
 				p.LastErrorMessage = domain.RecoveredLateUnknownMessage

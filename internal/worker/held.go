@@ -188,9 +188,9 @@ type Wait struct {
 }
 
 // AskAgain is called when a person wants a post published now, anew: also if a publication is open. It releases the post's
-// channel: the person may have removed the cause, and one call tells. Asking again does not help against a limit of the
-// whole platform or a share that is used up: that is what it returns. nil: the post can be started, or goes on with its
-// publication.
+// channel: the person may have removed the cause, and one call tells. The post does not wait for another one that asks for
+// all either. Asking again does not help against a limit of the whole platform or a share that is used up: that is what it
+// returns. nil: the post can be started, or goes on with its publication.
 func (p *Processor) AskAgain(ctx context.Context, post *domain.Post, anew bool) *Wait {
 	publisher, err := p.registry.Get(post.Platform)
 	if err != nil || !publisher.Describe().HasLimits || post.HasPublishHandle() && !anew {
@@ -214,7 +214,7 @@ func (p *Processor) AskAgain(ctx context.Context, post *domain.Post, anew bool) 
 			return &Wait{share.ends, shareReason(publisher.Describe())}
 		}
 	}
-	if err := p.redis.Release(ctx, channelHold(channel)); err != nil {
+	if err := errors.Join(p.redis.Release(ctx, channelHold(channel)), p.redis.Leave(ctx, platformHold(channel))); err != nil {
 		p.logger.Warn("Cannot release the channel", "post_id", post.ID, "error", err)
 	}
 	return nil

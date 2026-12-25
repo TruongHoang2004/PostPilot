@@ -78,7 +78,7 @@ Worker tự phục hồi mỗi phút, không cần sửa tay trong database:
 | Tình huống | Sau | Worker làm gì |
 | --- | --- | --- |
 | `PROCESSING`, tiến trình đăng đã chết | 5 phút | `FAILED`, chưa rõ kết quả, cảnh báo "Chưa rõ đã đăng hay chưa" |
-| `PROCESSING`, tiến trình đăng đã chết, nền tảng đang giữ lần đăng (có publish handle) | 5 phút | Hẹn thử lại và tiếp tục đúng lần đăng đó, không cảnh báo; hết lượt thử thì như dòng trên |
+| `PROCESSING`, tiến trình đăng đã chết, nền tảng đang giữ lần đăng (có publish handle) | 5 phút | Hẹn thử lại và tiếp tục đúng lần đăng đó, không cảnh báo; hết lượt thử thì như dòng trên. Nếu đó là lượt *Kiểm tra lại* hoặc *Đăng lại* mới hỏi nền tảng thì không hẹn gì, bài giữ nguyên như trước khi bấm, có cảnh báo |
 | `AWAITING_PLATFORM`, nền tảng chưa xong | 24 giờ | `FAILED`, chưa rõ kết quả, cảnh báo "chưa xác nhận sau 24 giờ" |
 | `QUEUED`, job bị mất | 10 phút | Đẩy lại job |
 | `QUEUED`, trễ hơn 24 giờ | 10 phút | `FAILED`, cảnh báo ở khâu "Hàng đợi"; chưa gửi gì, có thể đăng lại. Bài chỉ đang chờ hỏi lại nền tảng thì được đẩy lại job |

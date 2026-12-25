@@ -137,24 +137,35 @@ func TestReasonOfAnUnknownOutcome(t *testing.T) {
 			}
 		})
 	}
-	t.Run("open, PostPilot is stopped", func(t *testing.T) {
-		f := newLimitFixture(t)
-		ctx, stop := context.WithCancel(f.ctx)
-		f.a.answer = func(domain.PublishRequest) (*domain.PublishResult, error) {
-			stop()
-			return called("", ctx.Err()), ctx.Err()
-		}
-		post, err := f.store.GetPostByID(f.ctx, f.ended(t, f.a1, last, open, nil).ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		queued, err := f.store.QueuePost(f.ctx, post.ID, post.PublishRun, post.ScheduledAt)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = f.limitedProcessor().publish(ctx, queued, false)
-		f.wantTexts(t, "⚠️ Chưa rõ đã đăng hay chưa · a1\nLý do: PostPilot bị ngắt giữa lúc đăng\nKiểm tra Kênh trước khi đăng lại")
-	})
+	const interrupted = "\nLý do: PostPilot bị ngắt giữa lúc đăng\n"
+	for name, tc := range map[string]struct {
+		handle domain.PublishHandle
+		result *domain.PublishResult
+		want   string
+	}{
+		"open, PostPilot is stopped":             {open, called("", context.Canceled), "⚠️ Chưa rõ đã đăng hay chưa · a1" + interrupted + "Kiểm tra Kênh trước khi đăng lại"},
+		"started, PostPilot is stopped":          {nil, called("", context.Canceled), "⚠️ Chưa rõ đã đăng hay chưa · a1" + interrupted + "Kiểm tra Kênh trước khi đăng lại"},
+		"nothing was sent, PostPilot is stopped": {nil, nil, "❌ Đăng lỗi · a1\nKhâu: Kiểm tra nội dung" + interrupted + "Đã thử 3 lần"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLimitFixture(t)
+			ctx, stop := context.WithCancel(f.ctx)
+			f.a.answer = func(domain.PublishRequest) (*domain.PublishResult, error) {
+				stop()
+				return tc.result, ctx.Err()
+			}
+			post, err := f.store.GetPostByID(f.ctx, f.ended(t, f.a1, last, tc.handle, nil).ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued, err := f.store.QueuePost(f.ctx, post.ID, post.PublishRun, post.ScheduledAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = f.limitedProcessor().publish(ctx, queued, false)
+			f.wantTexts(t, tc.want)
+		})
+	}
 	t.Run("open, access refused although connected", func(t *testing.T) {
 		f := newClipsFixture(t, "stale", false)
 		post := (&limitFixture{messageFixture: f.messageFixture}).ended(t, f.channel, last, open, nil)

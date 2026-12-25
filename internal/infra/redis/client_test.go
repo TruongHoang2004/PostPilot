@@ -225,6 +225,9 @@ func TestLastHold(t *testing.T) {
 		set("long over", -61*time.Minute)
 		want("stands", stands)
 		want("over", over)
+		if c.useMemoryFallback { // it does not remove one by itself
+			c.memKV[HoldKeyPrefix+"long over"] = fmt.Sprintf("%d 240 x", time.Now().Add(-61*time.Minute).Unix())
+		}
 		want("long over", Hold{})
 
 		released := set("released", time.Hour)
