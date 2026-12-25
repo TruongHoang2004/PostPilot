@@ -83,6 +83,28 @@ func TestOperatorMessagesUseThePlatformWording(t *testing.T) {
 	})
 }
 
+// speechless is an error of an adapter that has no words of its own for it.
+type speechless struct{ stubPlatformError }
+
+func (speechless) OperatorText() string { return "" }
+
+// Without words of the adapter the operators read what they read of an adapter that never has any.
+func TestErrorsWithoutWordsOfTheAdapter(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"refused": {speechless{}, "❌ Đăng lỗi · My Studio\nKhâu: Kiểm tra nội dung\nLý do: stub failure (mã 7)"},
+		"unknown": {errors.Join(domain.ErrOutcomeUnknown, speechless{}), "⚠️ Chưa rõ đã đăng hay chưa · My Studio\nLý do: TestPlat không trả lời rõ ràng\nKiểm tra Studio trước khi đăng lại"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newStubPlatformFixture(t, tc.err)
+			_ = f.processor().ProcessPostByID(f.ctx, f.postIn(t, domain.PostStatusScheduled, 0, nil).ID)
+			f.wantTexts(t, tc.want)
+		})
+	}
+}
+
 func TestWorkerConstructorsRefuseANilRegistry(t *testing.T) {
 	for name, build := range map[string]func(){
 		"processor": func() { NewProcessor(nil, nil, nil, nil, nil, nil, nil) },

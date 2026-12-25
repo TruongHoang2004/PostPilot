@@ -258,6 +258,98 @@ func TestOpenReportsACutBody(t *testing.T) {
 	assertNoAddress(t, err)
 }
 
+// The storage has announced ten bytes and sends fewer, without breaking a rule of HTTP.
+func TestOpenReportsAShortBody(t *testing.T) {
+	for name, length := range map[string]string{"unknown length": "", "another length": "3"} {
+		t.Run(name, func(t *testing.T) {
+			bucket, service := newFakeBucket(t)
+			bucket.answer = func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Range", "bytes 4-9/10")
+				w.Header().Set("Last-Modified", written.Format(http.TimeFormat))
+				w.Header().Set("ETag", `"1"`)
+				if length != "" {
+					w.Header().Set("Content-Length", length)
+				}
+				w.WriteHeader(http.StatusPartialContent)
+				w.(http.Flusher).Flush()
+				_, _ = io.WriteString(w, "456")
+			}
+			stream, err := service.Open(t.Context(), "uploads/a.mp4", 4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.Body.Close()
+			if data, err := io.ReadAll(stream.Body); !errors.Is(err, io.ErrUnexpectedEOF) || string(data) != "456" {
+				t.Fatalf("got %q, %v", data, err)
+			}
+		})
+	}
+}
+
+// net/http quotes an answer that it cannot read, and the answer may repeat the signed address.
+func TestErrorsNeverQuoteTheAnswer(t *testing.T) {
+	plainly := func(answer func(address string) string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			conn, buf, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			_, _ = buf.WriteString(answer(r.URL.RequestURI()))
+			_ = buf.Flush()
+		}
+	}
+	for name, answer := range map[string]http.HandlerFunc{
+		"redirect that cannot be read": func(w http.ResponseWriter, r *http.Request) { // a proxy that has decoded the path
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Location", "http://127.0.0.1:1"+r.URL.Path+"?"+r.URL.RawQuery)
+			w.WriteHeader(http.StatusMovedPermanently)
+		},
+		"no status":            plainly(func(address string) string { return "error for " + address + "\r\n\r\n" }),
+		"header without colon": plainly(func(address string) string { return "HTTP/1.1 200 OK\r\nrefused " + address + "\r\n\r\n" }),
+		"only the signature": plainly(func(address string) string {
+			_, signature, _ := strings.Cut(address, "X-Amz-Signature=")
+			return "HTTP/1.1 200 OK\r\nrefused " + signature + "\r\n\r\n"
+		}),
+		"only the name": plainly(func(address string) string {
+			address, _, _ = strings.Cut(address, "?")
+			return "HTTP/1.1 200 OK\r\nrefused " + address + "\r\n\r\n"
+		}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			bucket, service := newFakeBucket(t)
+			var signature string
+			bucket.answer = func(w http.ResponseWriter, r *http.Request) {
+				signature = r.URL.Query().Get("X-Amz-Signature")
+				answer(w, r)
+			}
+			const object = "uploads/20261225/ab_secret-name_100%.mp4"
+			for call, ask := range map[string]func() error{
+				"Open": func() error { _, err := service.Open(t.Context(), object, 0); return err },
+				"Stat": func() error { _, err := service.Stat(t.Context(), object); return err },
+				"Upload": func() error {
+					_, _, err := service.Upload(t.Context(), "secret-name_100%.mp4", "video/mp4", strings.NewReader("0123"), 4)
+					return err
+				},
+			} {
+				err := ask()
+				if err == nil || signature == "" {
+					t.Fatalf("%s: %v", call, err)
+				}
+				assertNoAddress(t, err)
+				if strings.Contains(err.Error(), signature) || !strings.Contains(err.Error(), "127.0.0.1") {
+					t.Errorf("%s: %v", call, err)
+				}
+			}
+			if len(bucket.refused) > 0 {
+				t.Fatalf("signatures refused: %v", bucket.refused)
+			}
+		})
+	}
+}
+
 func TestOpenEndsWithItsContext(t *testing.T) {
 	bucket, service := newFakeBucket(t)
 	release := make(chan struct{})

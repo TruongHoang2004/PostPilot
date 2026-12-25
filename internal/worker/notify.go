@@ -201,15 +201,14 @@ func failureReason(desc domain.PlatformDescriptor, err error) string {
 	if !errors.As(err, &platErr) {
 		return snippet(err.Error())
 	}
-	var own domain.OperatorError
 	code := platErr.ErrorCode()
 	switch {
 	case platErr.IsTokenInvalid():
 		return disconnectedReason(desc)
 	case platErr.IsRateLimited():
 		return throttledReason(desc)
-	case errors.As(err, &own):
-		return own.OperatorText()
+	case operatorText(err) != "":
+		return operatorText(err)
 	case code == 368:
 		return desc.DisplayName + " đang tạm chặn " + desc.AccountNoun
 	case code == 10 || (code >= 200 && code < 300):
@@ -226,11 +225,19 @@ func failureReason(desc domain.PlatformDescriptor, err error) string {
 // storedReason is what is kept of a failure for the authors of the post, who do not read these messages: the adapter's
 // words for people, if it has any, and what happened exactly.
 func storedReason(err error) string {
-	var own domain.OperatorError
-	if errors.As(err, &own) && own.OperatorText() != "" {
-		return explained(own.OperatorText(), err)
+	if own := operatorText(err); own != "" {
+		return explained(own, err)
 	}
 	return err.Error()
+}
+
+// operatorText is the adapter's own text about a failure; "" if it has none.
+func operatorText(err error) string {
+	var own domain.OperatorError
+	if errors.As(err, &own) {
+		return own.OperatorText()
+	}
+	return ""
 }
 
 func explained(reason string, err error) string { return reason + " (" + err.Error() + ")" }

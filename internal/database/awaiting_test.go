@@ -666,12 +666,19 @@ func TestTheHandleStaysSecret(t *testing.T) {
 	}
 	plainly := func(err error) error { return err }
 	asRefusal := func(err error) error { return leakyRefusal{refusal{code: 9}, err} }
+	inWords := func(err error) error { return wordyRefusal{leakyRefusal{refusal{code: 9}, err}} }
+	doubted := func(as func(error) error) func(error) error {
+		return func(err error) error { return fmt.Errorf("%w: %w", domain.ErrOutcomeUnknown, as(err)) }
+	}
 	onBothWorlds(t, func(t *testing.T, newWorld func(*testing.T) *world) {
 		for name, script := range map[string]publishScript{
-			"network error": leaking(domain.PublishResult{}, plainly),
-			"refusal":       leaking(domain.PublishResult{}, asRefusal),
-			"dead":          leaking(domain.PublishResult{Dead: true}, asRefusal),
-			"unknown":       leaking(domain.PublishResult{}, func(err error) error { return fmt.Errorf("%w: %w", domain.ErrOutcomeUnknown, err) }),
+			"network error":     leaking(domain.PublishResult{}, plainly),
+			"refusal":           leaking(domain.PublishResult{}, asRefusal),
+			"dead":              leaking(domain.PublishResult{Dead: true}, asRefusal),
+			"unknown":           leaking(domain.PublishResult{}, doubted(plainly)),
+			"refusal, in words": leaking(domain.PublishResult{}, inWords),
+			"dead, in words":    leaking(domain.PublishResult{Dead: true}, inWords),
+			"unknown, in words": leaking(domain.PublishResult{}, doubted(inWords)),
 		} {
 			for _, origin := range []string{"run", "last run", "poll", "late poll"} {
 				t.Run(name+"/"+origin, func(t *testing.T) {
@@ -734,6 +741,11 @@ type leakyRefusal struct {
 
 func (e leakyRefusal) Error() string  { return "refused: " + e.cause.Error() }
 func (e leakyRefusal) Reason() string { return e.cause.Error() }
+
+// wordyRefusal repeats it in the words for operators, too.
+type wordyRefusal struct{ leakyRefusal }
+
+func (e wordyRefusal) OperatorText() string { return "bị từ chối: " + e.cause.Error() }
 
 // SaveHandle tells the adapter nothing about why it failed.
 func TestSaveHandleAnswersWithAFixedError(t *testing.T) {

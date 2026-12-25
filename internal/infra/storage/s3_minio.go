@@ -160,13 +160,18 @@ func (s *S3Service) Upload(ctx context.Context, fileName, contentType string, da
 }
 
 // withoutAddress drops the request URL that net/http puts into its errors: the query holds the credential and the
-// signature. The operation, the host and the cause stay.
+// signature. The operation, the host and the cause stay, unless the cause quotes an answer that repeats the address.
 func withoutAddress(req *http.Request, err error) error {
 	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return fmt.Errorf("%s %s: %w", urlErr.Op, req.URL.Host, urlErr.Err)
+	if !errors.As(err, &urlErr) {
+		return err
 	}
-	return err
+	for _, secret := range []string{"X-Amz-", req.URL.Query().Get("X-Amz-Signature"), path.Base(req.URL.Path), path.Base(req.URL.EscapedPath())} {
+		if strings.Contains(urlErr.Err.Error(), secret) {
+			return fmt.Errorf("%s %s: the answer could not be read", urlErr.Op, req.URL.Host)
+		}
+	}
+	return fmt.Errorf("%s %s: %w", urlErr.Op, req.URL.Host, urlErr.Err)
 }
 
 func hmacSHA256(key, data []byte) []byte {

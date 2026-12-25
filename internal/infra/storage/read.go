@@ -43,10 +43,25 @@ func (s *S3Service) Open(ctx context.Context, storageKey string, offset int64) (
 		resp.Body.Close()
 		return nil, err
 	}
-	return &domain.MediaStream{MediaInfo: info, Body: struct {
-		io.Reader
-		io.Closer
-	}{io.LimitReader(resp.Body, info.Size-offset), resp.Body}}, nil
+	return &domain.MediaStream{MediaInfo: info, Body: &wholeBody{resp.Body, info.Size - offset}}, nil
+}
+
+// wholeBody ends after the announced bytes. A body that ends earlier is an error: a platform would get a cut file.
+type wholeBody struct {
+	io.ReadCloser
+	left int64
+}
+
+func (b *wholeBody) Read(p []byte) (int, error) {
+	if b.left <= 0 {
+		return 0, io.EOF
+	}
+	n, err := b.ReadCloser.Read(p[:min(int64(len(p)), b.left)])
+	b.left -= int64(n)
+	if err == io.EOF && b.left > 0 {
+		err = io.ErrUnexpectedEOF
+	}
+	return n, err
 }
 
 // Stat asks about an object without reading it.

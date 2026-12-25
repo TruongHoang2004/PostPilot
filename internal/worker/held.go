@@ -35,9 +35,8 @@ func limitOf(err error) (domain.Limit, bool) {
 
 // limitText is the reason of a limit in the adapter's words, or in general ones.
 func (p *Processor) limitText(r *run, err error) string {
-	var own domain.OperatorError
-	if errors.As(err, &own) && own.OperatorText() != "" {
-		return own.OperatorText()
+	if own := operatorText(err); own != "" {
+		return own
 	}
 	return throttledReason(p.wording(r.channel))
 }

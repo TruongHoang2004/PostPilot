@@ -19,8 +19,8 @@ type PublisherError interface {
 	IsRateLimited() bool
 }
 
-// OperatorError is an optional part of a PublisherError: what operators read about it, in the words of the adapter.
-// The text is shown as it is, so it is a fixed one and never quotes the platform.
+// OperatorError is an optional part of a PublisherError: what operators read about it, in the words of the adapter; "" if
+// it has none for this error. The text is shown as it is, so it is a fixed one and never quotes the platform.
 type OperatorError interface {
 	OperatorText() string
 }

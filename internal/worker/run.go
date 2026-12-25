@@ -434,11 +434,10 @@ func (p *Processor) judge(running context.Context, r *run, outcome *domain.Publi
 // unknown ends an attempt after which the post may be public: it is not sent again without a person's decision.
 func unknown(running context.Context, r *run, err error) *ending {
 	end := &ending{store: domain.RunFailure{RetryCount: r.attempt, Message: "outcome unknown: " + storedReason(err), OutcomeUnknown: true, DropHandle: true}, err: err, alert: alertUnknown}
-	var own domain.OperatorError
 	switch {
 	case running.Err() != nil:
 		end.reason = errInterrupted
-	case errors.As(err, &own):
+	case operatorText(err) != "":
 		end.reason = err // the platform's adapter knows more than that the answer was not clear
 	}
 	return end

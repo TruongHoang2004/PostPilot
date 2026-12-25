@@ -163,7 +163,7 @@ func (s *secrets) cleanError(err error) error {
 	if err == nil || len(s.spellings) == 0 {
 		return err
 	}
-	cleaned := cleanedError{error: err, text: s.clean(err.Error())}
+	cleaned := cleanedError{error: err, text: s.clean(err.Error()), operators: s.clean(operatorText(err))}
 	cleaned.reason = cleaned.text
 	var r interface{ Reason() string }
 	if errors.As(err, &r) {
@@ -174,9 +174,10 @@ func (s *secrets) cleanError(err error) error {
 
 type cleanedError struct {
 	error
-	text, reason string
+	text, reason, operators string
 }
 
-func (e cleanedError) Error() string  { return e.text }
-func (e cleanedError) Reason() string { return e.reason }
-func (e cleanedError) Unwrap() error  { return e.error }
+func (e cleanedError) Error() string        { return e.text }
+func (e cleanedError) Reason() string       { return e.reason }
+func (e cleanedError) OperatorText() string { return e.operators }
+func (e cleanedError) Unwrap() error        { return e.error }

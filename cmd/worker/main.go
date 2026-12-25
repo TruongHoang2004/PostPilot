@@ -76,15 +76,17 @@ func main() {
 
 	creds := credentials.New(store, cipher, registry, platform.OAuthApps(cfg), logger)
 	sched := worker.NewScheduler(cfg, store, redisClient, creds, registry, notif, logger)
-	// Not fatal: only platforms whose files PostPilot sends itself cannot publish without the storage.
+	proc := worker.NewProcessor(cfg, store, redisClient, creds, registry, notif, logger)
 	files := storage.NewFromConfig(cfg)
 	logger.Info("uploaded files are read from the object storage", "provider", files.Provider, "host", files.Host(), "bucket", files.Bucket)
-	if !files.Configured() {
+	if files.Configured() {
+		proc.WithMedia(files)
+		if cfg.AppEnv == "production" && files.IsLocal() {
+			logger.Warn("Object storage is this machine; give the worker the storage settings of the API", "host", files.Host())
+		}
+	} else { // not fatal: only platforms whose files PostPilot sends itself cannot publish
 		logger.Warn("Object storage is not configured; uploaded files cannot be read", "provider", files.Provider, "problems", files.Problems())
-	} else if cfg.AppEnv == "production" && files.IsLocal() {
-		logger.Warn("Object storage is this machine; give the worker the storage settings of the API", "host", files.Host())
 	}
-	proc := worker.NewProcessor(cfg, store, redisClient, creds, registry, notif, logger).WithMedia(files)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

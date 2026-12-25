@@ -438,6 +438,23 @@ func TestLimitOfAnOpenPublication(t *testing.T) {
 	}
 }
 
+// Every workspace reads the reason of a limit of the whole platform. It must not hold a value of the publish handle, even
+// if the adapter puts one into its words.
+func TestReasonOfALimitHoldsNoSecret(t *testing.T) {
+	f := newLimitFixture(t)
+	const address = "https://upload.example/session/0123456789?token=abcdef"
+	f.a.answer = func(req domain.PublishRequest) (*domain.PublishResult, error) {
+		if err := req.SaveHandle(domain.PublishHandle{"upload_url": address}); err != nil {
+			t.Error(err)
+		}
+		return &domain.PublishResult{Dead: true}, limitError{limit: domain.Limit{Scope: domain.LimitPlatform, Wait: 3 * time.Hour}, text: "hết lượt: " + address}
+	}
+	f.wantWaiting(t, f.publish(t, f.a1, nil), 3*time.Hour, "hết lượt: [redacted]")
+	if hold, err := f.redis.Held(f.ctx, platformHold(*f.a1)); err != nil || hold.Reason != "hết lượt: [redacted]" {
+		t.Fatalf("%+v, %v", hold, err)
+	}
+}
+
 // A publication that the platform has given up because of a limit is started again when the limit is over.
 func TestLimitThatEndsAPublication(t *testing.T) {
 	f := newLimitFixture(t)
