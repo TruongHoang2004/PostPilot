@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ type server struct {
 	ends     map[string]time.Time
 	commands []string
 	refuse   string // error text for every command
+	full     bool   // it takes no writes
 }
 
 func newServer(t *testing.T) (*server, *Client) {
@@ -71,6 +73,9 @@ func (s *server) answer(args []string) string {
 	s.commands = append(s.commands, strings.Join(args, " "))
 	if s.refuse != "" {
 		return "-" + s.refuse + "\r\n"
+	}
+	if s.full && !slices.Contains([]string{"GET", "MGET", "DEL"}, args[0]) {
+		return "-OOM command not allowed when used memory > 'maxmemory'.\r\n"
 	}
 	key := args[1]
 	if end, ok := s.ends[key]; ok && !end.After(time.Now()) {
@@ -404,6 +409,15 @@ func TestHoldsAndSharesReportFailures(t *testing.T) {
 	}
 	if _, err := c.Share(t.Context(), "a"); err == nil {
 		t.Error("reading a value that is no number: no error")
+	}
+	if err := c.Hold(t.Context(), "ended", Hold{Until: time.Now().Add(-time.Second), Reason: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.full = true
+	s.mu.Unlock()
+	if hold, err := c.Enter(t.Context(), time.Minute, "ended"); err == nil || !hold.Until.IsZero() {
+		t.Errorf("nobody can be first in a Redis that takes no writes: %+v, %v", hold, err)
 	}
 	s.mu.Lock()
 	s.refuse = "OOM command not allowed when used memory > 'maxmemory'."

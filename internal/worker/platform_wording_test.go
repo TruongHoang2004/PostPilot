@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
@@ -131,8 +132,29 @@ func TestReasonOfAnUnknownOutcome(t *testing.T) {
 			if post.Status != domain.PostStatusFailed || post.NextRetryAt != nil {
 				t.Fatalf("%s, next %v", post.Status, post.NextRetryAt)
 			}
+			if said := strings.Contains(post.LastErrorMessage, words+" ("); said != strings.Contains(name, "words") {
+				t.Fatalf("the authors read %q", post.LastErrorMessage)
+			}
 		})
 	}
+	t.Run("open, PostPilot is stopped", func(t *testing.T) {
+		f := newLimitFixture(t)
+		ctx, stop := context.WithCancel(f.ctx)
+		f.a.answer = func(domain.PublishRequest) (*domain.PublishResult, error) {
+			stop()
+			return called("", ctx.Err()), ctx.Err()
+		}
+		post, err := f.store.GetPostByID(f.ctx, f.ended(t, f.a1, last, open, nil).ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		queued, err := f.store.QueuePost(f.ctx, post.ID, post.PublishRun, post.ScheduledAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = f.limitedProcessor().publish(ctx, queued, false)
+		f.wantTexts(t, "⚠️ Chưa rõ đã đăng hay chưa · a1\nLý do: PostPilot bị ngắt giữa lúc đăng\nKiểm tra Kênh trước khi đăng lại")
+	})
 	t.Run("open, access refused although connected", func(t *testing.T) {
 		f := newClipsFixture(t, "stale", false)
 		post := (&limitFixture{messageFixture: f.messageFixture}).ended(t, f.channel, last, open, nil)

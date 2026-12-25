@@ -301,11 +301,16 @@ func (c *Client) Enter(ctx context.Context, pause time.Duration, names ...string
 		if !held {
 			continue
 		}
-		if first, err := c.first(ctx, FirstKeyPrefix+name, pause); err != nil || !first {
-			_ = c.Leave(ctx, taken...)
-			return Hold{Until: time.Now().UTC().Add(pause), Reason: ended.Reason}, err
+		first, err := c.first(ctx, FirstKeyPrefix+name, pause)
+		if err == nil && first {
+			taken = append(taken, name)
+			continue
 		}
-		taken = append(taken, name)
+		_ = c.Leave(ctx, taken...)
+		if err != nil {
+			return Hold{}, err
+		}
+		return Hold{Until: time.Now().UTC().Add(pause), Reason: ended.Reason}, nil
 	}
 	return Hold{}, nil
 }
