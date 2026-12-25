@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Channel, ChannelGroup } from "@/lib/types";
 import { tokenStatus } from "@/lib/pages";
-import { platformName } from "@/lib/platforms";
+import { channelLabel, platformName } from "@/lib/platforms";
 import { matchesSearch } from "@/lib/utils";
 import { Search } from "lucide-react";
 import { Select } from "./Select";
@@ -47,7 +47,7 @@ export function targetIsComplete(sel: TargetSelection): boolean {
 
 export function targetLabel(sel: TargetSelection, channels: Channel[], groups: ChannelGroup[]): string {
   if (sel.mode === "GROUP") return groups.find(g => g.id === sel.groupId)?.name || "Nhóm kênh";
-  const names = channels.filter(c => sel.channelIds.includes(c.id)).map(c => c.name);
+  const names = channels.filter(c => sel.channelIds.includes(c.id)).map(c => channelLabel(c, channels));
   return names.length ? (names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2}` : names.join(", ")) : "Chọn kênh";
 }
 

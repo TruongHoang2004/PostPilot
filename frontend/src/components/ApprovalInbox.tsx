@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Post, ApprovalAction } from "@/lib/types";
 import { api } from "@/lib/api";
+import { platformName } from "@/lib/platforms";
 import { useOrg } from "@/context/OrgContext";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useDialog } from "@/context/DialogContext";
@@ -294,7 +295,7 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
                     <span className="flex items-center gap-1 text-xs font-semibold text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700">
                       <Flag className="h-3 w-3 text-blue-500" />
                       {post.channel_name || "Kênh phát sóng"}
-                      <span className="text-[10px] text-slate-500">({post.platform || "FACEBOOK"})</span>
+                      <span className="text-[10px] text-slate-500">({platformName(post.platform)})</span>
                     </span>
 
                     <span className="flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md">

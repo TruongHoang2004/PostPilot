@@ -6,7 +6,7 @@ import { Channel, ChannelConnection, VerifyTokenResponse } from "@/lib/types";
 import { api } from "@/lib/api";
 import { formatDate, matchesSearch } from "@/lib/utils";
 import { tokenStatus } from "@/lib/pages";
-import { accessLeft, checkResult, hasStatistics, platformName } from "@/lib/platforms";
+import { accessLeft, channelLabel, checkResult, hasStatistics, platformName, removeChannel } from "@/lib/platforms";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
 import { usePlatformConnect } from "./AddPageDialog";
@@ -33,7 +33,7 @@ export function PageManager({ channels, loading, onRefresh, onAdd, onOpenHealth 
   const [connections, setConnections] = useState<ChannelConnection[]>([]);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState<{ id: string; action: "verify" | "delete" } | null>(null);
-  const [verified, setVerified] = useState<{ page: string; result: VerifyTokenResponse } | null>(null);
+  const [verified, setVerified] = useState<{ channel: Channel; result: VerifyTokenResponse } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Per-account health; reloaded whenever the list of channels changes (connect, verify, delete).
@@ -49,29 +49,26 @@ export function PageManager({ channels, loading, onRefresh, onAdd, onOpenHealth 
   };
   const verify = async (ch: Channel) => {
     setBusy({ id: ch.id, action: "verify" });
-    try { setVerified({ page: ch.name, result: await api.verifyChannelToken(ch.id) }); onRefresh(); }
+    try { setVerified({ channel: ch, result: await api.verifyChannelToken(ch.id) }); onRefresh(); }
     catch (err) { alert({ title: "Không kiểm tra được kết nối", message: message(err), variant: "danger" }); }
     finally { setBusy(null); }
   };
   const remove = async (ch: Channel) => {
-    const ok = await confirm({ title: "Xoá kênh", message: `Ngắt kết nối và xoá “${ch.name}” khỏi PostPilot? Tất cả bài viết và lịch hẹn của kênh này trong PostPilot sẽ bị xoá theo.`, confirmText: "Xoá kênh", variant: "danger" });
+    const ok = await confirm({ title: "Xoá kênh", message: `Ngắt kết nối và xoá “${channelLabel(ch, channels)}” khỏi PostPilot? Tất cả bài viết và lịch hẹn của kênh này trong PostPilot sẽ bị xoá theo.`, confirmText: "Xoá kênh", variant: "danger" });
     if (!ok) return;
     setBusy({ id: ch.id, action: "delete" });
     try {
-      let done = await api.deleteChannel(ch.id).catch(err => err.openPosts ? Number(err.openPosts) : Promise.reject(err));
-      if (typeof done === "number") {   // refused: so many posts are on their way
-        if (!await confirm({ title: "Xoá kênh", message: `Kênh còn ${done} bài đang đăng. Xoá luôn?`, confirmText: "Xoá luôn", variant: "danger" })) return;
-        done = await api.deleteChannel(ch.id, true);
-      }
+      const done = await removeChannel(abandon => api.deleteChannel(ch.id, abandon), question => confirm({ title: "Xoá kênh", message: question, confirmText: "Xoá luôn", variant: "danger" }));
+      if (!done) return;
       if (done.access_revoked === false) alert({ title: "Đã xoá kênh", message: accessLeft(ch.platform), variant: "warning" });
       else toast(`Đã xoá kênh “${ch.name}”.`, "success");
       onRefresh();
-    } catch (err) { alert({ title: "Không xoá được kênh", message: message(err), variant: "danger" }); }
+    } catch (err: any) { alert({ title: "Không xoá được kênh", message: err.status >= 500 ? "Thử lại." : message(err), variant: "danger" }); }
     finally { setBusy(null); }
   };
 
   const broken = connections.filter(c => c.status === "EXPIRED" || c.status === "DEGRADED");
-  const outcome = verified && checkResult(verified.result);
+  const outcome = verified && checkResult(verified.result, verified.channel.platform);
   const visible = channels.filter(c => matchesSearch(c.name, search) || c.external_id === search.trim())
     .sort((a, b) => Number(a.token_status === "ACTIVE") - Number(b.token_status === "ACTIVE"));
 
@@ -101,8 +98,8 @@ export function PageManager({ channels, loading, onRefresh, onAdd, onOpenHealth 
         {used > HIGH_USAGE && <p className="dispatch-note warning"><AlertTriangle size={14} aria-hidden="true" />Đã dùng {used}% giới hạn gọi API của Facebook.</p>}
         <div className="page-card-actions">
           {hasStatistics(ch.platform) && <button type="button" className="dispatch-button" onClick={() => onOpenHealth(ch.id)}><Activity size={15} aria-hidden="true" />Sức khoẻ</button>}
-          <button type="button" className="dispatch-button" onClick={() => verify(ch)} disabled={working !== null}><RefreshCw size={15} aria-hidden="true" className={working === "verify" ? "animate-spin" : ""} />{working === "verify" ? "Đang kiểm tra…" : "Kiểm tra"}</button>
-          <button type="button" className="dispatch-icon-button" onClick={() => remove(ch)} disabled={working !== null} aria-label={`Xoá kênh ${ch.name}`} title="Xoá kênh"><Trash2 size={16} aria-hidden="true" /></button>
+          <button type="button" className="dispatch-button" onClick={() => working || verify(ch)} aria-disabled={working !== null}><RefreshCw size={15} aria-hidden="true" className={working === "verify" ? "animate-spin" : ""} />{working === "verify" ? "Đang kiểm tra…" : "Kiểm tra"}</button>
+          <button type="button" className="dispatch-icon-button" onClick={() => working || remove(ch)} aria-disabled={working !== null} aria-label={`Xoá kênh ${ch.name}`} title="Xoá kênh"><Trash2 size={16} aria-hidden="true" /></button>
         </div>
         <details>
           <summary>Thông tin kỹ thuật<ChevronDown size={15} aria-hidden="true" /></summary>
@@ -118,7 +115,7 @@ export function PageManager({ channels, loading, onRefresh, onAdd, onOpenHealth 
     })}</ul>}
 
     {verified && outcome && <Modal labelledBy="verify-heading" onClose={() => setVerified(null)}><section className="dispatch-panel add-page">
-      <div className="dispatch-section-heading"><h2 id="verify-heading">Kết nối của {verified.page}</h2><button type="button" className="dispatch-icon-button" onClick={() => setVerified(null)} aria-label="Đóng"><X size={20} /></button></div>
+      <div className="dispatch-section-heading"><h2 id="verify-heading">Kết nối của {channelLabel(verified.channel, channels)}</h2><button type="button" className="dispatch-icon-button" onClick={() => setVerified(null)} aria-label="Đóng"><X size={20} /></button></div>
       <p><span className={`dispatch-status ${outcome.tone}`}>{outcome.label}</span></p>
       {outcome.detail && <p className="dispatch-error" role="alert">{outcome.detail}</p>}
       {verified.result.last_checked_at && <dl className="page-verify"><div><dt>Kiểm tra lúc</dt><dd>{formatDate(verified.result.last_checked_at)}</dd></div></dl>}

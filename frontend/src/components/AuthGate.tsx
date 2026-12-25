@@ -27,7 +27,7 @@ export function AuthGate() {
     <section className="auth-form-area flex items-center justify-center p-6 sm:p-12 bg-white dark:bg-slate-900">
     <div className="w-full max-w-sm">
       <h2 className="text-3xl font-medium tracking-tight">{register ? "Bắt đầu với PostPilot." : "Chào mừng trở lại."}</h2>
-      <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">{register ? "Tạo tài khoản và workspace của bạn." : "Đăng nhập để quản lý Page và lịch đăng của bạn."}</p>
+      <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">{register ? "Tạo tài khoản và workspace của bạn." : "Đăng nhập để quản lý kênh và lịch đăng của bạn."}</p>
       {(error || workspaceError) && <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-800">{error || workspaceError}</p>}
       {api.getToken() && workspaceError ? <div className="mt-5 flex gap-4"><button onClick={() => void refreshOrgs()} className="text-blue-600">Thử lại</button><button onClick={logout}>Đăng xuất</button></div> :
       <form className="mt-6 space-y-4" onSubmit={async e => {

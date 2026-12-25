@@ -90,7 +90,7 @@ async function handleResponse<T>(res: Response): Promise<T> {
     } catch {
       // ignore
     }
-    throw Object.assign(new Error(errorMsg), { waitingUntil, reason, openPosts });
+    throw Object.assign(new Error(errorMsg), { status: res.status, waitingUntil, reason, openPosts });
   }
   return res.json() as Promise<T>;
 }

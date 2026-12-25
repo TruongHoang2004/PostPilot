@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Archive, BookOpen, CalendarClock, FileText, Pencil, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
 import { Channel, LibraryItem, Post } from "@/lib/types";
 import { api } from "@/lib/api";
+import { channelLabel } from "@/lib/platforms";
 import { localDateKey, mediaLabels } from "@/lib/schedule";
 import { useDebouncedSearch } from "@/lib/useDebouncedSearch";
 import { useDialog } from "@/context/DialogContext";
@@ -113,7 +114,7 @@ export function LibraryManager({ channels, posts, refreshToken, onChanged, onCre
       {canCreatePost && <button className="dispatch-button primary library-new" onClick={() => onCreate()}><Plus size={16} aria-hidden="true" />Thêm vào kho</button>}
     </div>
     <div className="library-filters">
-      <label className="dispatch-field">Kênh<Select aria-label="Kênh" value={channel} onChange={setChannel}><option value="">Tất cả kênh</option>{channels.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></label>
+      <label className="dispatch-field">Kênh<Select aria-label="Kênh" value={channel} onChange={setChannel}><option value="">Tất cả kênh</option>{channels.map(item => <option key={item.id} value={item.id}>{channelLabel(item, channels)}</option>)}</Select></label>
       <label className="dispatch-field schedule-search">Tìm bài viết<div><Search size={16} aria-hidden="true" /><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Tiêu đề hoặc nội dung…" /></div></label>
     </div>
     {error && <div className="dispatch-error" role="alert">{error}<button onClick={() => void load("user")}>Thử lại</button></div>}

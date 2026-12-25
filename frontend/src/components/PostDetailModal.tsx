@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Post, PublishLog } from "@/lib/types";
+import { Channel, Post, PublishLog } from "@/lib/types";
 import { api } from "@/lib/api";
 import { formatDate } from "@/lib/utils";
 import { postPath } from "@/lib/links";
@@ -12,9 +12,10 @@ import { PostCommentList, toCommentViews } from "./PostCommentList";
 import { PostStatusBadge } from "./PostStatusBadge";
 import { useDialog } from "@/context/DialogContext";
 import { AUTHOR_ROLES, clickResult, formatDayLong, formatTime, formatTimeAndDay, isActiveStatus, isEditable, isWaiting, lastError, mediaLabels, nextTryText, postStateLabel, SendAction, sendActions, showsError, willDeleteAfterPublish } from "@/lib/schedule";
-import { platformName, publicLink, stepFailed } from "@/lib/platforms";
+import { channelLabel, platformName, publicLink, stepFailed } from "@/lib/platforms";
 
 interface PostDetailModalProps {
+  channels: Channel[];
   postId: string | null;
   /** Changes whenever the page renews its data: a post in flight changes without a click here. */
   refreshToken: number;
@@ -24,7 +25,7 @@ interface PostDetailModalProps {
   onEdit: (post: Post) => void;
 }
 
-export function PostDetailModal({ postId, refreshToken, onClose, onRefresh, onEdit }: PostDetailModalProps) {
+export function PostDetailModal({ postId, channels, refreshToken, onClose, onRefresh, onEdit }: PostDetailModalProps) {
   const { confirm, alert, toast } = useDialog();
   const { canManageOrg, channelRoles, currentOrg } = useOrg();
   const [loading, setLoading] = useState(true);
@@ -214,7 +215,7 @@ export function PostDetailModal({ postId, refreshToken, onClose, onRefresh, onEd
                 <div className="detail-main">
                   <div className="detail-page">
                     <span className="dispatch-avatar" aria-hidden="true">{pageName.slice(0, 1).toUpperCase()}</span>
-                    <div><strong>{pageName}</strong><p><CalendarClock size={13} aria-hidden="true" />{post.status === "PUBLISHED" ? "Đã đăng" : "Hẹn đăng"} {formatTime(when)}, {formatDayLong(when)}</p></div>
+                    <div><strong>{channelLabel({ name: pageName, platform: post.platform || "FACEBOOK" }, channels)}</strong><p><CalendarClock size={13} aria-hidden="true" />{post.status === "PUBLISHED" ? "Đã đăng" : "Hẹn đăng"} {formatTime(when)}, {formatDayLong(when)}</p></div>
                     {link && <a className="dispatch-button" href={link} target="_blank" rel="noreferrer">Xem trên {platformName(post.platform)}<ExternalLink size={14} aria-hidden="true" /></a>}
                   </div>
 

@@ -5,7 +5,7 @@ import { Clock, Copy, ExternalLink, FileText, Link2, Pencil, Trash2, Undo2 } fro
 import { Channel, LibraryItem, MediaType, Post } from "@/lib/types";
 import { api } from "@/lib/api";
 import { boardHours, boardTime, canUnschedule, dateFromKey, formatDateTimeShort, formatTime, fromLocalInputValue, groupPostsByDay, isCancellable, isEditable, localDateKey, mediaLabels, monthGrid, postDate, postStateLabel, postStateLine, postTone, sameMonth, toLocalInputValue, weekDays, weekdayShort } from "@/lib/schedule";
-import { platformName } from "@/lib/platforms";
+import { channelLabel, platformName } from "@/lib/platforms";
 import { loadSchedulePrefs } from "@/lib/preferences";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
@@ -269,7 +269,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   const postCard = (post: Post, size: "small" | "tall" | "wide", cell: Cell) => {
     const at = postDate(post);
     const state = postStateLine(post);
-    const page = post.channel_name || channels.find(c => c.id === post.channel_id)?.name || "Kênh";
+    const page = channelLabel({ name: post.channel_name || channels.find(c => c.id === post.channel_id)?.name || "Kênh", platform: post.platform || "FACEBOOK" }, channels);
     return card({ kind: "post", id: post.id }, postContent(post), `${formatTime(at)} · ${state}${size === "wide" ? ` · ${page}` : ""}`, postTone(post), isEditable(post) || canUnschedule(post), size, cell);
   };
 
@@ -358,7 +358,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
     </form></Modal>}
     {choose && <Modal labelledBy="board-channel-heading" onClose={() => setChoose(null)}><section className="dispatch-panel dispatch-create-org">
       <h2 id="board-channel-heading">Đăng lên kênh nào?</h2>
-      <div className="board-choose">{channels.map(c => <button key={c.id} type="button" className="dispatch-button" onClick={() => { const next = choose; setChoose(null); next(c.id); }}>{c.name}</button>)}</div>
+      <div className="board-choose">{channels.map(c => <button key={c.id} type="button" className="dispatch-button" onClick={() => { const next = choose; setChoose(null); next(c.id); }}>{channelLabel(c, channels)}</button>)}</div>
     </section></Modal>}
   </div>;
 }

@@ -1,8 +1,13 @@
-import { PlatformType, PublishLog, VerifyTokenResponse } from "./types";
+import { Channel, PlatformType, PublishLog, VerifyTokenResponse } from "./types";
 
 const names: Record<PlatformType, string> = { FACEBOOK: "Facebook", YOUTUBE: "YouTube", TIKTOK: "TikTok", LINKEDIN: "LinkedIn", TWITTER: "X" };
 /** The platform as people know it. */
 export const platformName = (platform?: PlatformType): string => names[platform || "FACEBOOK"] || String(platform);
+
+/** What a channel is called: with its platform once the workspace has several, because a brand has the same name everywhere. */
+export function channelLabel(channel: Pick<Channel, "name" | "platform">, channels: Pick<Channel, "platform">[]): string {
+  return channels.some(c => platformName(c.platform) !== platformName(channels[0].platform)) ? `${channel.name} · ${platformName(channel.platform)}` : channel.name;
+}
 
 /** Only Facebook has numbers about its Pages. */
 export const hasStatistics = (platform?: PlatformType): boolean => (platform || "FACEBOOK") === "FACEBOOK";
@@ -49,14 +54,24 @@ export function connectResult(platform: PlatformType | null, params: { get(name:
   };
 }
 
-/** What the check of a channel's connection has found out. */
-export function checkResult(result: VerifyTokenResponse): { tone: "success" | "warning" | "danger"; label: string; detail?: string } {
-  if (result.is_valid) return { tone: "success", label: "Kết nối tốt" };
+/** What the check of a channel's connection has found out. A time of null: the platform has never answered one yet. */
+export function checkResult(result: VerifyTokenResponse, platform?: PlatformType): { tone: "success" | "warning" | "danger"; label: string; detail?: string } {
+  if (result.is_valid && result.last_checked_at !== null) return { tone: "success", label: "Kết nối tốt" };
   if (result.token_status === "ACTIVE") return { tone: "warning", label: "Chưa kiểm tra được", detail: "Thử lại sau." };
   return {
     tone: "danger", label: "Kết nối không còn dùng được",
-    detail: result.account_changed ? "Tài khoản đang dùng một kênh khác." : result.error === "token invalid" ? undefined : result.error,
+    detail: result.account_changed ? "Tài khoản đang dùng một kênh khác." : result.error && result.error !== "token invalid" ? `${platformName(platform)} không trả lời. Thử lại sau.` : undefined,
   };
+}
+
+/** Removes a channel. If posts are on their way it asks once more before they are given up; null: the channel stays. */
+export async function removeChannel<T>(remove: (abandon: boolean) => Promise<T>, ask: (question: string) => Promise<boolean>): Promise<T | null> {
+  try { return await remove(false); }
+  catch (err) {
+    const open = (err as { openPosts?: number }).openPosts;
+    if (!open) throw err;
+    return await ask(`Kênh còn ${open} bài đang đăng. Xoá luôn?`) ? remove(true) : null;
+  }
 }
 
 /** Where a person takes back the access that PostPilot could not take back itself. */

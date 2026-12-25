@@ -43,6 +43,17 @@ const api = sandbox.exports.api;
   pending.shift()(new Response('{"error":"the platform takes no further post","reason":"hết lượt hôm nay","waiting_until":"2026-12-26T08:01:00Z"}', {status:409}));
   await assert.rejects(held, error => error.waitingUntil === "2026-12-26T08:01:00Z" && error.reason === "hết lượt hôm nay", "the refusal says why and until when");
 
+  const asked = [], answerLater = sandbox.fetch;
+  sandbox.fetch = (url, options) => { asked.push(`${options.method} ${String(url).replace(/^.*?\/api\//, "/api/")}`); return answerLater(url, options); };
+  const busy = api.deleteChannel("c");
+  pending.shift()(new Response('{"error":"posts are on their way","open_posts":2}', {status:409}));
+  await assert.rejects(busy, error => error.openPosts === 2 && error.status === 409, "the refusal says how many posts are on their way");
+  const given = api.deleteChannel("c", true);
+  pending.shift()(new Response('{"access_revoked":false}', {status:200}));
+  assert.equal((await given).access_revoked, false);
+  assert.deepEqual(asked, ["DELETE /api/v1/channels/c", "DELETE /api/v1/channels/c?abandon=true"]);
+  sandbox.fetch = answerLater;
+
   api.setToken("upload-old");
   const upload = api.uploadMedia(new Blob(["test"]));
   api.setToken("upload-new");

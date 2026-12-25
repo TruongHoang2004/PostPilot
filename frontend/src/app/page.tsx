@@ -102,8 +102,9 @@ function Studio() {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const oauthStatus = params.get("oauth");
+    const from = oauthStatus ? takeConnecting() : null;
     if (oauthStatus === "success" || oauthStatus === "error") {
-      const { done, problem } = connectResult(takeConnecting(), params);
+      const { done, problem } = connectResult(from, params);
       if (done) toast(done, "success");
       if (problem) alert(problem);
       fetchAllData();
@@ -125,7 +126,9 @@ function Studio() {
 
 
   // A link to a channel of a platform without statistics opens the list, where it can be connected again.
-  const healthPage = hasStatistics(channels.find(c => c.id === healthPageId)?.platform) ? healthPageId : null;
+  const linked = channels.find(c => c.id === healthPageId)?.platform;
+  const healthPage = hasStatistics(linked) ? healthPageId : null;
+  useEffect(() => { if (!hasStatistics(linked)) setHealthPageId(null); }, [linked, setHealthPageId]);
   const headings: Record<NavigationTab, { title: string }> = {
     history: { title: "Lịch đăng của bạn." },
     library: { title: "Kho nội dung." },

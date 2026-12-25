@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import { ChevronDown, X } from "lucide-react";
 import { PlatformDescriptor, PlatformType } from "@/lib/types";
 import { api } from "@/lib/api";
@@ -29,15 +29,15 @@ export function usePlatformConnect() {
 export function AddPageDialog({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
   const { alert, toast } = useDialog();
   const { connect, connecting } = usePlatformConnect();
-  const [others, setOthers] = useState<PlatformDescriptor[]>([]);
+  const [others, setOthers] = useState<PlatformDescriptor[] | null>([]);   // null: the list could not be loaded
   const [userToken, setUserToken] = useState("");
   const [page, setPage] = useState({ externalId: "", name: "", category: "", token: "" });
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    let closed = false;
-    api.getPlatforms().then(list => { if (!closed) setOthers(list.filter(p => p.platform !== "FACEBOOK")); }).catch(() => undefined);
-    return () => { closed = true; };
+  const loadPlatforms = useCallback(() => {
+    setOthers([]);
+    api.getPlatforms().then(list => setOthers(list.filter(p => p.platform !== "FACEBOOK"))).catch(() => setOthers(null));
   }, []);
+  useEffect(loadPlatforms, [loadPlatforms]);
 
   const run = async (title: string, action: () => Promise<string>) => {
     setBusy(true);
@@ -61,7 +61,8 @@ export function AddPageDialog({ onClose, onAdded }: { onClose: () => void; onAdd
     <section className="dispatch-panel add-page">
       <div className="dispatch-section-heading"><h2 id="add-page-heading">Thêm kênh</h2><button type="button" className="dispatch-icon-button" onClick={onClose} aria-label="Đóng"><X size={20} /></button></div>
       <button type="button" className="dispatch-button primary add-page-connect" onClick={() => connect("FACEBOOK")} disabled={Boolean(connecting) || busy}>{connecting === "FACEBOOK" ? "Đang mở Facebook…" : "Đăng nhập bằng Facebook"}</button>
-      {others.map(p => <button key={p.platform} type="button" className="dispatch-button add-page-connect" onClick={() => connect(p.platform)} disabled={Boolean(connecting) || busy}>{connecting === p.platform ? `Đang mở ${p.display_name}…` : `Kết nối ${p.display_name}`}</button>)}
+      {others === null && <div className="dispatch-error" role="alert">Không tải được các nền tảng khác.<button type="button" onClick={loadPlatforms}>Thử lại</button></div>}
+      {others?.map(p => <button key={p.platform} type="button" className="dispatch-button add-page-connect" onClick={() => connect(p.platform)} disabled={Boolean(connecting) || busy}>{connecting === p.platform ? `Đang mở ${p.display_name}…` : `Kết nối ${p.display_name}`}</button>)}
 
       <details className="detail-tech">
         <summary>Kết nối bằng User Token<ChevronDown size={16} aria-hidden="true" /></summary>
