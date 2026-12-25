@@ -57,15 +57,28 @@ export const GAP_OPTIONS = [15, 30, 60, 120, 180, 360];
 export const TIME_SLOT_PATTERN = /^\d{2}:\d{2}$/;
 const EDITABLE_STATUSES: PostStatus[] = ["DRAFT", "SCHEDULED", "PENDING_APPROVAL", "FAILED"];
 const CANCELLABLE_STATUSES: PostStatus[] = [...EDITABLE_STATUSES, "QUEUED", "REJECTED"];
-export type PostState = Pick<Post, "status" | "publication_unconfirmed" | "publication_state" | "waiting_until">;
+export type PostState = Pick<Post, "status" | "publication_unconfirmed" | "publication_state" | "waiting_until" | "platform" | "platform_options">;
+/** The video goes into the TikTok inbox, and nothing is public before the owner of the account posts it in the app. */
+const ownerPosts = (post: PostState) => post.platform === "TIKTOK" && (post.platform_options?.TIKTOK?.mode ?? "inbox") === "inbox";
 /** Content and time may change. Not for a post that may already be public: it would go out a second time. */
 export const isEditable = (post: PostState) => EDITABLE_STATUSES.includes(post.status) && !post.publication_unconfirmed;
-export const isCancellable = (post: PostState) => CANCELLABLE_STATUSES.includes(post.status);
+export const isCancellable = (post: PostState) => CANCELLABLE_STATUSES.includes(post.status) || (post.status === "AWAITING_PLATFORM" && ownerPosts(post));
 /** May become a draft again. */
-export const canUnschedule = (post: PostState) => isCancellable(post) && !post.publication_unconfirmed;
+export const canUnschedule = (post: PostState) => CANCELLABLE_STATUSES.includes(post.status) && !post.publication_unconfirmed;
+/** What cancelling or deleting a post does not undo; empty when nothing of it can be at its platform. */
+export function cancelNote(post: PostState, platform: string, verb: "hủy" | "xoá"): string {
+  if (post.publication_state === "HANDED_OVER" || post.publication_state === "NOT_POSTED") return "Video vẫn nằm trong hộp thư TikTok.";
+  if (post.status === "AWAITING_PLATFORM") return "Video vẫn có thể vào hộp thư TikTok.";
+  return post.publication_unconfirmed ? `Bài có thể đã lên ${platform}, ${verb} ở đây không gỡ bài đó.` : "";
+}
 /** Its platform takes no further post for now, and PostPilot tries again by itself: it has not failed. */
 export const isWaiting = (post: PostState) => Boolean(post.waiting_until);
-export const postStateLabel = (post: PostState) => isWaiting(post) ? "Tạm hoãn" : post.publication_unconfirmed ? "Chưa rõ đã đăng hay chưa" : postStatusLabels[post.status] || post.status;
+export function postStateLabel(post: PostState): string {
+  if (isWaiting(post)) return "Tạm hoãn";
+  if (post.publication_state === "HANDED_OVER") return "Đã gửi sang TikTok";
+  if (!post.publication_unconfirmed) return postStatusLabels[post.status] || post.status;
+  return post.publication_state === "NOT_POSTED" ? "Chưa đăng trong app TikTok" : "Chưa rõ đã đăng hay chưa";
+}
 /** Visual tone of a post by its state. */
 export const postTone = (post: PostState) => isWaiting(post) ? "info" : post.publication_unconfirmed ? "warning" : statusTone(post.status);
 
@@ -74,25 +87,32 @@ export interface SendAction { label: string; sync: boolean; resend: boolean; que
 /** What an approver can have done with a post now. The last action is the main one. */
 export function sendActions(post: PostState): SendAction[] {
   if (post.status !== "SCHEDULED" && post.status !== "FAILED") return [];
-  if (post.publication_state) return [{ label: "Đăng lại", sync: true, resend: true, question: "resend" }, { label: "Kiểm tra lại", sync: true, resend: false }];
+  if (post.publication_state) return [{ label: resendQuestion(post, "").title, sync: true, resend: true, question: "resend" }, { label: "Kiểm tra lại", sync: true, resend: false }];
   const resend = Boolean(post.publication_unconfirmed) && !isWaiting(post); // a waiting post goes on with its publication
   const question = resend ? "resend" : post.status === "FAILED" ? "retry" : "publish";
   const [queued, now] = { resend: ["Đăng lại qua hàng đợi", "Đăng lại"], retry: ["Thử lại qua hàng đợi", "Thử lại ngay"], publish: ["Đưa vào hàng đợi", "Đăng ngay"] }[question];
   return [{ label: queued, sync: false, resend, question }, { label: now, sync: true, resend, question }];
 }
+/** What a person confirms before a post may be at its platform twice. */
+export const resendQuestion = (post: PostState, platform: string): { title: string; message: string } => post.publication_state === "NOT_POSTED"
+  ? { title: "Gửi lại", message: "Video có thể đã được đăng trong app TikTok. Gửi lại?" }
+  : { title: "Đăng lại", message: `Bài có thể đã lên ${platform}. Đăng lại?` };
 const LIMITED = 429; // last_error_code of a post its platform has not taken because of a limit
-/** Something went wrong that people should know. A limit does not count once the next try has begun. */
-export const showsError = (post: Pick<Post, "status" | "last_error_code" | "last_error_message">) =>
-  Boolean(post.last_error_message) && (post.status === "FAILED" || post.last_error_code !== LIMITED);
+/** Something went wrong that people should know. A limit does not count once the next try has begun, and a handed-over post is no error. */
+export const showsError = (post: Pick<Post, "status" | "last_error_code" | "last_error_message" | "publication_state">) =>
+  Boolean(post.last_error_message) && post.publication_state !== "HANDED_OVER" && (post.status === "FAILED" || post.last_error_code !== LIMITED);
 /** What a click on a post that nobody could confirm has led to, once the post is back where it was. resent: the click was to send it again. */
 export function clickResult(post: PostState, platform: string, resent: boolean): string {
   if (post.status !== "FAILED" || !post.publication_state) return "";
-  return resent ? "Chưa đăng lại được." : `${platform} vẫn chưa xác nhận.`;
+  if (!resent) return `${platform} vẫn chưa xác nhận.`;   // the platform may not have answered at all
+  return post.publication_state === "NOT_POSTED" ? "Chưa gửi lại được." : "Chưa đăng lại được.";
 }
+const notPosted = "the owner of the account has not posted it within 24 hours";   // the end of domain.NotPostedMessage
 /** Why the last attempt did not publish the post. */
 export function lastError(post: Pick<Post, "last_error_message">, platform: string): string {
   const stored = post.last_error_message || "";
   const unconfirmed = /^outcome unknown: not confirmed(?:: ([\s\S]+))?/.exec(stored);   // domain.NotConfirmed; a cancelled post keeps it, without the state
+  if (unconfirmed?.[1] === notPosted) return "Video nằm trong hộp thư TikTok hơn 24 giờ.";
   return unconfirmed ? unconfirmed[1] || `${platform} chưa xác nhận sau 24 giờ.` : stored;
 }
 export const AUTHOR_ROLES = ["MANAGER", "APPROVER", "EDITOR"];

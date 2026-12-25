@@ -130,7 +130,7 @@ assert.equal(postTone({ status: "FAILED", publication_unconfirmed: true }), "war
 {
   // What the studio shows and offers for every state the API can report. "+" marks a button that sends the post again
   // although it may be public, "?" one that only goes through the queue.
-  const { clickResult, isWaiting, lastError, nextTryText, postStateLine, sendActions, showsError } = moduleContext.exports;
+  const { cancelNote, clickResult, isWaiting, lastError, nextTryText, postStateLine, resendQuestion, sendActions, showsError } = moduleContext.exports;
   const waits = { waiting_until: "2026-12-26T08:01:00Z" }, open = { publication_unconfirmed: true };
   const buttons = state => sendActions(state).map(a => `${a.label}${a.resend ? "+" : ""}${a.sync ? "" : "?"}`).join(" | ");
   for (const [state, label, tone, edit, cancel, send] of [
@@ -143,6 +143,14 @@ assert.equal(postTone({ status: "FAILED", publication_unconfirmed: true }), "war
     [{ status: "PROCESSING", publication_state: "NOT_CONFIRMED" }, "Đang đăng", "info", false, false, ""],
     [{ status: "PROCESSING" }, "Đang đăng", "info", false, false, ""],
     [{ status: "AWAITING_PLATFORM" }, "Nền tảng đang xử lý", "info", false, false, ""],
+    [{ status: "AWAITING_PLATFORM", platform: "YOUTUBE" }, "Nền tảng đang xử lý", "info", false, false, ""],
+    [{ status: "AWAITING_PLATFORM", platform: "TIKTOK" }, "Nền tảng đang xử lý", "info", false, true, ""],
+    [{ status: "AWAITING_PLATFORM", platform: "TIKTOK", platform_options: { TIKTOK: { mode: "inbox" } }, publication_state: "HANDED_OVER" }, "Đã gửi sang TikTok", "info", false, true, ""],
+    [{ status: "AWAITING_PLATFORM", platform: "TIKTOK", platform_options: { TIKTOK: { mode: "direct" } } }, "Nền tảng đang xử lý", "info", false, false, ""],
+    [{ status: "FAILED", platform: "TIKTOK", ...open, publication_state: "NOT_POSTED" }, "Chưa đăng trong app TikTok", "warning", false, true, "Gửi lại+ | Kiểm tra lại"],
+    [{ status: "QUEUED", platform: "TIKTOK", ...open, publication_state: "NOT_POSTED" }, "Chưa đăng trong app TikTok", "warning", false, true, ""],
+    [{ status: "PROCESSING", platform: "TIKTOK", publication_state: "NOT_POSTED" }, "Đang đăng", "info", false, false, ""],
+    [{ status: "PUBLISHED", platform: "TIKTOK" }, "Đã đăng", "success", false, false, ""],
     [{ status: "PUBLISHED" }, "Đã đăng", "success", false, false, ""],
     [{ status: "FAILED" }, "Đăng thất bại", "danger", true, true, "Thử lại qua hàng đợi? | Thử lại ngay"],
     [{ status: "FAILED", ...waits }, "Tạm hoãn", "info", true, true, "Thử lại qua hàng đợi? | Thử lại ngay"],
@@ -157,7 +165,7 @@ assert.equal(postTone({ status: "FAILED", publication_unconfirmed: true }), "war
     assert.equal(postTone(state), tone, name);
     assert.equal(isEditable(state), edit, `${name} can be edited`);
     assert.equal(isCancellable(state), cancel, `${name} can be cancelled`);
-    assert.equal(canUnschedule(state), cancel && !state.publication_unconfirmed, `${name} can be a draft again`);
+    assert.equal(canUnschedule(state), cancel && !state.publication_unconfirmed && state.status !== "AWAITING_PLATFORM", `${name} can be a draft again`);
     assert.equal(buttons(state), send, name);
     for (const action of sendActions(state)) {
       if (action.label === "Kiểm tra lại") assert.equal(action.question, undefined, "nothing is sent, so nothing is asked");
@@ -182,6 +190,22 @@ assert.equal(postTone({ status: "FAILED", publication_unconfirmed: true }), "war
   assert.equal(error("refused (7)"), "refused (7)");
   assert.equal(error("outcome unknown: connection reset"), "outcome unknown: connection reset");
   assert.equal(error("outcome unknown: not confirmed within 24 hours", "NOT_CONFIRMED"), "YouTube chưa xác nhận sau 24 giờ.");
+  for (const state of ["NOT_POSTED", undefined]) assert.equal(error("outcome unknown: not confirmed: the owner of the account has not posted it within 24 hours", state), "Video nằm trong hộp thư TikTok hơn 24 giờ.", "also once it is cancelled");
+  assert.equal(showsError({ status: "AWAITING_PLATFORM", last_error_message: "handed over", publication_state: "HANDED_OVER" }), false, "it is the owner's turn, which is no error");
+  const note = (state, verb = "hủy") => cancelNote(state, "TikTok", verb);
+  assert.equal(note({ status: "SCHEDULED" }), "");
+  assert.equal(note({ status: "FAILED" }), "");
+  assert.equal(note({ status: "FAILED", ...open }), "Bài có thể đã lên TikTok, hủy ở đây không gỡ bài đó.");
+  assert.equal(note({ status: "FAILED", ...open, publication_state: "NOT_CONFIRMED" }, "xoá"), "Bài có thể đã lên TikTok, xoá ở đây không gỡ bài đó.");
+  assert.equal(note({ status: "FAILED", ...open, publication_state: "NOT_POSTED" }), "Video vẫn nằm trong hộp thư TikTok.");
+  assert.equal(note({ status: "AWAITING_PLATFORM", publication_state: "HANDED_OVER" }), "Video vẫn nằm trong hộp thư TikTok.");
+  assert.equal(note({ status: "AWAITING_PLATFORM" }), "Video vẫn có thể vào hộp thư TikTok.");
+  assert.equal(resendQuestion({ status: "FAILED", publication_state: "NOT_POSTED" }, "TikTok").message, "Video có thể đã được đăng trong app TikTok. Gửi lại?");
+  assert.equal(resendQuestion({ status: "FAILED", publication_state: "NOT_CONFIRMED" }, "TikTok").message, "Bài có thể đã lên TikTok. Đăng lại?");
+  const inInbox = { status: "FAILED", publication_state: "NOT_POSTED" };
+  assert.equal(clickResult(inInbox, "TikTok", false), "TikTok vẫn chưa xác nhận.", "still in the inbox, or no answer at all");
+  assert.equal(clickResult(inInbox, "TikTok", true), "Chưa gửi lại được.");
+  assert.equal(clickResult({ status: "AWAITING_PLATFORM", publication_state: "HANDED_OVER" }, "TikTok", true), "", "it says so itself");
   assert.equal(error("outcome unknown: not confirmed: YouTube không đọc được tệp này (videos.insert 400 invalidVideo)", "NOT_CONFIRMED"), "YouTube không đọc được tệp này (videos.insert 400 invalidVideo)");
   assert.equal(error("outcome unknown: not confirmed within 24 hours"), "YouTube chưa xác nhận sau 24 giờ.", "a cancelled post keeps the sentence without the state");
 }
@@ -323,6 +347,7 @@ console.log("PASS: names, links, log lines and results of connecting for each pl
 
   assert.deepEqual(plain(optionSections(["FACEBOOK"], {})), []);
   assert.deepEqual(plain(optionSections(["FACEBOOK", "YOUTUBE"], {})), ["YOUTUBE"]);
+  assert.deepEqual(plain(optionSections(["TIKTOK", "FACEBOOK"], {})), ["TIKTOK"], "nothing to choose, but the text goes nowhere");
   assert.deepEqual(plain(optionSections([], { YOUTUBE: { title: "a" } })), ["YOUTUBE"], "a draft without a channel shows the options it has");
   assert.deepEqual(plain(optionSections([], { YOUTUBE: {} })), ["YOUTUBE"], "the section stays while its last value is being replaced");
 
@@ -428,6 +453,12 @@ console.log("PASS: names, links, log lines and results of connecting for each pl
   assert.deepEqual(problems({ media_urls: null }), ["YouTube cần đúng một video"]);
   assert.deepEqual(problems({ media_type: "LINK", media_urls: [] }), ["YouTube cần đúng một video", "YouTube không nhận link riêng, hãy để link trong nội dung"]);
   assert.deepEqual(problems({}, true), ["YouTube không nhận bình luận tự động"]);
+  const onTikTok = (change, comments) => plain(platformProblems(["TIKTOK"], { content: "", media_type: "VIDEO", media_urls: ["a.mp4"], ...change }, comments));
+  assert.deepEqual(onTikTok({}), [], "no options, no text");
+  assert.deepEqual(onTikTok({ content: "<".repeat(9000), media_type: "REEL" }), [], "the text is not sent");
+  for (const urls of [["a.mp4", "b.mp4"], ["a.png"], []]) assert.deepEqual(onTikTok({ media_urls: urls }), ["TikTok cần đúng một video"]);
+  assert.deepEqual(onTikTok({ media_type: "LINK", media_urls: [] }, true), ["TikTok cần đúng một video", "TikTok không nhận link", "TikTok không nhận bình luận tự động"]);
+  assert.deepEqual(plain(platformProblems(["TIKTOK", "YOUTUBE"], { content: "", media_type: "IMAGE", media_urls: ["a.jpg"], platform_options: { YOUTUBE: own } })), ["YouTube cần đúng một video", "TikTok cần đúng một video"], "each platform for itself");
 
   assert.deepEqual(plain(optionProblems({ YOUTUBE: { title: "a > b" + "c".repeat(100) } })), ["Tiêu đề YouTube dài quá 100 ký tự", "Tiêu đề YouTube có ký tự < hoặc >"], "not even a draft can have it");
   for (const unfinished of [undefined, {}, { YOUTUBE: {} }, { YOUTUBE: { title: "a".repeat(100) } }]) assert.deepEqual(plain(optionProblems(unfinished)), [], "a draft may be unfinished");
@@ -440,7 +471,8 @@ console.log("PASS: names, links, log lines and results of connecting for each pl
     assert.deepEqual(plain(await readDraft(["FACEBOOK", "YOUTUBE"], "a", drafted({}))), { draft: { id: "a", ...video }, missing: [] });
     assert.deepEqual(plain((await readDraft(["YOUTUBE"], "a", drafted({ comments: [{ content: "Link" }] }))).missing), ["YouTube không nhận bình luận tự động"], "no list tells the comments");
     assert.deepEqual(plain((await readDraft(["YOUTUBE"], "a", drafted({ comments: [], platform_options: {} }))).missing), ["Chưa có tiêu đề YouTube", "Chưa chọn chế độ hiển thị YouTube", "Chưa chọn video có dành cho trẻ em không"]);
-    assert.deepEqual(reads, ["a", "a", "a"]);
+    assert.deepEqual(plain((await readDraft(["TIKTOK"], "a", drafted({ comments: [{ content: "Link" }] }))).missing), ["TikTok không nhận bình luận tự động"]);
+    assert.deepEqual(reads, ["a", "a", "a", "a"]);
   })().catch(error => { console.error(error); process.exitCode = 1; });
 
   const lines = (platform, options) => optionLines(platform, options).map(line => `${line.label}: ${line.value}`);
@@ -451,7 +483,10 @@ console.log("PASS: names, links, log lines and results of connecting for each pl
   for (const { value, label } of youtubePrivacies) assert.equal(lines("YOUTUBE", { YOUTUBE: { privacy: value } })[1], `Chế độ hiển thị: ${label}`, "and of the approver");
   assert.deepEqual(plain(lines("FACEBOOK", stored)), []);
   assert.deepEqual(plain(lines(undefined, undefined)), []);
-  assert.deepEqual(plain(lines("TIKTOK", stored)), ["mode: inbox"]);
+  for (const options of [stored, {}, undefined]) assert.deepEqual(plain(lines("TIKTOK", options)), ["Cách đăng: Gửi vào hộp thư TikTok", "Nội dung: Không gửi sang TikTok"]);
+  assert.deepEqual(plain(lines("TIKTOK", { TIKTOK: { mode: "inbox", privacy: "SELF_ONLY" } })), ["Cách đăng: Gửi vào hộp thư TikTok", "Nội dung: Không gửi sang TikTok", "privacy: SELF_ONLY"]);
+  assert.deepEqual(plain(lines("TIKTOK", { TIKTOK: { mode: "direct", privacy: "SELF_ONLY" } })), ["mode: direct", "privacy: SELF_ONLY"], "nothing is said about a way this studio does not know");
+  assert.deepEqual(plain(lines("LINKEDIN", { LINKEDIN: { title: "a", tags: [1] } })), ["title: a", "tags: [1]"]);
 
   assert.equal(postName({ title: " Tên ", content: "Nội dung", media_type: "NONE" }), "Tên");
   assert.equal(postName({ content: "Nội dung", media_type: "VIDEO", platform_options: { YOUTUBE: own } }), "Nội dung");

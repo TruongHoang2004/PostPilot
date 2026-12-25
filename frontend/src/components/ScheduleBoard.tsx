@@ -4,7 +4,7 @@ import { CSSProperties, DragEvent, KeyboardEvent, MouseEvent, useCallback, useEf
 import { Clock, Copy, ExternalLink, FileText, Link2, Pencil, Trash2, Undo2 } from "lucide-react";
 import { Channel, LibraryItem, MediaType, PlatformOptions, Post } from "@/lib/types";
 import { api } from "@/lib/api";
-import { boardHours, boardTime, canUnschedule, dateFromKey, formatDateTimeShort, formatTime, fromLocalInputValue, groupPostsByDay, isCancellable, isEditable, localDateKey, mediaLabels, monthGrid, postDate, postStateLabel, postStateLine, postTone, sameMonth, toLocalInputValue, weekDays, weekdayShort } from "@/lib/schedule";
+import { boardHours, boardTime, cancelNote, canUnschedule, dateFromKey, formatDateTimeShort, formatTime, fromLocalInputValue, groupPostsByDay, isCancellable, isEditable, localDateKey, mediaLabels, monthGrid, postDate, postStateLabel, postStateLine, postTone, sameMonth, toLocalInputValue, weekDays, weekdayShort } from "@/lib/schedule";
 import { channelLabel, platformName } from "@/lib/platforms";
 import { platformsOf, postName, readDraft } from "@/lib/options";
 import { loadSchedulePrefs } from "@/lib/preferences";
@@ -235,7 +235,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
     const post = ref.kind === "post" ? visible.find(p => p.id === ref.id) : undefined;
     if (!item) return;
     if (post && !isCancellable(post)) { refuse(`Bài “${postStateLabel(post)}” không xoá được từ lịch.`); return; }
-    if (!await confirm({ title: "Xoá bài", message: `Xoá “${postName(item).slice(0, 60)}”? ${post?.publication_unconfirmed ? `Bài có thể đã lên ${platformName(post.platform)}, xoá ở đây không gỡ bài đó.` : "Các bản sao khác không bị ảnh hưởng."}`, confirmText: "Xoá", variant: "danger" })) return;
+    if (!await confirm({ title: "Xoá bài", message: `Xoá “${postName(item).slice(0, 60)}”? ${post && cancelNote(post, platformName(post.platform), "xoá") || "Các bản sao khác không bị ảnh hưởng."}`, confirmText: "Xoá", variant: "danger" })) return;
     void run("Đã xoá.", async () => {
       if (!post) return api.deleteLibraryItem(ref.id);
       await api.cancelPost(post.id);

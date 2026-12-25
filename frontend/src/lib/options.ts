@@ -12,8 +12,8 @@ export const youtubePrivacies: { value: YouTubePrivacy; label: string }[] = [
 export const youtubeLimits = { title: 100, text: 5000 };
 export const syntheticLabel = "Có cảnh giống thật do AI tạo hoặc đã chỉnh sửa";
 
-/** Platforms that ask for more than a text and files. */
-const withForm: PlatformType[] = ["YOUTUBE"];
+/** Platforms that ask for more than a text and files, or do something else with them. */
+const withForm: PlatformType[] = ["YOUTUBE", "TIKTOK"];
 
 /** A title as the server stores it: one line, no spaces at its ends. */
 export const cleanLine = (text: string): string => text.replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
@@ -71,7 +71,19 @@ interface PlatformDraft { content: string; media_type: MediaType; media_urls?: s
 
 /** Everything the platforms of a post would refuse, all at once. The server checks it again. */
 export function platformProblems(platforms: PlatformType[], draft: PlatformDraft, withComments = false): string[] {
-  if (!platforms.includes("YOUTUBE")) return [];
+  return [...(platforms.includes("YOUTUBE") ? youtubeProblems(draft, withComments) : []), ...(platforms.includes("TIKTOK") ? tiktokProblems(draft, withComments) : [])];
+}
+const oneVideo = (draft: PlatformDraft): boolean => ["VIDEO", "REEL"].includes(draft.media_type) && draft.media_urls?.length === 1 && !isImageUrl(draft.media_urls[0]);
+
+function tiktokProblems(draft: PlatformDraft, withComments: boolean): string[] {
+  return wrong([
+    [!oneVideo(draft), "TikTok cần đúng một video"],
+    [draft.media_type === "LINK", "TikTok không nhận link"],
+    [withComments, "TikTok không nhận bình luận tự động"],
+  ]);
+}
+
+function youtubeProblems(draft: PlatformDraft, withComments: boolean): string[] {
   const own = youtubeOptions(draft.platform_options);
   const text = draft.content.trim();
   return [...wrong([[!cleanLine(own.title || ""), "Chưa có tiêu đề YouTube"]]), ...optionProblems(draft.platform_options), ...wrong([
@@ -79,7 +91,7 @@ export function platformProblems(platforms: PlatformType[], draft: PlatformDraft
     [own.made_for_kids === undefined, "Chưa chọn video có dành cho trẻ em không"],
     [textBytes(text) > youtubeLimits.text, `Phần mô tả YouTube dài quá ${youtubeLimits.text} byte`],
     [/[<>]/.test(text), "Phần mô tả YouTube có ký tự < hoặc >"],
-    [!["VIDEO", "REEL"].includes(draft.media_type) || draft.media_urls?.length !== 1 || isImageUrl(draft.media_urls[0]), "YouTube cần đúng một video"],
+    [!oneVideo(draft), "YouTube cần đúng một video"],
     [draft.media_type === "LINK", "YouTube không nhận link riêng, hãy để link trong nội dung"],
     [withComments, "YouTube không nhận bình luận tự động"],
   ])];
@@ -97,12 +109,17 @@ export async function readDraft(platforms: PlatformType[], id: string, read: (id
 
 export interface OptionLine { label: string; value: string }
 const yesNo = (value: unknown): string => value === true ? "Có" : value === false ? "Không" : "—";
-/** Options as an approver reads them. What this studio does not know is shown as it is. */
+const raw = (fields: Record<string, unknown>): OptionLine[] => Object.entries(fields).filter(([, value]) => value !== undefined)
+  .map(([label, value]) => ({ label, value: typeof value === "string" ? value : JSON.stringify(value) }));
+/** Options as an approver reads them, and what becomes of the text. What this studio does not know is shown as it is. */
 export function optionLines(platform: PlatformType | undefined, options?: PlatformOptions): OptionLine[] {
-  const { title, privacy, made_for_kids, synthetic_media, ...rest } = (options?.[platform || "FACEBOOK"] || {}) as Record<string, unknown>;
-  const raw = (fields: Record<string, unknown>) => Object.entries(fields).filter(([, value]) => value !== undefined)
-    .map(([label, value]) => ({ label, value: typeof value === "string" ? value : JSON.stringify(value) }));
-  if (platform !== "YOUTUBE") return raw({ title, privacy, made_for_kids, synthetic_media, ...rest });
+  const own = (options?.[platform || "FACEBOOK"] || {}) as Record<string, unknown>;
+  if (platform === "TIKTOK") {
+    const { mode = "inbox", ...rest } = own;
+    return mode === "inbox" ? [{ label: "Cách đăng", value: "Gửi vào hộp thư TikTok" }, { label: "Nội dung", value: "Không gửi sang TikTok" }, ...raw(rest)] : raw({ mode, ...rest });
+  }
+  if (platform !== "YOUTUBE") return raw(own);
+  const { title, privacy, made_for_kids, synthetic_media, ...rest } = own;
   return [
     { label: "Tiêu đề YouTube", value: String(title || "—") },
     { label: "Chế độ hiển thị", value: youtubePrivacies.find(p => p.value === privacy)?.label || String(privacy || "—") },

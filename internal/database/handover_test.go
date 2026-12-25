@@ -77,13 +77,13 @@ func TestHandedOverOnceForEveryPublication(t *testing.T) {
 		w := newWorld(t)
 		post := w.waiting(nil)
 		again := domain.PublishHandle{"publish_id": "secret-1-again"}
-		w.site.publish = inTurn(handedOver, saving(again, handedOver), handedOver)
-		for range 3 {
+		w.site.publish = inTurn(handedOver, saving(again, handedOver), saving(domain.PublishHandle{}, handedOver), handedOver)
+		for range 4 {
 			w.poll(w.healthy())
 			w.wantState(post.ID, domain.PublicationHandedOver, noticeHandedOver)
 			w.age(time.Hour)
 		}
-		if got := w.site.requests[2].Handle; !maps.Equal(got, again) {
+		if got := w.site.requests[3].Handle; !maps.Equal(got, again) { // an adapter cannot give a publication up by saving nothing
 			t.Fatalf("the adapter gets %v", got)
 		}
 		// Another publication of the same post is announced again.

@@ -134,7 +134,8 @@ export interface Post {
   platform_options?: PlatformOptions;
   status: PostStatus;
   publication_unconfirmed?: boolean; // the post may be public although PostPilot could not confirm it
-  publication_state?: 'NOT_CONFIRMED'; // waiting does not help any more: ask the platform again, or send the post again
+  /** HANDED_OVER: the owner of the account has to post it in the app. The others: waiting does not help any more, so ask the platform again, or send the post again. */
+  publication_state?: 'NOT_CONFIRMED' | 'HANDED_OVER' | 'NOT_POSTED';
   waiting_until?: string;           // its platform takes no further post before; PostPilot tries again then
   scheduled_at: string;
   published_at?: string;

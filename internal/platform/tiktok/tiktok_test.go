@@ -136,6 +136,7 @@ func TestConnect(t *testing.T) {
 	}{
 		"code used up":              {code: "another", want: refused},
 		"code used up, HTTP 200":    {code: "another", change: (*tiktoktest.Server).Quiet, want: refused},
+		"refused, with a token":     {change: on("TOKEN", &fault{Status: 200, Body: `{"error":"invalid_request","access_token":"a","refresh_token":"r","scope":"user.info.basic,video.upload"}`}), want: refused},
 		"videos not allowed":        {change: func(s *tiktoktest.Server) { s.Grant("user.info.basic") }, want: incomplete},
 		"the account's name denied": {change: func(s *tiktoktest.Server) { s.Grant("video.upload") }, want: incomplete},
 		"nothing that lasts":        {change: on("TOKEN", &fault{Status: 200, Body: `{"access_token":"a","scope":"user.info.basic,video.upload"}`}), want: "TikTok chưa cấp quyền lâu dài. Kết nối lại."},

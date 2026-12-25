@@ -12,7 +12,7 @@ import { PostCommentList, toCommentViews } from "./PostCommentList";
 import { PostStatusBadge } from "./PostStatusBadge";
 import { PlatformOptionList } from "./PlatformOptionsFields";
 import { useDialog } from "@/context/DialogContext";
-import { AUTHOR_ROLES, clickResult, formatDayLong, formatTime, formatTimeAndDay, isActiveStatus, isEditable, isWaiting, lastError, mediaLabels, nextTryText, postStateLabel, SendAction, sendActions, showsError, willDeleteAfterPublish } from "@/lib/schedule";
+import { AUTHOR_ROLES, cancelNote, clickResult, formatDayLong, formatTime, formatTimeAndDay, isActiveStatus, isCancellable, isEditable, isWaiting, lastError, mediaLabels, nextTryText, postStateLabel, resendQuestion, SendAction, sendActions, showsError, willDeleteAfterPublish } from "@/lib/schedule";
 import { channelLabel, freshFile, platformName, publicLink, stepFailed } from "@/lib/platforms";
 
 interface PostDetailModalProps {
@@ -86,12 +86,8 @@ export function PostDetailModal({ postId, channels, refreshToken, onClose, onRef
     if (!post) return;
     const isRetry = question === "retry";
     const platform = platformName(post.platform);
-    const ok = !question || await confirm(question === "resend" ? {
-      title: "Đăng lại",
-      message: `Bài có thể đã lên ${platform}. Đăng lại?`,
-      confirmText: "Đăng lại",
-      variant: "warning",
-    } : {
+    const again = resendQuestion(post, platform);
+    const ok = !question || await confirm(question === "resend" ? { ...again, confirmText: again.title, variant: "warning" } : {
       title: isRetry ? "Thử lại đăng bài" : "Xác nhận phát sóng ngay",
       message: isRetry
         ? (sync ? `Hệ thống sẽ đăng lại bài viết này lên ${platform} ngay bây giờ. Tiếp tục?` : "Bài viết sẽ được đưa lại vào hàng đợi để đăng. Tiếp tục?")
@@ -153,9 +149,10 @@ export function PostDetailModal({ postId, channels, refreshToken, onClose, onRef
 
   const handleCancel = async () => {
     if (!post) return;
+    const note = cancelNote(post, platformName(post.platform), "hủy");
     const ok = await confirm({
       title: "Hủy bài viết",
-      message: post.publication_unconfirmed ? `Bài có thể đã lên ${platformName(post.platform)}, hủy ở đây không gỡ bài đó. Hủy bài?` : "Bạn có chắc chắn muốn hủy bài viết này không? Bài sẽ không được đăng theo lịch này.",
+      message: note ? `${note} Hủy bài?` : "Bạn có chắc chắn muốn hủy bài viết này không? Bài sẽ không được đăng theo lịch này.",
       confirmText: "Hủy bài viết",
       variant: "danger",
     });
@@ -182,7 +179,7 @@ export function PostDetailModal({ postId, channels, refreshToken, onClose, onRef
   const canPublish = canManageOrg || ["MANAGER", "APPROVER"].includes(role || "");
   const actions = post && canPublish ? sendActions(post) : [];
   const editable = post && (isEditable(post) || post.status === "REJECTED");
-  const cancellable = post && ["SCHEDULED", "FAILED"].includes(post.status);
+  const cancellable = post && ["SCHEDULED", "FAILED", "AWAITING_PLATFORM"].includes(post.status) && isCancellable(post);
   const mediaUrls = (post?.media_urls || []).map(url => freshFile(post?.platform, url, visit));
   const comments = toCommentViews(post?.comments);
   const pageName = post?.channel_name || "Kênh";

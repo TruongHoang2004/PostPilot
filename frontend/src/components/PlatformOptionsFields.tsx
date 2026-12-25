@@ -11,9 +11,19 @@ interface PlatformOptionsFieldsProps {
   content: string;                                 // the text of the post, which is YouTube's description
 }
 
-/** What only one platform asks for. Nothing is preset: who may see a video and whom it is made for is for its author to say. */
-export function PlatformOptionsFields({ idPrefix, platforms, options, onChange, content }: PlatformOptionsFieldsProps) {
-  if (!platforms.includes("YOUTUBE")) return null;
+/** What only one platform asks for, or does with a post. */
+export function PlatformOptionsFields({ platforms, ...form }: PlatformOptionsFieldsProps) {
+  return <>
+    {platforms.includes("YOUTUBE") && <YouTubeFields {...form} />}
+    {platforms.includes("TIKTOK") && <section className="composer-section option-fields" aria-labelledby={`${form.idPrefix}-tiktok`}>
+      <h3 id={`${form.idPrefix}-tiktok`}>TikTok</h3>
+      <PlatformOptionList platform="TIKTOK" options={form.options} />
+    </section>}
+  </>;
+}
+
+/** Nothing is preset: who may see a video and whom it is made for is for its author to say. */
+function YouTubeFields({ idPrefix, options, onChange, content }: Omit<PlatformOptionsFieldsProps, "platforms">) {
   const { title = "", privacy, made_for_kids, synthetic_media } = youtubeOptions(options);
   const set = (change: Record<string, unknown>) => onChange(withOptions(options, "YOUTUBE", change));
   const id = `${idPrefix}-youtube`;
