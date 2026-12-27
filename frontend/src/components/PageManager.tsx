@@ -6,7 +6,7 @@ import { Channel, ChannelConnection, VerifyTokenResponse } from "@/lib/types";
 import { api } from "@/lib/api";
 import { formatDate, matchesSearch } from "@/lib/utils";
 import { tokenStatus } from "@/lib/pages";
-import { accessLeft, channelLabel, checkResult, hasStatistics, platformName, removeChannel } from "@/lib/platforms";
+import { accessLeft, channelLabel, checkResult, hasStatistics, platformName, removeChannel, stays } from "@/lib/platforms";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
 import { usePlatformConnect } from "./AddPageDialog";
@@ -54,7 +54,7 @@ export function PageManager({ channels, loading, onRefresh, onAdd, onOpenHealth 
     finally { setBusy(null); }
   };
   const remove = async (ch: Channel) => {
-    const ok = await confirm({ title: "Xoá kênh", message: `Ngắt kết nối và xoá “${channelLabel(ch, channels)}” khỏi PostPilot? Tất cả bài viết và lịch hẹn của kênh này trong PostPilot sẽ bị xoá theo.`, confirmText: "Xoá kênh", variant: "danger" });
+    const ok = await confirm({ title: "Xoá kênh", message: `Ngắt kết nối và xoá “${channelLabel(ch, channels)}” khỏi PostPilot? Tất cả bài viết và lịch hẹn của kênh này trong PostPilot sẽ bị xoá theo.${stays(ch.platform)}`, confirmText: "Xoá kênh", variant: "danger" });
     if (!ok) return;
     setBusy({ id: ch.id, action: "delete" });
     try {

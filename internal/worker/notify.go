@@ -102,7 +102,7 @@ func (p *Processor) notifyUnknown(ctx context.Context, post *domain.Post, channe
 // was approved.
 func (p *Processor) notifyHandedOver(ctx context.Context, post *domain.Post, channel domain.Channel, exchanged bool) error {
 	desc := p.wording(channel)
-	lines := []string{"📥 Đã gửi vào hộp thư " + desc.DisplayName + " · " + channel.Name, "Mở app " + desc.DisplayName + " để đăng"}
+	lines := []string{"📥 Đã gửi vào hộp thư " + desc.DisplayName + " · " + channel.Name, "Mở thông báo trong app " + desc.DisplayName + " để đăng"}
 	if exchanged {
 		lines = append(lines, "⚠️ Tệp bị thay sau khi duyệt, xem lại video trước khi đăng")
 	}

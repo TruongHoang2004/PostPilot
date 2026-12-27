@@ -156,7 +156,7 @@ Trên k3s, API và worker cùng đọc secret `postpilot-env`. Thêm biến: ch�
 2. Bật *YouTube Data API v3*.
 3. OAuth consent screen: loại *External*, scope `youtube.upload` và `youtube.readonly`, link tới trang Quyền riêng tư và Điều khoản. **Publish app** ("In production") trước khi kết nối kênh đầu tiên: ở "Testing" mọi kết nối hết hạn sau 7 ngày.
 4. Tạo OAuth client loại *Web application* với redirect URI ở bảng trên.
-5. Đưa các điều khoản ở mục *Trước khi xin xác minh* bên dưới lên ba trang pháp lý và trang đăng nhập, ít nhất 7 ngày trước bước 7. Từ bước 7, mọi workspace đều kết nối được kênh YouTube; một phiên đăng nhập dài 7 ngày, nên tới lúc đó ai cũng đã thấy câu đồng ý.
+5. Đợi đủ 7 ngày kể từ khi ba trang pháp lý và trang đăng nhập có điều khoản cho YouTube trên production, rồi mới làm bước 7. Từ bước 7, mọi workspace đều kết nối được kênh YouTube; một phiên đăng nhập dài 7 ngày, nên tới lúc đó ai cũng đã thấy câu đồng ý.
 6. Nếu chưa từng bật TikTok: xoá các quyền đã cấp cho ứng dụng MCP, bằng lệnh bên dưới.
 7. Điền biến môi trường rồi khởi động lại API và worker.
 
@@ -185,12 +185,12 @@ Cả project có 100 lượt tải lên mỗi ngày, tính cả lượt bị t�
 * **Lý do** cần từng scope, và vì sao scope hẹp hơn không đủ.
 * **Video minh hoạ**, để *Không công khai* trên YouTube: trang đồng ý của Google bằng tiếng Anh, thanh địa chỉ có client ID, rồi kết nối kênh và đăng một video.
 
-Ba trang pháp lý của studio mới chỉ nói về Facebook. Developer Policies yêu cầu thêm:
+Ba trang pháp lý và trang đăng nhập đã có những điều Developer Policies yêu cầu. Khi sửa các trang này, giữ đủ:
 
 * **Trang đăng nhập**: người dùng đồng ý với Điều khoản và Quyền riêng tư trước khi dùng PostPilot.
 * **Quyền riêng tư**: PostPilot dùng YouTube API Services; link tới [Chính sách quyền riêng tư của Google](http://www.google.com/policies/privacy); dữ liệu YouTube nào được lưu (mã và tên kênh, mã và trạng thái video, token đã mã hoá), để làm gì và đưa cho ai; trình duyệt lưu gì; cách gỡ quyền ở [trang bảo mật của Google](https://security.google.com/settings/security/permissions).
 * **Điều khoản**: dùng PostPilot là đồng ý với [điều khoản của YouTube](https://www.youtube.com/t/terms).
-* **Xoá dữ liệu**: xong trong 7 ngày kể từ khi người dùng yêu cầu.
+* **Xoá dữ liệu**: xong trong 7 ngày kể từ khi người dùng yêu cầu. Cách làm ở mục *Yêu cầu xoá dữ liệu*.
 
 Người dùng gỡ quyền ở phía Google thì kênh thành *Hết hạn* ở lượt kiểm tra token kế tiếp (mỗi 12 giờ). Không kết nối lại thì xoá kênh trong 30 ngày.
 
@@ -243,7 +243,7 @@ TikTok phải duyệt ứng dụng thì mọi người mới dùng được. [Ti
 2. Xin hai scope `user.info.basic` và `video.upload`.
 3. Khai redirect URI ở bảng trên: phải là `https`, không có tham số.
 4. Xác minh tên miền của `R2_PUBLIC_BASE_URL`, vì TikTok tự tải video từ đó. Phải là tên miền riêng, không dùng được `r2.dev`, và không được chuyển hướng. Xác minh `hexta.org` bằng DNS thì mọi tên miền con cũng được tính, kể cả trang web và các trang pháp lý mà TikTok cũng đòi xác minh. Cache trước tên miền này phải phân biệt tham số của địa chỉ (`x-start`, `x-visit`), như mặc định của Cloudflare; nếu không, người duyệt và TikTok có thể nhận bản cũ của một tệp đã tải lên lại.
-5. Đưa điều khoản về TikTok lên ba trang pháp lý, cũng ít nhất 7 ngày trước bước 7: dữ liệu TikTok nào được lưu và để làm gì, cách gỡ quyền trong app TikTok, và video chờ trong hộp thư cho tới khi chủ tài khoản tự đăng.
+5. Đợi đủ 7 ngày như với YouTube. Ba trang pháp lý đã nói về TikTok; khi sửa thì giữ đủ: dữ liệu TikTok nào được lưu và để làm gì, cách gỡ quyền trong app TikTok, và video chờ trong hộp thư cho tới khi chủ tài khoản tự đăng.
 6. Nếu chưa từng bật YouTube: xoá các quyền đã cấp cho ứng dụng MCP, bằng lệnh ở phần YouTube.
 7. Tạo Sandbox, thêm các tài khoản thử. Điền key hiện ở trang Sandbox vào biến môi trường rồi khởi động lại API và worker.
 8. Quay video minh hoạ trên đúng tên miền đã khai: kết nối tài khoản, gửi một video, mở nó trong hộp thư TikTok. Tối đa 5 video, mỗi video 50 MB. Gửi ứng dụng đi duyệt.
@@ -278,8 +278,244 @@ Làm một lần sau khi bật, với một tài khoản thử:
 4. Gửi một video khác rồi huỷ bài trong PostPilot: trạng thái là *Đã hủy* và không có thêm tin nào.
 5. Gửi sáu video trong một ngày mà không đăng: bài thứ sáu phải *Tạm hoãn* với lý do *đã có 5 video chờ đăng*.
 6. Để qua 2 giờ rồi gửi thêm một video: token cũ đã hết hạn, bài vẫn phải đi.
-7. Xoá tài khoản trong PostPilot: PostPilot phải biến mất khỏi danh sách ứng dụng được cấp quyền trong app TikTok.
-8. Nếu chưa làm với YouTube: bước 10 ở phần YouTube, với một bài TikTok.
+7. Kết nối lại, rồi gỡ quyền của PostPilot trong app TikTok: ở lượt kiểm tra token kế tiếp (mỗi 12 giờ), tài khoản phải thành *Hết hạn*. Phần "Yêu cầu xoá dữ liệu" dựa vào điều này.
+8. Kết nối lại, rồi xoá tài khoản trong PostPilot: PostPilot phải biến mất khỏi danh sách ứng dụng được cấp quyền trong app TikTok.
+9. Nếu chưa làm với YouTube: bước 10 ở phần YouTube, với một bài TikTok.
+
+## Yêu cầu xoá dữ liệu
+
+Các trang pháp lý hứa: dữ liệu YouTube được xoá trong 7 ngày kể từ khi có người yêu cầu, và trong 30 ngày kể từ khi chủ kênh gỡ quyền ở phía Google mà không kết nối lại. PostPilot không tự làm việc này. Mỗi tuần, tìm các kênh đã mất quyền và email chủ workspace:
+
+```sql
+SELECT c.id, o.name AS workspace, c.updated_at, string_agg(u.email, ', ') AS owners
+FROM channels c JOIN organizations o ON o.id = c.organization_id
+LEFT JOIN organization_members m ON m.organization_id = o.id AND m.org_role = 'OWNER' LEFT JOIN users u ON u.id = m.user_id
+WHERE c.platform = 'YOUTUBE' AND c.token_status = 'EXPIRED' GROUP BY c.id, o.name ORDER BY c.updated_at;
+```
+
+`updated_at` là lúc kênh mất quyền. Nhắc họ trước khi xoá, vì bài và lịch sử đăng mất theo kênh. Câu này không lấy tên kênh vì đó là dữ liệu từ YouTube; chủ workspace thấy kênh nào hết hạn trong mục Kênh.
+
+### Trước khi làm
+
+Mỗi yêu cầu một phiên `psql` mới. Làm trọn mục *Một kênh* trong phiên đó, vì bước sau dùng lại kết quả của bước trước; phải chờ ai thì hôm sau nhập lại các giá trị rồi làm tiếp.
+
+```bash
+docker exec -it shared-postgres psql -U fbposter -d fb_autoposter
+```
+
+* Tên kênh, email và địa chỉ tệp do người lạ viết, và có thể chứa cả một câu lệnh SQL. Đừng viết chúng vào câu SQL. Nhập bằng `\prompt`, từng lệnh một; psql tự thêm dấu nháy ở chỗ `:'...'`. Giá trị lấy từ thư thì gõ tay, đừng dán: `\prompt` chỉ nhận dòng đầu, các dòng sau chạy như lệnh.
+* Trước mỗi `DELETE` hay `UPDATE`, gõ `BEGIN;`. Số dòng đúng như mong đợi thì `COMMIT;`, không thì `ROLLBACK;`.
+
+### Kiểm tra người yêu cầu
+
+Ai cũng giả được địa chỉ người gửi của một email. Chưa có bằng chứng dưới đây thì đừng xoá gì.
+
+* Trả lời rằng đã nhận, và khi nào xong.
+* Gửi một mã ngẫu nhiên trong một thư mới, đến địa chỉ lấy từ database, và nói rõ sẽ xoá gì. Đừng bấm *Trả lời*: thư có thể đi đến một địa chỉ khác (`Reply-To`). Chỉ xoá khi thư trả lời có đúng mã.
+* Xong thì báo kết quả qua email. Bản sao lưu, tin nhắn Telegram, log của `api` và `worker` còn tên kênh hay tên người đó thì xoá, hoặc nói sẽ giữ đến khi nào. Log mất khi pod được thay, lúc không có bài nào đang đăng: `kubectl -n postpilot rollout restart deployment/api deployment/worker`.
+
+**Xoá kênh.** Tìm kênh theo mã, hoặc theo một phần của tên. Kênh YouTube chỉ tìm được theo mã ([chỗ xem mã](https://support.google.com/youtube/answer/3250431)):
+
+```sql
+\prompt 'Mã hoặc tên kênh: ' tim
+```
+```sql
+SELECT c.id, o.name AS workspace, c.platform, c.external_id, c.name, c.token_status, c.updated_at, c.refresh_token_expires_at, m.org_role, u.email
+FROM channels c JOIN organizations o ON o.id = c.organization_id
+LEFT JOIN organization_members m ON m.organization_id = o.id AND m.org_role IN ('OWNER', 'ADMIN') LEFT JOIN users u ON u.id = m.user_id
+WHERE :'tim' <> '' AND (c.external_id = :'tim' OR (c.platform <> 'YOUTUBE' AND position(lower(:'tim') IN lower(c.name)) > 0)) ORDER BY c.id;
+```
+
+Nhiều kênh có thể trùng tên. Chỉ gửi mã cho kênh mà người yêu cầu nói tới; chưa rõ là kênh nào thì hỏi lại, và đừng kể các dòng tìm được. Mỗi kênh một mã riêng, trong một thư riêng.
+
+Không có dòng nào thì gõ lại mã, vì chữ hoa và chữ thường khác nhau. Chỉ coi là kênh đã được xoá khi OWNER xác nhận mục Kênh không còn kênh đó; khi ấy làm mục *Phần còn lại của workspace*.
+
+Người yêu cầu không ở trong workspace, workspace không trả lời, hoặc dòng đó không có địa chỉ nào, thì họ phải chứng minh mình quản lý đúng kênh ở dòng đó:
+
+* YouTube, Facebook: họ ghi một từ bạn chọn vào phần mô tả của kênh. Mở kênh bằng `external_id` ở dòng đó (`youtube.com/channel/<mã>`, `facebook.com/<mã>`), đừng mở bằng link họ gửi.
+* TikTok: PostPilot chỉ biết tên hiển thị. Nhờ họ gỡ quyền của PostPilot trong app TikTok, rồi hai ngày sau chạy lại câu trên. Chỉ xoá khi `token_status` ở dòng đó đã đổi từ `ACTIVE` sang `EXPIRED`, `updated_at` nằm trong hai ngày đó, và `refresh_token_expires_at` chưa tới (tới hạn thì kênh tự mất quyền). Đừng dựa vào tin Telegram, vì tin chỉ có tên kênh.
+* TikTok, kênh đã `EXPIRED` từ trước: hỏi họ gỡ quyền ngày nào. Chỉ xoá khi ngày đó khớp `updated_at`, và workspace đã được báo mà không phản đối trong 7 ngày.
+
+**Xoá tài khoản PostPilot.** Gửi mã đến chính địa chỉ của tài khoản đó.
+
+Họ không đọc được hộp thư đó nữa thì nhờ họ đăng nhập và tạo một workspace có tên `xoa-tai-khoan-<mã ngẫu nhiên>` (*Tạo workspace mới*), rồi tìm người đã tạo nó:
+
+```sql
+\prompt 'Tên workspace: ' ma
+```
+```sql
+SELECT u.email, u.full_name FROM organizations o JOIN organization_members m ON m.organization_id = o.id AND m.created_at = o.created_at
+JOIN users u ON u.id = m.user_id WHERE lower(o.name) = lower(:'ma');
+```
+
+Phải có đúng một dòng, và đúng là địa chỉ họ đã nêu. Đừng tìm theo OWNER, vì OWNER không nhất thiết là người đã tạo workspace. Báo cho địa chỉ đó, và chỉ xoá khi sau 5 ngày không có ai phản đối. Trong lúc chờ thì đừng làm gì khác theo yêu cầu đó, kể cả chuyển quyền OWNER.
+
+Địa chỉ họ nêu không có trong `users` thì hỏi lại: người chỉ kết nối kênh bằng Facebook vẫn có tài khoản với địa chỉ lúc đăng ký. Tài khoản tạo bằng cách đăng nhập với Facebook thì có thể mang địa chỉ `fb_<mã>@facebook.invalid`, nhưng trang đăng nhập không có nút đó, nên câu này thường ra 0. Khác 0 thì hỏi người phát triển trước khi làm tiếp:
+
+```sql
+SELECT count(*) FROM users WHERE email LIKE '%@facebook.invalid';
+```
+
+### Một kênh
+
+```sql
+\prompt 'Cột id của kênh: ' kenh
+```
+
+1. Ghi lại workspace và các tệp của kênh, gồm cả ảnh trong bình luận. Xoá kênh xong thì không còn gì cho biết tệp nào của kênh, nên chép lại kết quả phòng khi mất phiên. Tệp đã bị thay khi sửa bài thì chỉ còn tìm được theo workspace.
+   ```sql
+   DROP TABLE IF EXISTS pg_temp.tep;
+   CREATE TEMP TABLE tep AS SELECT a.id, a.storage_key, a.public_url FROM media_assets a
+   WHERE a.organization_id = (SELECT organization_id FROM channels WHERE id = :'kenh') AND (
+     EXISTS (SELECT 1 FROM posts p WHERE p.channel_id = :'kenh' AND p.media_urls ? a.public_url)
+     OR EXISTS (SELECT 1 FROM posts p JOIN post_comments c ON c.post_id = p.id JOIN comment_attachments t ON t.comment_id = c.id
+       WHERE p.channel_id = :'kenh' AND t.media_asset_id = a.id));
+   TABLE tep;
+   SELECT (SELECT organization_id FROM channels WHERE id::text = :'kenh') AS workspace \gset
+   ```
+2. Bạn không ở trong workspace của kênh thì tạm thêm mình vào:
+   ```sql
+   \prompt 'Email của bạn: ' toi
+   ```
+   ```sql
+   INSERT INTO organization_members (organization_id, user_id, org_role)
+   SELECT :'workspace'::uuid, id, 'ADMIN' FROM users WHERE email = lower(:'toi');
+   ```
+3. Xoá kênh trong studio. Đừng dùng `DELETE FROM channels`: quyền ở nền tảng không được gỡ, và mã, tên tài khoản vẫn còn trong `channel_connections`.
+   Người yêu cầu muốn xoá cả ghi chú khi duyệt bài thì chạy câu này trước khi xoá kênh, vì sau đó không tìm được nữa:
+   ```sql
+   DELETE FROM audit_logs WHERE action LIKE 'POST_REVIEW_%' AND entity_id IN (SELECT id::text FROM posts WHERE channel_id = :'kenh');
+   ```
+   Xoá kênh lúc còn bài đang đăng thì nhật ký ghi lại tên kênh, nên xoá dòng đó:
+   ```sql
+   DELETE FROM audit_logs WHERE action = 'CHANNEL_DELETE' AND entity_id = :'kenh';
+   ```
+4. Rút khỏi workspace, nếu đã thêm mình ở bước 2:
+   ```sql
+   DELETE FROM organization_members WHERE organization_id = :'workspace' AND user_id = (SELECT id FROM users WHERE email = lower(:'toi'));
+   ```
+5. Bỏ khỏi danh sách những tệp mà bài hay bản nháp khác còn dùng:
+   ```sql
+   DELETE FROM tep t WHERE EXISTS (SELECT 1 FROM posts WHERE media_urls ? t.public_url)
+     OR EXISTS (SELECT 1 FROM library_items WHERE media_urls ? t.public_url)
+     OR EXISTS (SELECT 1 FROM comment_attachments WHERE media_asset_id = t.id);
+   TABLE tep;
+   ```
+   Xoá các tệp còn lại trong kho R2 và trong cache của Cloudflare, rồi trong database:
+   ```sql
+   DELETE FROM media_assets WHERE id IN (SELECT id FROM tep);
+   ```
+6. Tìm tài khoản còn lại mà không có kênh nào. Dòng nào của người yêu cầu thì xoá theo `id`:
+   ```sql
+   SELECT id, platform, account_id, account_name FROM channel_connections c
+   WHERE organization_id = :'workspace' AND NOT EXISTS (SELECT 1 FROM channels WHERE connection_id = c.id);
+   ```
+
+### Phần còn lại của workspace
+
+Xoá kênh không đụng đến bản nháp, tên và kế hoạch của các lô bài, nhật ký thao tác và những tệp khác. Đó là của cả workspace, nên chỉ xoá khi OWNER muốn và đã trả lời đúng mã. Còn OWNER khác thì báo cho cả họ, và chỉ xoá khi sau 5 ngày không có ai phản đối. Người đã tự xoá kênh trong studio rồi mới viết thư thì cũng làm mục này.
+
+1. OWNER tự xoá bản nháp trong Kho nội dung, ở cả hai thẻ. Tìm workspace theo địa chỉ của OWNER (bước 1 của *Một tài khoản PostPilot*), rồi nhập id của nó:
+   ```sql
+   \prompt 'Id workspace: ' workspace
+   ```
+2. Lấy các tệp tải lên trước lúc nhận thư, rồi làm ngay bước 5 và 6 của *Một kênh*. Đừng để cách ra, vì tệp chưa dùng có thể vào một bài mới bất cứ lúc nào. Tệp tải lên sau đó thì ở lại, nên ghi rõ trong thư có mã.
+   ```sql
+   \prompt 'Lúc nhận thư (năm-tháng-ngày giờ:phút+07): ' ngay
+   ```
+   ```sql
+   DROP TABLE IF EXISTS pg_temp.tep;
+   CREATE TEMP TABLE tep AS SELECT id, storage_key, public_url FROM media_assets WHERE organization_id = :'workspace' AND created_at < :'ngay';
+   ```
+3. Xoá các lô không còn bài nào, và nhật ký:
+   ```sql
+   DELETE FROM post_batches b WHERE organization_id = :'workspace' AND NOT EXISTS (SELECT 1 FROM posts WHERE batch_id = b.id);
+   DELETE FROM audit_logs WHERE organization_id = :'workspace';
+   ```
+
+### Một tài khoản PostPilot
+
+Đừng chỉ xoá dòng trong `users`: workspace của người đó vẫn còn, không ai vào được nữa mà worker vẫn đăng bài của nó.
+
+```sql
+\prompt 'Email của tài khoản: ' email
+```
+
+1. Tìm các workspace mà người đó ở trong, hoặc đã rời đi nhưng còn kênh họ kết nối (`org_role` trống):
+   ```sql
+   SELECT o.id, o.name, m.org_role, (SELECT COUNT(*) FROM organization_members WHERE organization_id = o.id) AS members,
+     (SELECT string_agg(x.email, ', ') FROM organization_members y JOIN users x ON x.id = y.user_id WHERE y.organization_id = o.id AND y.org_role = 'OWNER') AS owners
+   FROM users u CROSS JOIN organizations o LEFT JOIN organization_members m ON m.organization_id = o.id AND m.user_id = u.id
+   WHERE u.email = lower(:'email') AND (m.id IS NOT NULL
+     OR EXISTS (SELECT 1 FROM channel_connections WHERE organization_id = o.id AND connected_by_user_id = u.id::text));
+   ```
+2. Workspace còn người khác thì giữ lại. Với từng workspace đó:
+   ```sql
+   \prompt 'Id workspace còn người khác: ' chung
+   ```
+   * Người đó là OWNER duy nhất thì chuyển quyền trước, cho thành viên mà họ chọn:
+     ```sql
+     \prompt 'Email người nhận quyền: ' nguoinhan
+     ```
+     ```sql
+     UPDATE organization_members SET org_role = 'OWNER' WHERE organization_id = :'chung'
+       AND user_id = (SELECT id FROM users WHERE email = lower(:'nguoinhan'));
+     ```
+   * Tên workspace có tên người đó thì đổi:
+     ```sql
+     \prompt 'Tên mới: ' tenmoi
+     ```
+     ```sql
+     UPDATE organizations SET name = NULLIF(:'tenmoi', ''), slug = 'workspace-' || id::text WHERE id = :'chung';
+     ```
+   * Kênh mà người đó đã kết nối vẫn đăng bằng quyền của họ:
+     ```sql
+     SELECT c.id AS kenh, c.platform, c.name, a.account_name FROM channel_connections a JOIN channels c ON c.connection_id = a.id
+     WHERE a.organization_id = :'chung' AND a.connected_by_user_id = (SELECT id::text FROM users WHERE email = lower(:'email'));
+     ```
+     Nhờ OWNER cho người khác kết nối lại những kênh đó trong *Thêm kênh*, nhưng không dùng *Nhập Page thủ công*, vì PostPilot sẽ vẫn ghi tên người cũ. OWNER nói đã kết nối lại mà kênh vẫn còn trong danh sách thì nhờ họ đăng nhập lại lần nữa. Đến ngày thứ 7 kể từ yêu cầu, kênh YouTube nào còn trong danh sách thì xoá, như ở trên. Kênh Facebook và TikTok thì giữ, vì xoá kênh là mất bài và lịch đăng của cả nhóm; riêng tài khoản TikTok của chính họ thì hỏi họ có muốn xoá không; muốn thì vẫn cần mã hoặc bằng chứng như ở *Xoá kênh*, trước khi chạy câu dưới đây.
+     Rồi bỏ quyền và tên của người đó, kể cả khi danh sách đã trống. Từ lúc này cho đến khi có người kết nối lại kênh, bài đến giờ sẽ lỗi. Bài đã lỗi thì không tự đăng lại.
+     ```sql
+     UPDATE channels SET token_status = 'EXPIRED', encrypted_access_token = '', encrypted_refresh_token = '', updated_at = NOW()
+     WHERE connection_id IN (SELECT id FROM channel_connections WHERE organization_id = :'chung'
+       AND connected_by_user_id = (SELECT id::text FROM users WHERE email = lower(:'email')));
+     DELETE FROM channel_connections WHERE organization_id = :'chung' AND connected_by_user_id = (SELECT id::text FROM users WHERE email = lower(:'email'));
+     ```
+3. Page nhập thủ công, hoặc kết nối từ trước migration 000008 (khoảng 09/12/2026), thì database không ghi đúng ai đã kết nối. Trong cùng thư của bước 2, hỏi người đó và các OWNER: người đó đã kết nối hay nhập token cho Page nào, kể cả ở workspace đã rời đi? Câu này liệt kê các Page còn quyền mà không ghi của ai, ở những workspace mà người đó còn ở trong, để hỏi từng OWNER về Page của họ:
+   ```sql
+   SELECT o.name AS workspace, c.id AS kenh, c.external_id, c.name FROM organization_members m JOIN organizations o ON o.id = m.organization_id
+   JOIN channels c ON c.organization_id = o.id AND c.platform = 'FACEBOOK' AND c.connection_id IS NULL AND c.encrypted_access_token <> ''
+   WHERE m.user_id = (SELECT id FROM users WHERE email = lower(:'email')) ORDER BY o.name;
+   ```
+   Page khác thì tìm như ở *Xoá kênh*. Ai cũng có thể kể tên Page của người khác, nên chỉ bỏ quyền khi OWNER của workspace có Page đó trả lời đúng mã, và chưa ai kết nối lại. Thư có mã hỏi đã có ai kết nối lại chưa, và nói rõ là bài của Page sẽ lỗi cho đến khi có người kết nối lại:
+   ```sql
+   \prompt 'Cột id của Page: ' kenh
+   ```
+   ```sql
+   UPDATE channels SET token_status = 'EXPIRED', encrypted_access_token = '', updated_at = NOW() WHERE id = :'kenh' AND platform = 'FACEBOOK';
+   ```
+   Nhờ người đó tự gỡ trong Facebook ứng dụng Meta đã dùng để tạo token nữa; tên của nó có thể khác PostPilot. Với Page mà không ai nhớ, hoặc OWNER không trả lời, thì đó là cách duy nhất, nên nói rõ trong thư báo kết quả.
+4. Workspace chỉ có người đó thì xoá. Tìm chúng, kèm các kênh và các tệp:
+   ```sql
+   DROP TABLE IF EXISTS pg_temp.rieng;
+   CREATE TEMP TABLE rieng AS SELECT organization_id AS id FROM organization_members GROUP BY organization_id
+     HAVING COUNT(*) = 1 AND bool_and(user_id = (SELECT id FROM users WHERE email = lower(:'email')));
+   SELECT r.id AS workspace, c.id AS kenh, c.platform, c.name FROM rieng r LEFT JOIN channels c ON c.organization_id = r.id;
+   SELECT storage_key, public_url FROM media_assets WHERE organization_id IN (SELECT id FROM rieng);
+   ```
+   Xoá từng kênh như ở trên, để quyền ở nền tảng được gỡ. Rồi xoá các tệp đó trong kho và trong cache. Workspace xoá sau cùng, vì danh sách tệp mất theo nó:
+   ```sql
+   DELETE FROM library_items WHERE organization_id IN (SELECT id FROM rieng);
+   DELETE FROM organizations WHERE id IN (SELECT id FROM rieng);
+   ```
+5. Xoá tài khoản. Câu cuối phải báo `DELETE 1`. Báo `DELETE 0` là gõ sai địa chỉ, còn một workspace chưa có OWNER khác, hoặc còn dòng của họ trong `channel_connections`: làm lại từ bước 1.
+   ```sql
+   DELETE FROM organization_invitations WHERE email = lower(:'email');
+   DELETE FROM users u WHERE email = lower(:'email')
+     AND NOT EXISTS (SELECT 1 FROM channel_connections WHERE connected_by_user_id = u.id::text)
+     AND NOT EXISTS (SELECT 1 FROM organization_members m WHERE m.user_id = u.id AND NOT EXISTS (
+       SELECT 1 FROM organization_members WHERE organization_id = m.organization_id AND user_id <> u.id AND org_role = 'OWNER'));
+   ```
 
 ## Triển khai & rollback các migration 000015 đến 000017, 000019 và 000020
 

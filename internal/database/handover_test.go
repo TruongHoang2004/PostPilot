@@ -53,7 +53,7 @@ func TestHandedOver(t *testing.T) {
 				t.Fatalf("%s", w.state(post.ID))
 			}
 		}
-		if want := "📥 Đã gửi vào hộp thư Rotating · Shop A\nMở app Rotating để đăng"; w.site.texts[0] != want {
+		if want := "📥 Đã gửi vào hộp thư Rotating · Shop A\nMở thông báo trong app Rotating để đăng"; w.site.texts[0] != want {
 			t.Fatalf("the operators read %q", w.site.texts[0])
 		}
 		for _, req := range w.site.requests {

@@ -116,7 +116,7 @@ export function optionLines(platform: PlatformType | undefined, options?: Platfo
   const own = (options?.[platform || "FACEBOOK"] || {}) as Record<string, unknown>;
   if (platform === "TIKTOK") {
     const { mode = "inbox", ...rest } = own;
-    return mode === "inbox" ? [{ label: "Cách đăng", value: "Gửi vào hộp thư TikTok" }, { label: "Nội dung", value: "Không gửi sang TikTok" }, ...raw(rest)] : raw({ mode, ...rest });
+    return mode === "inbox" ? [{ label: "Cách đăng", value: "Gửi vào hộp thư TikTok, mở thông báo trong app TikTok để đăng" }, { label: "Nội dung", value: "Không gửi sang TikTok" }, ...raw(rest)] : raw({ mode, ...rest });
   }
   if (platform !== "YOUTUBE") return raw(own);
   const { title, privacy, made_for_kids, synthetic_media, ...rest } = own;

@@ -82,6 +82,12 @@ export async function removeChannel<T>(remove: (abandon: boolean) => Promise<T>,
   }
 }
 
+/** What deleting a channel does not reach. YouTube wants it said before the deletion. */
+export function stays(platform?: PlatformType): string {
+  if (platform === "YOUTUBE") return " Video đã đăng vẫn còn trên YouTube; muốn xoá thì vào YouTube Studio.";
+  return platform === "TIKTOK" ? " Video đã gửi vẫn còn trên TikTok." : "";
+}
+
 /** Where a person takes back the access that PostPilot could not take back itself. */
 export function accessLeft(platform?: PlatformType): string {
   const where = platform === "YOUTUBE" ? "tài khoản Google" : `app ${platformName(platform)}`;

@@ -249,7 +249,7 @@ console.log("PASS: board drop times and hour rows");
   const session = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key) };
   const context = { exports: {}, sessionStorage: session };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, "../src/lib/platforms.ts"), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, context);
-  const { accessLeft, channelLabel, checkResult, connectResult, freshFile, hasStatistics, noteConnecting, platformName, publicLink, removeChannel, stepFailed, takeConnecting } = context.exports;
+  const { accessLeft, channelLabel, checkResult, connectResult, freshFile, hasStatistics, noteConnecting, platformName, publicLink, removeChannel, stays, stepFailed, takeConnecting } = context.exports;
   const plain = value => JSON.parse(JSON.stringify(value));
 
   assert.equal(platformName(undefined), "Facebook", "an older API does not name the platform");
@@ -298,6 +298,7 @@ console.log("PASS: board drop times and hour rows");
 
   assert.equal(accessLeft("YOUTUBE"), "Đã xoá kênh, nhưng chưa thu hồi được quyền ở YouTube. Gỡ PostPilot trong tài khoản Google.");
   assert.equal(accessLeft("TIKTOK"), "Đã xoá kênh, nhưng chưa thu hồi được quyền ở TikTok. Gỡ PostPilot trong app TikTok.");
+  assert.deepEqual(["YOUTUBE", "TIKTOK", "FACEBOOK", undefined].map(stays), [" Video đã đăng vẫn còn trên YouTube; muốn xoá thì vào YouTube Studio.", " Video đã gửi vẫn còn trên TikTok.", "", ""]);
 
   const checked = result => plain(checkResult({ channel_id: "c", ...result }));
   const gone = { tone: "danger", label: "Kết nối không còn dùng được" };
@@ -483,8 +484,8 @@ console.log("PASS: names, links, log lines and results of connecting for each pl
   for (const { value, label } of youtubePrivacies) assert.equal(lines("YOUTUBE", { YOUTUBE: { privacy: value } })[1], `Chế độ hiển thị: ${label}`, "and of the approver");
   assert.deepEqual(plain(lines("FACEBOOK", stored)), []);
   assert.deepEqual(plain(lines(undefined, undefined)), []);
-  for (const options of [stored, {}, undefined]) assert.deepEqual(plain(lines("TIKTOK", options)), ["Cách đăng: Gửi vào hộp thư TikTok", "Nội dung: Không gửi sang TikTok"]);
-  assert.deepEqual(plain(lines("TIKTOK", { TIKTOK: { mode: "inbox", privacy: "SELF_ONLY" } })), ["Cách đăng: Gửi vào hộp thư TikTok", "Nội dung: Không gửi sang TikTok", "privacy: SELF_ONLY"]);
+  for (const options of [stored, {}, undefined]) assert.deepEqual(plain(lines("TIKTOK", options)), ["Cách đăng: Gửi vào hộp thư TikTok, mở thông báo trong app TikTok để đăng", "Nội dung: Không gửi sang TikTok"]);
+  assert.deepEqual(plain(lines("TIKTOK", { TIKTOK: { mode: "inbox", privacy: "SELF_ONLY" } })), ["Cách đăng: Gửi vào hộp thư TikTok, mở thông báo trong app TikTok để đăng", "Nội dung: Không gửi sang TikTok", "privacy: SELF_ONLY"]);
   assert.deepEqual(plain(lines("TIKTOK", { TIKTOK: { mode: "direct", privacy: "SELF_ONLY" } })), ["mode: direct", "privacy: SELF_ONLY"], "nothing is said about a way this studio does not know");
   assert.deepEqual(plain(lines("LINKEDIN", { LINKEDIN: { title: "a", tags: [1] } })), ["title: a", "tags: [1]"]);
 

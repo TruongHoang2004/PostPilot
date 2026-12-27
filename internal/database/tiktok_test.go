@@ -123,7 +123,7 @@ func TestTikTokVideoIsPosted(t *testing.T) {
 					t.Fatalf("published as %q, TikTok has %d videos, the first from %s", got.ExternalPostID, len(videos), videos[0].URL)
 				}
 				w.wantCalls("INIT", "STATUS")
-				if want := "📥 Đã gửi vào hộp thư TikTok · Kênh A\nMở app TikTok để đăng"; w.site.texts[0] != want || strings.Contains(w.site.texts[1], "http") {
+				if want := "📥 Đã gửi vào hộp thư TikTok · Kênh A\nMở thông báo trong app TikTok để đăng"; w.site.texts[0] != want || strings.Contains(w.site.texts[1], "http") {
 					t.Errorf("the operators read %q", w.site.texts)
 				}
 				logs, err := w.store.ListPublishLogsByPost(w.ctx, post.ID)
@@ -149,7 +149,7 @@ func TestTikTokFetchesTheApprovedFile(t *testing.T) {
 		w.round(2 * time.Minute)
 		return w.wantPost(post.ID, domain.PostStatusAwaitingPlatform, "")
 	}
-	const message = "📥 Đã gửi vào hộp thư TikTok · Kênh A\nMở app TikTok để đăng"
+	const message = "📥 Đã gửi vào hộp thư TikTok · Kênh A\nMở thông báo trong app TikTok để đăng"
 	const warned = message + "\n⚠️ Tệp bị thay sau khi duyệt, xem lại video trước khi đăng"
 	const out = "✅ Đã đăng · Kênh A\n⚠️ Tệp bị thay sau khi duyệt, xem lại video đã đăng"
 	t.Run("a cache has an older one", func(t *testing.T) {
