@@ -141,12 +141,19 @@ type Store interface {
 	InsertPublishLog(ctx context.Context, logEntry *domain.PublishLog) error
 	ListPublishLogsByPost(ctx context.Context, postID string) ([]domain.PublishLog, error)
 	CreateMediaAsset(ctx context.Context, asset *domain.MediaAsset) (*domain.MediaAsset, error)
+
+	// Media cleanup after publishing (repository_media_cleanup.go).
+	LoadMediaCleanupPlan(ctx context.Context, postID string) (*domain.MediaCleanupPlan, error)
+	MediaStillHeld(ctx context.Context, assets []domain.MediaAsset) (bool, error)
+	CommitMediaCleanup(ctx context.Context, postID string, assets []domain.MediaAsset, newMediaURLs []string, deleteObjects func(context.Context) error) error
 	GetSystemStats(ctx context.Context) (*domain.SystemStats, error)
 }
 
 // PostgresStore implements Store backed by PostgreSQL.
 type PostgresStore struct {
 	db *sql.DB
+	// ownedMediaBase is the public base URL of PostPilot's bucket; empty disables the "media not found" check.
+	ownedMediaBase string
 }
 
 // NewPostgresStore initializes a PostgreSQL repository.
@@ -437,7 +444,18 @@ func (s *PostgresStore) CreatePost(ctx context.Context, post *domain.Post) (*dom
 	if post.CreatedBy == "" {
 		post.CreatedBy = tc.UserID
 	}
-	if err := insertPost(ctx, s.db, post); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.lockOwnedMedia(ctx, tx, post.MediaURLs); err != nil {
+		return nil, err
+	}
+	if err := insertPost(ctx, tx, post); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	enrichPostChannel(post, channel)
@@ -1646,6 +1664,7 @@ type InMemoryStore struct {
 	auditLogs               map[string][]domain.AuditLog       // orgID -> []AuditLog
 	dailyStats              map[string]domain.ChannelDailyStat // channelID|date -> snapshot
 	postStats               map[string]domain.PostStat         // post.ID -> latest engagement
+	ownedMediaBase          string                             // see PostgresStore.ownedMediaBase
 }
 
 func NewInMemoryStore() *InMemoryStore {
