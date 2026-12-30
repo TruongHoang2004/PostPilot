@@ -2,8 +2,12 @@
 // before the after-publish job existed, or whose job gave up). It is a dry-run unless --apply is given,
 // and --apply is refused while MEDIA_CLEANUP_ENABLED is off.
 //
-//	kubectl -n postpilot exec deploy/worker -- /app/fb-media-cleanup          # dry-run
-//	kubectl -n postpilot exec deploy/worker -- /app/fb-media-cleanup --apply  # delete
+//	kubectl -n postpilot exec deploy/worker -c worker -- sh -c \
+//	  'DATABASE_URL=$(printf "%s" "$DATABASE_URL" | sed -E "s#@[^/@]+/#@127.0.0.1:5432/#"); export DATABASE_URL; exec /app/fb-media-cleanup'
+//
+// Add --apply after fb-media-cleanup to delete. The driver has no TLS, so in the cluster DATABASE_URL must
+// point at the pod's db-tls sidecar on 127.0.0.1:5432, as the worker's own command does before it starts;
+// a plain `exec ... /app/fb-media-cleanup` reaches the database directly and is refused (no encryption).
 //
 // The report goes to stdout, logs to stderr. Exit codes: 0 ok, 1 a post failed, 2 --apply refused.
 package main
