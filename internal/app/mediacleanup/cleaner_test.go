@@ -180,7 +180,7 @@ func TestPublishedPostMediaIsDeletedAndReplacedByThumbnail(t *testing.T) {
 
 			objects := &fakeObjects{}
 			c := New(f.store, objects, fakeFetcher{known: map[string]bool{first.PublicURL: true}}, "", quiet())
-			if err := c.Run(f.ctx, post.ID, nil); err != nil {
+			if _, err := c.Run(f.ctx, post.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 
@@ -225,7 +225,7 @@ func TestUnpublishedPostHoldsTheFile(t *testing.T) {
 
 					objects := &fakeObjects{}
 					c := New(f.store, objects, fakeFetcher{known: map[string]bool{shared.PublicURL: true}}, "", quiet())
-					if err := c.Run(f.ctx, published.ID, nil); err != nil {
+					if _, err := c.Run(f.ctx, published.ID, nil); err != nil {
 						t.Fatal(err)
 					}
 					if got := objects.deletedKeys(); len(got) != 0 {
@@ -250,7 +250,7 @@ func TestUnpublishedPostHoldsTheFile(t *testing.T) {
 				}
 				objects := &fakeObjects{}
 				c := New(f.store, objects, fakeFetcher{known: map[string]bool{shared.PublicURL: true}}, "", quiet())
-				if err := c.Run(f.ctx, published.ID, nil); err != nil {
+				if _, err := c.Run(f.ctx, published.ID, nil); err != nil {
 					t.Fatal(err)
 				}
 				if got := objects.deletedKeys(); len(got) != 1 || got[0] != shared.StorageKey {

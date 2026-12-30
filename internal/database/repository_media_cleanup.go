@@ -357,3 +357,83 @@ func (m *InMemoryStore) CommitMediaCleanup(ctx context.Context, postID string, a
 	}
 	return nil
 }
+
+// ListMediaCleanupTargets lists, across organizations, the PUBLISHED posts that still have a media asset
+// of their organization behind a media URL or a comment attachment, oldest publication first.
+func (s *PostgresStore) ListMediaCleanupTargets(ctx context.Context) ([]domain.MediaCleanupTarget, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT p.id::text, p.organization_id::text, o.name
+		FROM posts p JOIN organizations o ON o.id = p.organization_id
+		WHERE p.status = 'PUBLISHED' AND (
+			EXISTS (SELECT 1 FROM media_assets m WHERE m.organization_id = p.organization_id
+				AND m.public_url IN (SELECT jsonb_array_elements_text(p.media_urls)))
+			OR EXISTS (SELECT 1 FROM post_comments c
+				JOIN comment_attachments a ON a.comment_id = c.id
+				JOIN media_assets m ON m.id = a.media_asset_id AND m.organization_id = c.organization_id
+				WHERE c.post_id = p.id))
+		ORDER BY p.published_at NULLS LAST, p.id;`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.MediaCleanupTarget
+	for rows.Next() {
+		var t domain.MediaCleanupTarget
+		if err := rows.Scan(&t.PostID, &t.OrganizationID, &t.OrganizationName); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// ListMediaCleanupTargets is the in-memory twin of the PostgreSQL implementation.
+func (m *InMemoryStore) ListMediaCleanupTargets(ctx context.Context) ([]domain.MediaCleanupTarget, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	type ordered struct {
+		t  domain.MediaCleanupTarget
+		at time.Time
+	}
+	var found []ordered
+	for _, p := range m.posts {
+		if p.Status != domain.PostStatusPublished || !m.hasCleanupMediaLocked(p) {
+			continue
+		}
+		name := ""
+		if o, ok := m.organizations[p.OrganizationID]; ok {
+			name = o.Name
+		}
+		at := time.Time{}
+		if p.PublishedAt != nil {
+			at = *p.PublishedAt
+		}
+		found = append(found, ordered{domain.MediaCleanupTarget{PostID: p.ID, OrganizationID: p.OrganizationID, OrganizationName: name}, at})
+	}
+	slices.SortFunc(found, func(a, b ordered) int {
+		if c := a.at.Compare(b.at); c != 0 {
+			return c
+		}
+		return strings.Compare(a.t.PostID, b.t.PostID)
+	})
+	out := make([]domain.MediaCleanupTarget, len(found))
+	for i, f := range found {
+		out[i] = f.t
+	}
+	return out, nil
+}
+
+func (m *InMemoryStore) hasCleanupMediaLocked(p *domain.Post) bool {
+	for _, a := range m.media {
+		if a.OrganizationID == p.OrganizationID && slices.Contains(p.MediaURLs, a.PublicURL) {
+			return true
+		}
+	}
+	for _, c := range p.Comments {
+		for _, att := range c.Attachments {
+			if a, ok := m.media[att.MediaAssetID]; ok && a.OrganizationID == p.OrganizationID {
+				return true
+			}
+		}
+	}
+	return false
+}

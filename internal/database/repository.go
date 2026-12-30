@@ -146,6 +146,9 @@ type Store interface {
 	LoadMediaCleanupPlan(ctx context.Context, postID string) (*domain.MediaCleanupPlan, error)
 	MediaStillHeld(ctx context.Context, assets []domain.MediaAsset) (bool, error)
 	CommitMediaCleanup(ctx context.Context, postID string, assets []domain.MediaAsset, newMediaURLs []string, deleteObjects func(context.Context) error) error
+	// ListMediaCleanupTargets lists published posts of every organization that still have media assets
+	// (operator backfill; no tenant required).
+	ListMediaCleanupTargets(ctx context.Context) ([]domain.MediaCleanupTarget, error)
 	GetSystemStats(ctx context.Context) (*domain.SystemStats, error)
 }
 

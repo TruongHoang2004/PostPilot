@@ -81,7 +81,7 @@ func (c *Cleaner) Schedule(ctx context.Context, postID string, picture PictureSo
 
 func (c *Cleaner) runWithRetries(ctx context.Context, postID string, picture PictureSource) {
 	for attempt := 0; ; attempt++ {
-		err := c.Run(ctx, postID, picture)
+		_, err := c.Run(ctx, postID, picture)
 		if err == nil {
 			return
 		}
@@ -94,29 +94,72 @@ func (c *Cleaner) runWithRetries(ctx context.Context, postID string, picture Pic
 	}
 }
 
-// Run makes one cleanup attempt. It returns nil when there is nothing to do, when a file is still held
-// or when no thumbnail and no placeholder are available (nothing to retry), and an error only for
-// failures worth retrying (storage, database).
-func (c *Cleaner) Run(ctx context.Context, postID string, picture PictureSource) error {
+// Result says what a cleanup attempt did (or, for Inspect, would do) with one post.
+type Result string
+
+const (
+	ResultDeleted     Result = "deleted"
+	ResultWouldDelete Result = "would delete"
+	ResultNothing     Result = "skip: nothing to delete"
+	ResultHeld        Result = "skip: held"
+	ResultNoThumbnail Result = "skip: no thumbnail and no placeholder"
+)
+
+// Outcome is the result of one post with the files (and their recorded size) it concerns.
+type Outcome struct {
+	Result Result
+	Files  int
+	Bytes  int64
+}
+
+func outcomeOf(r Result, assets []domain.MediaAsset) Outcome {
+	o := Outcome{Result: r, Files: len(assets)}
+	for _, a := range assets {
+		o.Bytes += a.FileSizeBytes
+	}
+	return o
+}
+
+// Inspect reports what Run would do without changing anything: no thumbnail is made and nothing is
+// deleted, so a post shown as "would delete" may still be skipped by Run when no thumbnail can be made.
+func (c *Cleaner) Inspect(ctx context.Context, postID string) (Outcome, error) {
 	plan, err := c.store.LoadMediaCleanupPlan(ctx, postID)
 	if err != nil {
-		return err
-	}
-	post := plan.Post
-	if post.Status != domain.PostStatusPublished {
-		return nil
+		return Outcome{}, err
 	}
 	assets := plan.AllAssets()
-	if len(assets) == 0 {
-		return nil
+	if plan.Post.Status != domain.PostStatusPublished || len(assets) == 0 {
+		return outcomeOf(ResultNothing, nil), nil
 	}
 	held, err := c.store.MediaStillHeld(ctx, assets)
 	if err != nil {
-		return err
+		return Outcome{}, err
+	}
+	if held {
+		return outcomeOf(ResultHeld, assets), nil
+	}
+	return outcomeOf(ResultWouldDelete, assets), nil
+}
+
+// Run makes one cleanup attempt. Nothing to do, a held file or no thumbnail and no placeholder are
+// outcomes, not errors (nothing to retry); an error means a failure worth retrying (storage, database).
+func (c *Cleaner) Run(ctx context.Context, postID string, picture PictureSource) (Outcome, error) {
+	plan, err := c.store.LoadMediaCleanupPlan(ctx, postID)
+	if err != nil {
+		return Outcome{}, err
+	}
+	post := plan.Post
+	assets := plan.AllAssets()
+	if post.Status != domain.PostStatusPublished || len(assets) == 0 {
+		return outcomeOf(ResultNothing, nil), nil
+	}
+	held, err := c.store.MediaStillHeld(ctx, assets)
+	if err != nil {
+		return Outcome{}, err
 	}
 	if held {
 		c.logger.Info("media cleanup skipped: a file is still used", "post_id", post.ID)
-		return nil
+		return outcomeOf(ResultHeld, assets), nil
 	}
 
 	// media_urls is replaced only when the post's own files go; comment images alone leave it as is.
@@ -125,17 +168,18 @@ func (c *Cleaner) Run(ctx context.Context, postID string, picture PictureSource)
 		if thumb, ok := c.thumbnail(ctx, post, picture); ok {
 			url, err := c.objects.PutObject(ctx, domain.ThumbnailKey(post.ID), "image/jpeg", thumb)
 			if err != nil {
-				return err
+				return Outcome{}, err
 			}
 			newMediaURLs = []string{url}
 		} else if c.placeholderURL != "" {
 			newMediaURLs = []string{c.placeholderURL}
 		} else {
 			c.logger.Warn("media cleanup skipped: no thumbnail could be made and MEDIA_PLACEHOLDER_URL is not set", "post_id", post.ID)
-			return nil
+			return outcomeOf(ResultNoThumbnail, assets), nil
 		}
 	}
 
+	// Files of one post are deleted one after another.
 	err = c.store.CommitMediaCleanup(ctx, post.ID, assets, newMediaURLs, func(ctx context.Context) error {
 		for _, a := range assets {
 			if err := c.objects.DeleteObject(ctx, a.StorageKey); err != nil {
@@ -146,13 +190,13 @@ func (c *Cleaner) Run(ctx context.Context, postID string, picture PictureSource)
 	})
 	if errors.Is(err, domain.ErrMediaHeld) {
 		c.logger.Info("media cleanup skipped: a file became used meanwhile", "post_id", post.ID)
-		return nil
+		return outcomeOf(ResultHeld, assets), nil
 	}
 	if err != nil {
-		return err
+		return Outcome{}, err
 	}
 	c.logger.Info("media cleanup done", "post_id", post.ID, "files", len(assets))
-	return nil
+	return outcomeOf(ResultDeleted, assets), nil
 }
 
 // thumbnail makes the post's JPEG thumbnail: from our own image (the first image of a photo or album
