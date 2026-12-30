@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -260,7 +261,7 @@ func TestUnpublishedPostHoldsTheFile(t *testing.T) {
 	}
 }
 
-func TestFailedCleanupIsRetriedAfter20And40And60Minutes(t *testing.T) {
+func TestFailedCleanupIsRetriedAfter2And5And10And30And60Minutes(t *testing.T) {
 	f := newFixture(t, database.NewInMemoryStore())
 	a := f.asset(t, "a.png")
 	post := f.post(t, domain.MediaTypeImage, a.PublicURL)
@@ -279,11 +280,11 @@ func TestFailedCleanupIsRetriedAfter20And40And60Minutes(t *testing.T) {
 		})
 	done := make(chan struct{})
 	go func() { c.runWithRetries(f.ctx, post.ID, nil); close(done) }()
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 5; i++ {
 		select {
 		case fire <- time.Now():
 		case <-done:
-			t.Fatalf("gave up after %d retries, want 3", i)
+			t.Fatalf("gave up after %d retries, want 5", i)
 		case <-time.After(5 * time.Second):
 			t.Fatal("retry never waited on the timer")
 		}
@@ -291,10 +292,10 @@ func TestFailedCleanupIsRetriedAfter20And40And60Minutes(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("did not give up after the third retry")
+		t.Fatal("did not give up after the fifth retry")
 	}
-	want := []time.Duration{20 * time.Minute, 40 * time.Minute, 60 * time.Minute}
-	if len(waits) != 3 || waits[0] != want[0] || waits[1] != want[1] || waits[2] != want[2] {
+	want := []time.Duration{2 * time.Minute, 5 * time.Minute, 10 * time.Minute, 30 * time.Minute, 60 * time.Minute}
+	if !slices.Equal(waits, want) {
 		t.Fatalf("waits = %v, want %v", waits, want)
 	}
 	if !f.assetExists(t, a.ID) || f.reload(t, post.ID).MediaURLs[0] != a.PublicURL {

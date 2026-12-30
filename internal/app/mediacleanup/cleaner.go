@@ -16,9 +16,9 @@ import (
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 )
 
-// DefaultRetryDelays are the waits before each retry of a failed cleanup (3 retries, 2 hours in total).
+// DefaultRetryDelays are the waits before each retry of a failed cleanup (5 retries, 1h47m in total).
 // Retries live in memory: a restart drops them and the backfill script picks the post up later.
-var DefaultRetryDelays = []time.Duration{20 * time.Minute, 40 * time.Minute, 60 * time.Minute}
+var DefaultRetryDelays = []time.Duration{2 * time.Minute, 5 * time.Minute, 10 * time.Minute, 30 * time.Minute, 60 * time.Minute}
 
 // Store is the persistence the cleaner needs (implemented by database.Store).
 type Store interface {
