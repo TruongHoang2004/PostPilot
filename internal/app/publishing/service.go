@@ -41,7 +41,12 @@ func fail(status int, format string, args ...any) *Error {
 }
 
 // storageFailure logs the underlying error and returns a generic 500 so driver/schema details never reach clients.
+// Media that no longer exists (cleaned up after publishing) is the caller's fault: 422 with the dead URLs.
 func (s *Service) storageFailure(op string, err error) *Error {
+	var missing *domain.MediaNotFoundError
+	if errors.As(err, &missing) {
+		return fail(http.StatusUnprocessableEntity, "%s", missing.Error())
+	}
 	s.logger.Error("publishing storage failure", "op", op, "error", err)
 	return fail(http.StatusInternalServerError, "storage error while %s", op)
 }

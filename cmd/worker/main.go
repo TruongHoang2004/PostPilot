@@ -16,6 +16,7 @@ import (
 	_ "github.com/TruongHoang2004/PostPilot/internal/database/pgdriver"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/notifier"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/redis"
+	"github.com/TruongHoang2004/PostPilot/internal/infra/storage"
 	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
 	"github.com/TruongHoang2004/PostPilot/internal/worker"
 )
@@ -70,6 +71,9 @@ func main() {
 
 	sched := worker.NewScheduler(cfg, store, redisClient, cipher, fbClient, notif, logger)
 	proc := worker.NewProcessor(cfg, store, redisClient, cipher, fbClient, notif, logger)
+	if cleaner := worker.NewMediaCleanerFromConfig(cfg, store, storage.NewFromConfig(cfg), fbClient, logger); cleaner != nil {
+		proc.WithMediaCleaner(cleaner)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

@@ -66,6 +66,13 @@ type Config struct {
 	RateLimitThresholdPercent int
 	VideoChunkSizeBytes       int
 
+	// Media cleanup after publishing (MEDIA_CLEANUP_ENABLED, off by default). When off, nothing is
+	// deleted. The "media no longer exists" check (422) runs either way.
+	MediaCleanupEnabled bool
+	// MediaPlaceholderURL is the thumbnail used when none can be made (uploaded by the operator).
+	// Empty: such a post keeps its media.
+	MediaPlaceholderURL string
+
 	// AI (Gemini) & Alerting (Telegram)
 	GeminiAPIKey     string
 	GeminiModel      string
@@ -98,6 +105,9 @@ func Load() *Config {
 		FBWebhookVerifyToken: getEnv("FB_WEBHOOK_VERIFY_TOKEN", "my_secure_webhook_verify_token"),
 		FrontendURL:          strings.TrimRight(getEnv("FRONTEND_URL", "http://localhost:3000"), "/"),
 		PublicAPIURL:         strings.TrimRight(strings.TrimSpace(getEnv("PUBLIC_API_URL", "")), "/"),
+
+		MediaCleanupEnabled: getEnvBool("MEDIA_CLEANUP_ENABLED", false),
+		MediaPlaceholderURL: strings.TrimSpace(getEnv("MEDIA_PLACEHOLDER_URL", "")),
 
 		StorageProvider:   strings.ToLower(strings.TrimSpace(getEnv("STORAGE_PROVIDER", "s3"))),
 		R2AccountID:       strings.TrimSpace(getEnv("R2_ACCOUNT_ID", "")),
@@ -161,6 +171,16 @@ func loadDotEnv(filename string) {
 func getEnv(key, fallback string) string {
 	if val, ok := os.LookupEnv(key); ok && val != "" {
 		return val
+	}
+	return fallback
+}
+
+// getEnvBool reads true/false (1/0, t/f); anything unparsable keeps the fallback.
+func getEnvBool(key string, fallback bool) bool {
+	if val, ok := os.LookupEnv(key); ok && val != "" {
+		if parsed, err := strconv.ParseBool(strings.TrimSpace(val)); err == nil {
+			return parsed
+		}
 	}
 	return fallback
 }

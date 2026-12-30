@@ -29,6 +29,12 @@ type Processor struct {
 	registry *domain.PublisherRegistry
 	notifier *notifier.TelegramNotifier
 	logger   *slog.Logger
+	cleaner  MediaCleaner // nil: media cleanup disabled (MEDIA_CLEANUP_ENABLED=false)
+}
+
+// MediaCleaner deletes a published post's media in the background (implemented by mediacleanup.Cleaner).
+type MediaCleaner interface {
+	Schedule(ctx context.Context, postID string, picture func(context.Context) (string, error))
 }
 
 func NewProcessor(
@@ -61,6 +67,45 @@ func (p *Processor) WithPublisherRegistry(reg *domain.PublisherRegistry) *Proces
 		p.registry = reg
 	}
 	return p
+}
+
+// WithMediaCleaner enables media cleanup after publishing; nil keeps it disabled.
+func (p *Processor) WithMediaCleaner(c MediaCleaner) *Processor {
+	p.cleaner = c
+	return p
+}
+
+// scheduleMediaCleanup starts the post's media cleanup when it is enabled. It runs after the comments,
+// so their images are posted (or FAILED, which keeps them) before anything is deleted.
+func (p *Processor) scheduleMediaCleanup(ctx context.Context, post *domain.Post, externalPostID string) {
+	if p.cleaner == nil {
+		return
+	}
+	p.cleaner.Schedule(ctx, post.ID, p.pictureSource(post.ChannelID, externalPostID, post.MediaType))
+}
+
+// pictureSource looks up the platform's preview image of the published object when the cleaner asks
+// for it; the token is decrypted only then, never kept for the retries.
+func (p *Processor) pictureSource(channelID, externalPostID, mediaType string) func(context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		channel, err := p.store.GetChannelByID(ctx, channelID)
+		if err != nil {
+			return "", err
+		}
+		publisher, err := p.registry.Get(channel.Platform)
+		if err != nil {
+			return "", err
+		}
+		source, ok := publisher.(domain.PicturePort)
+		if !ok {
+			return "", fmt.Errorf("platform %s has no preview images", channel.Platform)
+		}
+		token, err := p.cipher.Decrypt(channel.EncryptedAccessToken)
+		if err != nil {
+			return "", errors.New("token decryption error")
+		}
+		return source.PictureURL(ctx, token, externalPostID, mediaType)
+	}
 }
 
 // Start launches worker goroutines for both FAST and HEAVY queues.
@@ -220,6 +265,7 @@ func (p *Processor) ProcessPostByID(ctx context.Context, postID string) error {
 		)
 		posted, failures := p.postComments(ctx, post, *channel, publisher, accessToken, outcome.ExternalPostID, attemptNumber)
 		p.notifyPublished(ctx, post, *channel, outcome.ExternalPostID, posted, failures)
+		p.scheduleMediaCleanup(ctx, post, outcome.ExternalPostID)
 		return nil
 	}
 
@@ -363,7 +409,7 @@ func (p *Processor) RetryFailedComments(ctx context.Context, postID string) (int
 	if err != nil {
 		return 0, errors.New("token decryption error")
 	}
-	tried := 0
+	tried, posted := 0, 0
 	for _, c := range failed {
 		claimed, err := p.store.ClaimFailedComment(ctx, c.ID)
 		if err != nil {
@@ -373,7 +419,13 @@ func (p *Processor) RetryFailedComments(ctx context.Context, postID string) (int
 			continue // posted or claimed by a concurrent retry meanwhile
 		}
 		tried++
-		_ = p.postOneComment(ctx, post, *channel, commenter, token, post.ExternalPostID, c, post.RetryCount+1, []time.Duration{0})
+		if p.postOneComment(ctx, post, *channel, commenter, token, post.ExternalPostID, c, post.RetryCount+1, []time.Duration{0}) == nil {
+			posted++
+		}
+	}
+	if posted > 0 {
+		// A posted comment no longer holds its image, so the post's cleanup may go ahead now.
+		p.scheduleMediaCleanup(ctx, post, post.ExternalPostID)
 	}
 	return tried, nil
 }

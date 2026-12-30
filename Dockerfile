@@ -5,8 +5,9 @@ FROM golang:1.26-alpine AS builder
 
 WORKDIR /src
 
-# Copy go.mod và source code
-COPY go.mod ./
+# Copy go.mod/go.sum (cached module download) và source code
+COPY go.mod go.sum ./
+RUN go mod download
 COPY migrations ./migrations
 COPY internal ./internal
 COPY cmd ./cmd

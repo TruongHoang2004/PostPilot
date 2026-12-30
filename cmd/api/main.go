@@ -70,6 +70,13 @@ func main() {
 	aiGen := ai.NewGeminiGenerator(cfg.GeminiAPIKey, cfg.GeminiModel)
 	notif := notifier.NewTelegramNotifier(cfg.TelegramBotToken, cfg.TelegramChatID, logger)
 	proc := worker.NewProcessor(cfg, store, redisClient, cipher, fbClient, notif, logger)
+	// Posts and library items may never reference bucket media that has no media asset (422), whether
+	// cleanup is on or not. An empty public base URL (storage not set up) leaves the check off.
+	store.SetOwnedMediaBaseURL(s3Service.PublicBaseURL)
+	// Comment retries run in this process, so it cleans up after them too.
+	if cleaner := worker.NewMediaCleanerFromConfig(cfg, store, s3Service, fbClient, logger); cleaner != nil {
+		proc.WithMediaCleaner(cleaner)
+	}
 
 	apiServer := api.NewServer(cfg, store, redisClient, cipher, fbClient, s3Service, aiGen, notif, proc, logger)
 

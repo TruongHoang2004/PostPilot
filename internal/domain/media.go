@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"errors"
 	"strings"
 	"time"
 )
@@ -65,4 +66,73 @@ func (m MediaAsset) IsVideo() bool {
 // IsImage checks if the media asset is an image file.
 func (m MediaAsset) IsImage() bool {
 	return strings.HasPrefix(strings.ToLower(m.MimeType), "image/")
+}
+
+// ThumbnailKeyPrefix is the object-storage prefix of the small JPEG kept for a post after its media is
+// cleaned up. Thumbnails have no media_assets row, so cleanup never deletes them and a URL under this
+// prefix counts as "not found" when a new post or library item references it.
+const ThumbnailKeyPrefix = "thumbnails/"
+
+// ThumbnailKey is the storage key of a post's thumbnail.
+func ThumbnailKey(postID string) string { return ThumbnailKeyPrefix + postID + ".jpg" }
+
+// ErrMediaHeld means a file of the post is still used by something that may publish it later, so the
+// post's media cleanup is skipped as a whole.
+var ErrMediaHeld = errors.New("media is still used by another post, library item or unposted comment")
+
+// MediaNotFoundError lists media URLs in PostPilot's bucket that have no media asset any more (for
+// example cleaned up after publishing). Posts and library items referencing them are refused.
+type MediaNotFoundError struct {
+	URLs []string
+}
+
+func (e *MediaNotFoundError) Error() string {
+	return "media no longer exists: " + strings.Join(e.URLs, ", ")
+}
+
+// MediaHoldingPostStatuses are the post statuses that keep a file alive: the post may still be published
+// (or retried / resubmitted after an edit). PUBLISHED and CANCELLED posts never hold a file.
+var MediaHoldingPostStatuses = []string{
+	PostStatusDraft, PostStatusPendingApproval, PostStatusScheduled, PostStatusQueued,
+	PostStatusProcessing, PostStatusFailed, PostStatusRejected,
+}
+
+// OwnedMediaURLs returns the URLs that live in PostPilot's bucket (under baseURL). An empty baseURL
+// means ownership is unknown, so nothing is treated as owned.
+func OwnedMediaURLs(baseURL string, urls []string) []string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return nil
+	}
+	var out []string
+	for _, u := range urls {
+		if strings.HasPrefix(u, base+"/") {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// MediaCleanupPlan is what a published post's media cleanup would remove.
+type MediaCleanupPlan struct {
+	Post *Post
+	// PostAssets are the media assets of the post's organization whose public URL is in post.MediaURLs.
+	PostAssets []MediaAsset
+	// CommentAssets are the media assets attached to the post's comments.
+	CommentAssets []MediaAsset
+}
+
+// AllAssets returns PostAssets and CommentAssets without duplicates.
+func (p *MediaCleanupPlan) AllAssets() []MediaAsset {
+	seen := map[string]bool{}
+	var out []MediaAsset
+	for _, list := range [][]MediaAsset{p.PostAssets, p.CommentAssets} {
+		for _, a := range list {
+			if !seen[a.ID] {
+				seen[a.ID] = true
+				out = append(out, a)
+			}
+		}
+	}
+	return out
 }

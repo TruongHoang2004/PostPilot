@@ -95,6 +95,9 @@ func (s *PostgresStore) CreateLibraryItem(ctx context.Context, item *domain.Libr
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := s.lockOwnedMedia(ctx, tx, item.MediaURLs); err != nil {
+		return nil, err
+	}
 	var id string
 	if err := tx.QueryRowContext(ctx, `
 	INSERT INTO library_items (organization_id, channel_id, title, content, link_url, media_type, media_urls, created_by)
@@ -236,6 +239,11 @@ func (s *PostgresStore) UpdateLibraryItem(ctx context.Context, id string, patch 
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if patch.MediaURLs != nil {
+		if err := s.lockOwnedMedia(ctx, tx, *patch.MediaURLs); err != nil {
+			return nil, err
+		}
+	}
 	res, err := tx.ExecContext(ctx, "UPDATE library_items SET "+strings.Join(sets, ", ")+" WHERE id = $1::uuid AND organization_id = $2 AND archived_at IS NULL", args...)
 	if err != nil {
 		return nil, err
@@ -460,6 +468,9 @@ func (m *InMemoryStore) CreateLibraryItem(ctx context.Context, item *domain.Libr
 	if item.ChannelID != "" && !m.channelInOrgLocked(item.ChannelID, tc.OrganizationID) {
 		return nil, errors.New("channel not found")
 	}
+	if err := m.missingOwnedMediaLocked(item.MediaURLs); err != nil {
+		return nil, err
+	}
 	stored := *item
 	stored.ID = newUUID()
 	stored.OrganizationID = tc.OrganizationID
@@ -550,6 +561,11 @@ func (m *InMemoryStore) UpdateLibraryItem(ctx context.Context, id string, patch 
 	}
 	if patch.ChannelID != nil && *patch.ChannelID != "" && !m.channelInOrgLocked(*patch.ChannelID, item.OrganizationID) {
 		return nil, errors.New("channel not found")
+	}
+	if patch.MediaURLs != nil {
+		if err := m.missingOwnedMediaLocked(*patch.MediaURLs); err != nil {
+			return nil, err
+		}
 	}
 	var comments []domain.PostComment
 	if patch.Comments != nil { // validate first so a bad asset leaves the item unchanged, like the PostgreSQL transaction
