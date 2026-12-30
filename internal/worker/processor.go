@@ -87,25 +87,7 @@ func (p *Processor) scheduleMediaCleanup(ctx context.Context, post *domain.Post,
 // pictureSource looks up the platform's preview image of the published object when the cleaner asks
 // for it; the token is decrypted only then, never kept for the retries.
 func (p *Processor) pictureSource(channelID, externalPostID, mediaType string) func(context.Context) (string, error) {
-	return func(ctx context.Context) (string, error) {
-		channel, err := p.store.GetChannelByID(ctx, channelID)
-		if err != nil {
-			return "", err
-		}
-		publisher, err := p.registry.Get(channel.Platform)
-		if err != nil {
-			return "", err
-		}
-		source, ok := publisher.(domain.PicturePort)
-		if !ok {
-			return "", fmt.Errorf("platform %s has no preview images", channel.Platform)
-		}
-		token, err := p.cipher.Decrypt(channel.EncryptedAccessToken)
-		if err != nil {
-			return "", errors.New("token decryption error")
-		}
-		return source.PictureURL(ctx, token, externalPostID, mediaType)
-	}
+	return PictureSource(p.store, p.registry, p.cipher, channelID, externalPostID, mediaType)
 }
 
 // Start launches worker goroutines for both FAST and HEAVY queues.

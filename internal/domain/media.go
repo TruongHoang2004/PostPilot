@@ -136,3 +136,11 @@ func (p *MediaCleanupPlan) AllAssets() []MediaAsset {
 	}
 	return out
 }
+
+// MediaCleanupTarget is a published post that still has media assets behind its media URLs or its
+// comments' attachments, with its workspace (the backfill script processes all of them).
+type MediaCleanupTarget struct {
+	PostID           string
+	OrganizationID   string
+	OrganizationName string
+}

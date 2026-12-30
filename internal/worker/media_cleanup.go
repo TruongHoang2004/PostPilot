@@ -1,11 +1,16 @@
 package worker
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/TruongHoang2004/PostPilot/internal/app/mediacleanup"
 	"github.com/TruongHoang2004/PostPilot/internal/config"
+	"github.com/TruongHoang2004/PostPilot/internal/crypto"
 	"github.com/TruongHoang2004/PostPilot/internal/database"
+	"github.com/TruongHoang2004/PostPilot/internal/domain"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/storage"
 	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
 )
@@ -29,4 +34,39 @@ func NewMediaCleanerFromConfig(cfg *config.Config, store database.Store, objects
 	}
 	logger.Info("Media cleanup after publishing is enabled")
 	return mediacleanup.New(store, objects, fbClient, cfg.MediaPlaceholderURL, logger)
+}
+
+// PictureSource returns a lookup of the platform's preview image of a published object. It loads the
+// channel and decrypts its token only when called.
+func PictureSource(store database.Store, registry *domain.PublisherRegistry, cipher *crypto.TokenCipher, channelID, externalPostID, mediaType string) func(context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		channel, err := store.GetChannelByID(ctx, channelID)
+		if err != nil {
+			return "", err
+		}
+		publisher, err := registry.Get(channel.Platform)
+		if err != nil {
+			return "", err
+		}
+		source, ok := publisher.(domain.PicturePort)
+		if !ok {
+			return "", fmt.Errorf("platform %s has no preview images", channel.Platform)
+		}
+		token, err := cipher.Decrypt(channel.EncryptedAccessToken)
+		if err != nil {
+			return "", errors.New("token decryption error")
+		}
+		return source.PictureURL(ctx, token, externalPostID, mediaType)
+	}
+}
+
+// PictureSourceForPost is PictureSource for a post id: the post is loaded only when the preview is needed.
+func PictureSourceForPost(store database.Store, registry *domain.PublisherRegistry, cipher *crypto.TokenCipher, postID string) func(context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		post, err := store.GetPostByID(ctx, postID)
+		if err != nil {
+			return "", err
+		}
+		return PictureSource(store, registry, cipher, post.ChannelID, post.ExternalPostID, post.MediaType)(ctx)
+	}
 }
