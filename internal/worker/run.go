@@ -673,4 +673,6 @@ func (p *Processor) announce(ctx context.Context, r *run, publisher domain.Publi
 	telling, cancel := p.outliving(ctx)
 	defer cancel()
 	p.notifyPublished(telling, r.post, r.channel, publisher, outcome, posted, failures)
+	// After the comments, so their images are posted (or FAILED, which keeps them) before anything is deleted.
+	p.scheduleMediaCleanup(ctx, r.post, outcome.ExternalPostID)
 }

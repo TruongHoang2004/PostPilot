@@ -301,3 +301,9 @@ func (r *PublisherRegistry) Platforms() []PlatformDescriptor {
 	slices.SortFunc(out, func(a, b PlatformDescriptor) int { return strings.Compare(string(a.Platform), string(b.Platform)) })
 	return out
 }
+
+// PicturePort is an optional capability of a publisher adapter: the URL of the platform's own preview
+// image of a published object (used as the thumbnail source when PostPilot has no image of its own).
+type PicturePort interface {
+	PictureURL(ctx context.Context, accessToken, externalObjectID, mediaType string) (string, error)
+}

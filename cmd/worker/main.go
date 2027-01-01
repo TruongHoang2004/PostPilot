@@ -66,7 +66,7 @@ func main() {
 		logger.Error("Redis required", "error", err)
 		os.Exit(1)
 	}
-	registry, _, err := platform.BuildFromConfig(cfg, logger)
+	registry, fbClient, err := platform.BuildFromConfig(cfg, logger)
 	if err != nil {
 		logger.Error("Cannot build publishing platforms", "error", err)
 		os.Exit(1)
@@ -86,6 +86,9 @@ func main() {
 		}
 	} else { // not fatal: only platforms that take nothing but uploaded files cannot publish
 		logger.Warn("Object storage is not configured; uploaded files cannot be read", "provider", files.Provider, "problems", files.Problems())
+	}
+	if cleaner := worker.NewMediaCleanerFromConfig(cfg, store, files, fbClient, logger); cleaner != nil {
+		proc.WithMediaCleaner(cleaner)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

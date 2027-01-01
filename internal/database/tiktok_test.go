@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -679,4 +680,62 @@ func TestOneTikTokPostNeverBecomesTwoVideos(t *testing.T) {
 	if ended[domain.PostStatusPublished] < worlds/4 || ended[domain.PostStatusFailed] < worlds/4 {
 		t.Errorf("posts end as %v", ended)
 	}
+}
+
+// cleanups remembers the posts whose media cleanup was scheduled.
+type cleanups struct {
+	mu    sync.Mutex
+	posts []string
+}
+
+func (c *cleanups) Schedule(_ context.Context, postID string, _ func(context.Context) (string, error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.posts = append(c.posts, postID)
+}
+
+func (c *cleanups) scheduled() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.posts)
+}
+
+// The media of a TikTok post is cleaned up once the owner has posted the video and PostPilot has learnt it by asking,
+// never while the video waits in the inbox, and never for a video that nobody posts.
+func TestTikTokMediaIsCleanedUpWhenThePostComesOut(t *testing.T) {
+	t.Run("posted", func(t *testing.T) {
+		onTikTok(t, func(t *testing.T, w *tiktokWorld) {
+			done := &cleanups{}
+			w.cleaner = done
+			post := w.inbox()
+			w.round(12 * time.Hour)
+			if got := done.scheduled(); len(got) != 0 {
+				t.Fatalf("cleanup scheduled for %q while the video waits in the inbox", got)
+			}
+			w.PostAll(false)
+			w.round(time.Hour)
+			w.wantPost(post.ID, domain.PostStatusPublished, "", inTikTokInbox, noticePublished)
+			if got := done.scheduled(); !slices.Equal(got, []string{post.ID}) {
+				t.Fatalf("cleanup scheduled for %q, want only the published post", got)
+			}
+			w.round(time.Hour)
+			if got := done.scheduled(); len(got) != 1 {
+				t.Fatalf("cleanup scheduled %d times", len(got))
+			}
+		})
+	})
+	t.Run("never posted", func(t *testing.T) {
+		onTikTok(t, func(t *testing.T, w *tiktokWorld) {
+			done := &cleanups{}
+			w.cleaner = done
+			post := w.inbox()
+			w.round(25 * time.Hour)
+			if got, err := w.store.GetPostByID(w.ctx, post.ID); err != nil || got.Status != domain.PostStatusFailed {
+				t.Fatalf("post %+v, %v; want FAILED after a day in the inbox", got, err)
+			}
+			if got := done.scheduled(); len(got) != 0 {
+				t.Fatalf("cleanup scheduled for %q although nothing was published", got)
+			}
+		})
+	})
 }

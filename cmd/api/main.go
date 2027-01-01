@@ -77,6 +77,13 @@ func main() {
 	notif := notifier.NewTelegramNotifier(cfg.TelegramBotToken, cfg.TelegramChatID, logger)
 	creds := credentials.New(store, cipher, registry, platform.OAuthApps(cfg), logger)
 	proc := worker.NewProcessor(cfg, store, redisClient, creds, registry, notif, logger).WithLimits(worker.APILimits())
+	// Posts and library items may never reference bucket media that has no media asset (422), whether
+	// cleanup is on or not. An empty public base URL (storage not set up) leaves the check off.
+	store.SetOwnedMediaBaseURL(s3Service.PublicBaseURL)
+	// Comment retries run in this process, so it cleans up after them too.
+	if cleaner := worker.NewMediaCleanerFromConfig(cfg, store, s3Service, fbClient, logger); cleaner != nil {
+		proc.WithMediaCleaner(cleaner)
+	}
 
 	apiServer := api.NewServer(cfg, store, redisClient, cipher, creds, registry, fbClient, s3Service, aiGen, notif, proc, logger)
 

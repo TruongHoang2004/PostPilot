@@ -390,6 +390,8 @@ type world struct {
 	over  chan struct{}
 	every time.Duration // between two due scans and two rounds of polling of a started process
 	quiet bool          // there is no Telegram
+	// cleaner, when set, is the media cleaner of every process.
+	cleaner worker.MediaCleaner
 }
 
 var quickLimits = worker.Limits{
@@ -480,6 +482,9 @@ func (w *world) process(f fault, change ...func(*worker.Limits)) *process {
 	p.Processor = worker.NewProcessor(cfg, p.store, w.queue, creds, registry, notif, logger).WithLimits(limits)
 	if w.files != nil {
 		p.WithMedia(w.files)
+	}
+	if w.cleaner != nil {
+		p.WithMediaCleaner(w.cleaner)
 	}
 	p.sched = worker.NewScheduler(cfg, p.store, w.queue, creds, registry, notif, logger)
 	return p

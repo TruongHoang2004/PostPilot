@@ -336,6 +336,9 @@ func (s *PostgresStore) CreatePostsBatch(ctx context.Context, batch *domain.Post
 			post.BatchID = batch.ID
 			post.BatchName = batch.Name
 		}
+		if err := s.lockOwnedMedia(ctx, tx, post.MediaURLs); err != nil {
+			return nil, err
+		}
 		if err := insertPost(ctx, tx, post); err != nil {
 			return nil, err
 		}
@@ -375,6 +378,11 @@ func (s *PostgresStore) UpdatePost(ctx context.Context, postID string, patch dom
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if patch.MediaURLs != nil {
+		if err := s.lockOwnedMedia(ctx, tx, post.MediaURLs); err != nil {
+			return nil, err
+		}
+	}
 	orgID := TenantFromContext(ctx).OrganizationID
 	res, err := tx.ExecContext(ctx, `
 	UPDATE posts SET content = $1, link_url = $2, media_type = $3, media_urls = $4::jsonb, queue_tier = $5,
@@ -498,6 +506,9 @@ func (m *InMemoryStore) insertPostLocked(post *domain.Post, tc *domain.TenantCon
 	} else {
 		post.ID = newUUID()
 	}
+	if err := m.missingOwnedMediaLocked(post.MediaURLs); err != nil {
+		return nil, err
+	}
 	post.QueueTier = domain.DetermineQueueTier(post.MediaType)
 	if post.MaxRetries <= 0 {
 		post.MaxRetries = 3
@@ -606,6 +617,10 @@ func (m *InMemoryStore) CreatePostsBatch(ctx context.Context, batch *domain.Post
 			}
 			incoming[post.ID] = true
 		}
+		// Checked before anything is stored, so a dead URL leaves no partial batch (like the transaction).
+		if err := m.missingOwnedMediaLocked(post.MediaURLs); err != nil {
+			return nil, err
+		}
 	}
 	now := time.Now().UTC()
 	if batch != nil {
@@ -657,6 +672,11 @@ func (m *InMemoryStore) UpdatePost(ctx context.Context, postID string, patch dom
 		return nil, err
 	}
 	updated.PublishRun = domain.NewRunID()
+	if patch.MediaURLs != nil {
+		if err := m.missingOwnedMediaLocked(updated.MediaURLs); err != nil {
+			return nil, err
+		}
+	}
 	if patch.Comments != nil { // a bad asset leaves the post unchanged, like the PostgreSQL transaction
 		comments, err := m.buildCommentsLocked(p.OrganizationID, commentOwnerPost, postID, commentsFromDrafts(*patch.Comments), time.Now().UTC())
 		if err != nil {
@@ -721,7 +741,7 @@ func insertComments(ctx context.Context, run sqlRunner, orgID string, owner comm
 			a := &c.Attachments[j]
 			a.Position = j + 1
 			if err := run.QueryRowContext(ctx, `WITH m AS (
-					SELECT id, public_url, mime_type FROM media_assets WHERE id = $3::uuid AND organization_id = $1
+					SELECT id, public_url, mime_type FROM media_assets WHERE id = $3::uuid AND organization_id = $1 FOR SHARE
 				), ins AS (
 					INSERT INTO comment_attachments (organization_id, comment_id, media_asset_id, position)
 					SELECT $1, $2::uuid, m.id, $4 FROM m RETURNING id
