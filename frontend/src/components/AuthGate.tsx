@@ -23,11 +23,11 @@ export function AuthGate() {
     }
   }, []);
   return <main className="dispatch-app auth-layout min-h-screen grid md:grid-cols-2">
-    <section className="auth-intro bg-blue-900 text-white p-8 flex flex-col justify-between gap-12"><span className="dispatch-brand text-xl font-bold">POSTPILOT ↗</span><div><p className="dispatch-eyebrow text-xs uppercase tracking-widest text-blue-200 mb-5">Nội dung có kế hoạch</p><h1 className="text-4xl sm:text-6xl font-medium tracking-tight">Mỗi bài viết.<br />Đúng thời điểm.</h1><p className="auth-description mt-6 max-w-sm text-blue-100 leading-relaxed">Soạn nội dung, cộng tác cùng đội nhóm và quản lý lịch đăng Facebook trong một không gian.</p></div><span className="text-xs">Lên lịch. Kết nối. Chia sẻ.</span></section>
+    <section className="auth-intro bg-blue-900 text-white p-8 flex flex-col justify-between gap-12"><span className="dispatch-brand text-xl font-bold">POSTPILOT ↗</span><div><p className="dispatch-eyebrow text-xs uppercase tracking-widest text-blue-200 mb-5">Nội dung có kế hoạch</p><h1 className="text-4xl sm:text-6xl font-medium tracking-tight">Mỗi bài viết.<br />Đúng thời điểm.</h1><p className="auth-description mt-6 max-w-sm text-blue-100 leading-relaxed">Soạn nội dung, cộng tác cùng đội nhóm và quản lý lịch đăng Facebook, YouTube và TikTok trong một không gian.</p></div><span className="text-xs">Lên lịch. Kết nối. Chia sẻ.</span></section>
     <section className="auth-form-area flex items-center justify-center p-6 sm:p-12 bg-white dark:bg-slate-900">
     <div className="w-full max-w-sm">
       <h2 className="text-3xl font-medium tracking-tight">{register ? "Bắt đầu với PostPilot." : "Chào mừng trở lại."}</h2>
-      <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">{register ? "Tạo tài khoản và workspace của bạn." : "Đăng nhập để quản lý Page và lịch đăng của bạn."}</p>
+      <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">{register ? "Tạo tài khoản và workspace của bạn." : "Đăng nhập để quản lý kênh và lịch đăng của bạn."}</p>
       {(error || workspaceError) && <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-800">{error || workspaceError}</p>}
       {api.getToken() && workspaceError ? <div className="mt-5 flex gap-4"><button onClick={() => void refreshOrgs()} className="text-blue-600">Thử lại</button><button onClick={logout}>Đăng xuất</button></div> :
       <form className="mt-6 space-y-4" onSubmit={async e => {
@@ -51,6 +51,7 @@ export function AuthGate() {
         </>}
         <button type="button" onClick={() => { setRegister(!register); setError(""); }} className="w-full text-sm text-blue-600">{register ? "Đã có tài khoản? Đăng nhập" : "Chưa có tài khoản? Đăng ký"}</button>
       </form>}
+      <p className="mt-6 text-xs text-slate-500">Khi tiếp tục, bạn đồng ý với <Link href="/terms" className="underline">Điều khoản</Link> và <Link href="/privacy" className="underline">Quyền riêng tư</Link>.</p>
       <nav className="mt-8 flex flex-wrap gap-x-4 gap-y-2 text-xs dispatch-muted"><Link href="/privacy">Quyền riêng tư</Link><Link href="/terms">Điều khoản</Link><Link href="/data-deletion">Xóa dữ liệu</Link></nav>
     </div>
     </section>

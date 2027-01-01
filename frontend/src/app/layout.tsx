@@ -6,7 +6,7 @@ import { OrgProvider } from "@/context/OrgContext";
 
 export const metadata: Metadata = {
   title: "PostPilot — Lịch đăng & Nội dung",
-  description: "Quản lý nội dung, phê duyệt và lên lịch đăng bài Facebook trong cùng một workspace.",
+  description: "Quản lý nội dung, phê duyệt và lên lịch đăng bài Facebook, YouTube và TikTok trong cùng một workspace.",
   icons: {
     icon: "/logo.svg",
     apple: "/logo.svg",

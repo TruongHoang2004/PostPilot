@@ -16,6 +16,7 @@ import { ActivityLog } from "@/components/ActivityLog";
 import { TeamAndGroupsManager } from "@/components/TeamAndGroupsManager";
 import { api } from "@/lib/api";
 import { Channel, Post, SystemHealth, SystemStats } from "@/lib/types";
+import { connectResult, hasStatistics, takeConnecting } from "@/lib/platforms";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
 
@@ -35,7 +36,7 @@ function Studio() {
   // closing the editor returns to the same filters and position.
   const [editing, setEditing] = useState<{ target: ComposerEdit; from: NavigationTab } | null>(null);
   const [savedCount, setSavedCount] = useState(0);
-  // Page health view: one per Page, linkable as ?page=<channel id> inside the Fanpage tab.
+  // Page health view: one per Page, linkable as ?page=<channel id> inside the tab of the channels.
   const [healthPageId, setHealthPageIdRaw] = useState<string | null>(null);
   const setHealthPageId = useCallback((id: string | null) => {
     setHealthPageIdRaw(id);
@@ -101,23 +102,15 @@ function Studio() {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const oauthStatus = params.get("oauth");
-    if (oauthStatus === "success") {
-      const count = params.get("count") || "các";
-      const skipped = params.get("skipped");
-      toast(`🎉 Đăng nhập Facebook thành công! Đã tự động kết nối và đồng bộ ${count} Fanpage vào hệ thống.`, "success");
-      if (skipped) alert({ title: "Một số Fanpage chưa được kết nối", message: `Các Fanpage sau đã được liên kết với một workspace khác nên bị bỏ qua: ${skipped}`, variant: "warning" });
+    const from = oauthStatus ? takeConnecting() : null;
+    if (oauthStatus === "success" || oauthStatus === "error") {
+      const { done, problem } = connectResult(from, params);
+      if (done) toast(done, "success");
+      if (problem) alert(problem);
       fetchAllData();
       window.history.replaceState({}, "", window.location.pathname);
     } else if (oauthStatus === "linked") {
       toast("Đã liên kết Facebook. Từ nay bạn có thể đăng nhập bằng Facebook.", "success");
-      window.history.replaceState({}, "", window.location.pathname);
-    } else if (oauthStatus === "error") {
-      const msg = params.get("message") || "Không thể xác thực Facebook";
-      alert({
-        title: "Đăng nhập Facebook thất bại",
-        message: msg,
-        variant: "danger",
-      });
       window.history.replaceState({}, "", window.location.pathname);
     }
   }, [fetchAllData, toast, alert]);
@@ -132,12 +125,16 @@ function Studio() {
   }, [autoRefresh, fetchAllData]);
 
 
+  // A link to a channel of a platform without statistics opens the list, where it can be connected again.
+  const linked = channels.find(c => c.id === healthPageId)?.platform;
+  const healthPage = hasStatistics(linked) ? healthPageId : null;
+  useEffect(() => { if (!hasStatistics(linked)) setHealthPageId(null); }, [linked, setHealthPageId]);
   const headings: Record<NavigationTab, { title: string }> = {
     history: { title: "Lịch đăng của bạn." },
     library: { title: "Kho nội dung." },
     studio: { title: editing ? "Sửa bài viết." : "Tạo bài viết." },
     approvals: { title: "Sẵn sàng để duyệt." },
-    pages: { title: healthPageId ? "Sức khoẻ Page." : "Fanpage." },
+    pages: { title: healthPage ? "Sức khoẻ Page." : "Kênh." },
     team: { title: "Cùng nhau làm nội dung." },
     activity: { title: "Nhật ký hoạt động." },
   };
@@ -149,15 +146,15 @@ function Studio() {
       <div className="dispatch-content">
       <main className="dispatch-main">
         <div className="dispatch-page-heading"><div><h1>{headings[activeTab].title}</h1></div>
-          {activeTab === "pages" && !healthPageId && canManageOrg && <button type="button" className="dispatch-button primary" onClick={() => setAddingPage(true)}><Plus size={16} aria-hidden="true" />Thêm Page</button>}
+          {activeTab === "pages" && !healthPage && canManageOrg && <button type="button" className="dispatch-button primary" onClick={() => setAddingPage(true)}><Plus size={16} aria-hidden="true" />Thêm kênh</button>}
         </div>
         {dataError && <div className="dispatch-error" role="alert">{dataError}<button onClick={fetchAllData}>Thử lại</button></div>}
-        {mounted("history") && <div hidden={activeTab !== "history"}><ScheduleView channels={channels} refreshToken={refreshToken} onRefresh={fetchAllData} onCompose={() => setActiveTab("studio")} onOpenLibrary={() => setActiveTab("library")} onEditPost={post => openEditor({ kind: "post", post })} onEditDraft={item => openEditor({ kind: "library", item })} /></div>}
-        {mounted("library") && <div hidden={activeTab !== "library"}><LibraryManager channels={channels} posts={upcoming} refreshToken={refreshToken} onChanged={fetchAllData} onCreate={() => setActiveTab("studio")} onEdit={item => openEditor({ kind: "library", item })} /></div>}
+        {mounted("history") && <div hidden={activeTab !== "history"}><ScheduleView channels={channels} refreshToken={refreshToken} onRefresh={fetchAllData} onCompose={() => setActiveTab("studio")} onOpenLibrary={() => setActiveTab("library")} onEditPost={post => openEditor({ kind: "post", post })} onEditDraft={(item, plan) => openEditor({ kind: "library", item, plan })} /></div>}
+        {mounted("library") && <div hidden={activeTab !== "library"}><LibraryManager channels={channels} posts={upcoming} refreshToken={refreshToken} onChanged={fetchAllData} onCreate={() => setActiveTab("studio")} onEdit={(item, plan) => openEditor({ kind: "library", item, plan })} /></div>}
         {editing && activeTab === "studio" && <section aria-label="Sửa bài viết"><PostComposer channels={channels} posts={upcoming} onSuccess={fetchAllData} edit={editing.target} onClose={closeEditor} /></section>}
         <section hidden={activeTab !== "studio" || !!editing} aria-label="Soạn bài viết"><PostComposer channels={channels} posts={upcoming} onSuccess={fetchAllData} /></section>
-        {activeTab === "pages" && healthPageId && <PageHealthView channelId={healthPageId} channels={channels} onSelect={setHealthPageId} onBack={() => setHealthPageId(null)} />}
-        {activeTab === "pages" && !healthPageId && <PageManager channels={channels} loading={loading} onRefresh={fetchAllData} onAdd={() => setAddingPage(true)} onOpenHealth={setHealthPageId} />}
+        {activeTab === "pages" && healthPage && <PageHealthView channelId={healthPage} channels={channels.filter(c => hasStatistics(c.platform))} onSelect={setHealthPageId} onBack={() => setHealthPageId(null)} />}
+        {activeTab === "pages" && !healthPage && <PageManager channels={channels} loading={loading} onRefresh={fetchAllData} onAdd={() => setAddingPage(true)} onOpenHealth={setHealthPageId} />}
         {addingPage && <AddPageDialog onClose={() => setAddingPage(false)} onAdded={fetchAllData} />}
         <div className="dispatch-legacy">
           {mounted("approvals") && <div hidden={activeTab !== "approvals"}><ApprovalInbox onEditPost={post => openEditor({ kind: "post", post })} reloadKey={savedCount} /></div>}

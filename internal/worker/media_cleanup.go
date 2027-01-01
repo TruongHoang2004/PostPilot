@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/TruongHoang2004/PostPilot/internal/app/credentials"
 	"github.com/TruongHoang2004/PostPilot/internal/app/mediacleanup"
 	"github.com/TruongHoang2004/PostPilot/internal/config"
-	"github.com/TruongHoang2004/PostPilot/internal/crypto"
 	"github.com/TruongHoang2004/PostPilot/internal/database"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/storage"
@@ -37,8 +37,8 @@ func NewMediaCleanerFromConfig(cfg *config.Config, store database.Store, objects
 }
 
 // PictureSource returns a lookup of the platform's preview image of a published object. It loads the
-// channel and decrypts its token only when called.
-func PictureSource(store database.Store, registry *domain.PublisherRegistry, cipher *crypto.TokenCipher, channelID, externalPostID, mediaType string) func(context.Context) (string, error) {
+// channel and gets its token (refreshed when due, like every other use) only when called.
+func PictureSource(store database.Store, registry *domain.PublisherRegistry, creds *credentials.Service, channelID, externalPostID, mediaType string) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
 		channel, err := store.GetChannelByID(ctx, channelID)
 		if err != nil {
@@ -52,21 +52,25 @@ func PictureSource(store database.Store, registry *domain.PublisherRegistry, cip
 		if !ok {
 			return "", fmt.Errorf("platform %s has no preview images", channel.Platform)
 		}
-		token, err := cipher.Decrypt(channel.EncryptedAccessToken)
-		if err != nil {
+		token, err := creds.AccessToken(ctx, channel)
+		var corrupt *credentials.CorruptError
+		if errors.As(err, &corrupt) {
 			return "", errors.New("token decryption error")
+		}
+		if err != nil {
+			return "", err
 		}
 		return source.PictureURL(ctx, token, externalPostID, mediaType)
 	}
 }
 
 // PictureSourceForPost is PictureSource for a post id: the post is loaded only when the preview is needed.
-func PictureSourceForPost(store database.Store, registry *domain.PublisherRegistry, cipher *crypto.TokenCipher, postID string) func(context.Context) (string, error) {
+func PictureSourceForPost(store database.Store, registry *domain.PublisherRegistry, creds *credentials.Service, postID string) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
 		post, err := store.GetPostByID(ctx, postID)
 		if err != nil {
 			return "", err
 		}
-		return PictureSource(store, registry, cipher, post.ChannelID, post.ExternalPostID, post.MediaType)(ctx)
+		return PictureSource(store, registry, creds, post.ChannelID, post.ExternalPostID, post.MediaType)(ctx)
 	}
 }

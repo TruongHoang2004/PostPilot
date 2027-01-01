@@ -30,7 +30,7 @@ func (healthGraph) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestChannelHealthReportRefreshAndTenantScope(t *testing.T) {
 	srv, handler, store := setupTestServer(t)
 	fb := facebook.NewClient("https://graph.facebook.com", "v20.0").WithHTTPClient(&http.Client{Transport: healthGraph{}})
-	srv.WithPublisherRegistry(domain.NewPublisherRegistry(facebook.NewPublisherAdapter(fb)))
+	srv.registry = testRegistry(t, fb)
 
 	ctx := domain.WithTenantContext(t.Context(), domain.DefaultTenantContext())
 	enc, _ := srv.cipher.Encrypt("EAAB_page_token")
@@ -50,7 +50,12 @@ func TestChannelHealthReportRefreshAndTenantScope(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = store.MarkPostPublished(ctx, p.ID, ch.ExternalID+"_"+string(rune('1'+i)), at)
+		_, _ = store.MarkPostPublished(ctx, p.ID, domain.Publication{ExternalPostID: ch.ExternalID + "_" + string(rune('1'+i)), PublishedAt: at})
+	}
+
+	if _, err := store.CreatePost(ctx, &domain.Post{ChannelID: a.ID, Content: "y", MediaType: domain.MediaTypeNone,
+		Status: domain.PostStatusAwaitingPlatform, ScheduledAt: time.Now().UTC().Add(-10 * time.Minute), MaxRetries: 3}); err != nil {
+		t.Fatal(err)
 	}
 
 	otherCtx := domain.WithTenantContext(t.Context(), &domain.TenantContext{OrganizationID: "11111111-2222-3333-4444-555555555555"})
@@ -79,6 +84,13 @@ func TestChannelHealthReportRefreshAndTenantScope(t *testing.T) {
 		shared[0].(map[string]any)["other_channel_name"] != "Page B" {
 		t.Fatalf("report: %v", report)
 	}
+	planned := 0.0
+	for _, day := range report["days"].([]any) {
+		planned += day.(map[string]any)["planned"].(float64)
+	}
+	if planned != 1 {
+		t.Fatalf("a post the platform still works on counts as planned: got %v", planned)
+	}
 	if strings.Contains(mustJSON(t, out), "EAAB_page_token") || strings.Contains(mustJSON(t, out), "encrypted") {
 		t.Fatal("health response leaks the page token")
 	}
@@ -102,6 +114,37 @@ func TestChannelHealthReportRefreshAndTenantScope(t *testing.T) {
 		parts := strings.SplitN(m, " ", 2)
 		if code, _ := call(parts[0], "/api/v1/channels/"+foreign.ID+parts[1]); code != http.StatusNotFound {
 			t.Fatalf("%s of another workspace's Page: got %d", m, code)
+		}
+	}
+}
+
+// The same video on a Page and on a channel of another platform is what the product is for, not a repetition.
+func TestHealthComparesChannelsOfOnePlatform(t *testing.T) {
+	for other, repeated := range map[domain.PlatformType]int{"FACEBOOK": 1, "": 1, "TESTPLAT": 0} {
+		f := newExpiringFixture(t)
+		enc, _ := f.s.cipher.Encrypt("token")
+		connect := func(platform domain.PlatformType, id string) *domain.Channel {
+			ch, err := f.s.store.UpsertChannel(f.tenant(t), &domain.Channel{Platform: platform, ExternalID: id, Name: id, EncryptedAccessToken: enc, TokenStatus: domain.TokenStatusActive, IsActive: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ch
+		}
+		page := connect(domain.PlatformFacebook, "page")
+		for _, ch := range []*domain.Channel{page, connect(other, "second")} {
+			if _, err := f.s.store.CreatePost(f.tenant(t), &domain.Post{ChannelID: ch.ID, Content: "Clip Tết", MediaType: domain.MediaTypeVideo, MediaURLs: []string{"https://cdn.example/clip.mp4"},
+				Status: domain.PostStatusScheduled, ScheduledAt: time.Now().UTC().Add(time.Minute), MaxRetries: 3}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		code, body := callAsOwner(t, f.s, f.h, http.MethodGet, "/api/v1/channels/"+page.ID+"/health")
+		var got struct {
+			Report struct {
+				Shared []domain.SharedContent `json:"shared_content"`
+			} `json:"report"`
+		}
+		if err := json.Unmarshal([]byte(body), &got); err != nil || code != http.StatusOK || len(got.Report.Shared) != repeated {
+			t.Errorf("%q: %d, %d repeated, %v", other, code, len(got.Report.Shared), err)
 		}
 	}
 }

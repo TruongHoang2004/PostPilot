@@ -2,17 +2,17 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
+	"github.com/TruongHoang2004/PostPilot/internal/app/credentials"
 	"github.com/TruongHoang2004/PostPilot/internal/config"
-	"github.com/TruongHoang2004/PostPilot/internal/crypto"
 	"github.com/TruongHoang2004/PostPilot/internal/database"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/notifier"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/redis"
-	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
 )
 
 // Scheduler is responsible for:
@@ -24,7 +24,7 @@ type Scheduler struct {
 	cfg      *config.Config
 	store    database.Store
 	redis    *redis.Client
-	cipher   *crypto.TokenCipher
+	creds    *credentials.Service
 	registry *domain.PublisherRegistry
 	notifier *notifier.TelegramNotifier
 	logger   *slog.Logger
@@ -34,32 +34,23 @@ func NewScheduler(
 	cfg *config.Config,
 	store database.Store,
 	redisClient *redis.Client,
-	cipher *crypto.TokenCipher,
-	fbClient *facebook.Client,
+	creds *credentials.Service,
+	registry *domain.PublisherRegistry,
 	notif *notifier.TelegramNotifier,
 	logger *slog.Logger,
 ) *Scheduler {
-	reg := domain.NewPublisherRegistry()
-	if fbClient != nil {
-		reg.Register(facebook.NewPublisherAdapter(fbClient))
+	if registry == nil {
+		panic("worker.NewScheduler: nil publisher registry")
 	}
 	return &Scheduler{
 		cfg:      cfg,
 		store:    store,
 		redis:    redisClient,
-		cipher:   cipher,
-		registry: reg,
+		creds:    creds,
+		registry: registry,
 		notifier: notif,
 		logger:   logger,
 	}
-}
-
-// WithPublisherRegistry configures a custom multi-platform adapter registry for the Scheduler.
-func (s *Scheduler) WithPublisherRegistry(reg *domain.PublisherRegistry) *Scheduler {
-	if reg != nil {
-		s.registry = reg
-	}
-	return s
 }
 
 // Start launches the background loops for due post scanning and token health checks.
@@ -71,7 +62,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 
 // HealthCollector returns a Page health collector over the scheduler's adapter registry.
 func (s *Scheduler) HealthCollector() *HealthCollector {
-	return NewHealthCollector(s.store, s.cipher, s.registry, s.notifier, s.cfg.FrontendURL, s.logger)
+	return NewHealthCollector(s.store, s.creds, s.registry, s.notifier, s.cfg.FrontendURL, s.logger)
 }
 
 func (s *Scheduler) runPageHealthCollector(ctx context.Context) {
@@ -137,20 +128,16 @@ func (s *Scheduler) scanOrganization(ctx context.Context) int {
 		return 0
 	}
 
+	ctx = context.WithoutCancel(ctx) // a claimed post needs its job also when the process is stopping
 	enqueued := 0
 	for _, p := range claimedPosts {
-		payload := domain.PublishJobPayload{
-			OrganizationID: p.OrganizationID,
-			PostID:         p.ID,
-			ChannelID:      p.ChannelID,
-			QueueTier:      p.QueueTier,
-			Attempt:        p.RetryCount + 1,
-			EnqueuedAt:     now,
-		}
+		payload := p.Job(now)
 		if err := s.redis.EnqueuePublishJob(ctx, payload); err != nil {
 			s.logger.Error("Failed to enqueue job to Redis, reverting post to retry", "post_id", p.ID, "error", err)
 			retryAt := now.Add(30 * time.Second)
-			_ = s.store.MarkPostFailedOrRetry(ctx, p.ID, p.RetryCount, &retryAt, domain.PostStatusFailed, 0, "redis enqueue error: "+err.Error())
+			if err := s.store.MarkPostFailedOrRetry(ctx, p.ID, p.PublishRun, domain.RunFailure{RetryCount: p.RetryCount, NextRetryAt: &retryAt, Message: "redis enqueue error: " + err.Error()}); err != nil {
+				s.logger.Error("Post stays QUEUED; recovery will push its job", "post_id", p.ID, "error", err)
+			}
 			continue
 		}
 		enqueued++
@@ -202,24 +189,49 @@ func (s *Scheduler) checkOrganizationTokens(ctx context.Context) {
 			continue
 		}
 
-		rawToken, err := s.cipher.Decrypt(channel.EncryptedAccessToken)
-		if err != nil {
+		rawToken, err := s.creds.AccessToken(ctx, &channel)
+		if err == nil && channel.HasRefreshToken() {
+			health, verifyErr := s.creds.Verify(ctx, &channel, publisher, rawToken)
+			if err = verifyErr; err == nil {
+				_ = s.store.MarkChannelTokenChecked(ctx, channel.ID, now)
+				if name := health.AccountName; name != "" && name != channel.Name {
+					if err := s.store.RenameChannel(ctx, channel.ID, name); err != nil {
+						s.logger.Warn("New name of a channel not stored", "channel_id", channel.ID, "error", err)
+					}
+				}
+				continue
+			}
+		}
+		var corrupt *credentials.CorruptError
+		switch {
+		case err == nil:
+		case errors.As(err, &corrupt):
 			s.logger.Error("Failed to decrypt channel token during health check", "channel_id", channel.ExternalID, "error", err)
+			continue
+		case errors.Is(err, credentials.ErrChannelDisconnected):
+			s.alertDisconnected(ctx, channel, publisher.Describe(), err)
+			continue
+		case errors.Is(err, credentials.ErrCredentialUnavailable):
+			s.logger.Warn("Channel token not checked this round", "channel_id", channel.ID, "platform", channel.Platform, "error", err)
+			continue
+		default:
+			s.logger.Error("Channel token cannot be checked", "channel_id", channel.ID, "platform", channel.Platform, "error", err)
 			continue
 		}
 
 		health, err := publisher.VerifyToken(ctx, rawToken)
 		if err != nil || health == nil || !health.IsValid {
 			_ = s.store.UpdateChannelTokenStatus(ctx, channel.ID, domain.TokenStatusExpired, now)
-			_ = s.notifier.Send(ctx, notifier.Message{
-				Text:       "❌ Page mất kết nối · " + channel.Name + connectionNote(channel) + "\nCần kết nối lại Facebook",
-				ButtonText: openPostLabel, ButtonURL: studioLink(s.cfg.FrontendURL, channel.OrganizationID, "page", channel.ID),
-			})
+			s.alertDisconnected(ctx, channel, publisher.Describe(), nil)
 			continue
 		}
 
 		_ = s.store.UpdateChannelTokenStatus(ctx, channel.ID, domain.TokenStatusActive, now)
 	}
+}
+
+func (s *Scheduler) alertDisconnected(ctx context.Context, channel domain.Channel, desc domain.PlatformDescriptor, reason error) {
+	_ = s.notifier.Send(ctx, disconnectedMessage(s.cfg.FrontendURL, channel, desc, reason))
 }
 
 // connectionNote names the platform account whose access a Page depends on, so an alert says who has to reconnect.

@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// S3Service generates AWS Signature V4 presigned PUT URLs
+// S3Service signs requests with AWS Signature V4 for uploads and reads,
 // compatible with MinIO (local Docker), AWS S3, and Cloudflare R2.
 type S3Service struct {
 	Provider      string // ProviderS3 or ProviderR2; informational, selects the setting names in Problems()
@@ -72,12 +72,11 @@ func (s *S3Service) GeneratePresignedPutURL(fileName string, expiresSeconds int)
 	if err != nil {
 		return nil, err
 	}
-	publicURL := fmt.Sprintf("%s/%s", s.PublicBaseURL, escapeObjectPath(storageKey))
 
 	return &PresignedUploadResult{
 		StorageKey: storageKey,
 		UploadURL:  uploadURL,
-		PublicURL:  publicURL,
+		PublicURL:  s.Address(storageKey),
 		ExpiresIn:  expiresSeconds,
 	}, nil
 }
@@ -152,13 +151,7 @@ func (s *S3Service) Upload(ctx context.Context, fileName, contentType string, da
 	client := &http.Client{Timeout: 600 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		// net/http embeds the full request URL (credential and signature in the query) in *url.Error;
-		// keep only the operation, host and cause so presigned URLs never reach the logs.
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			err = fmt.Errorf("%s %s: %w", urlErr.Op, req.URL.Host, urlErr.Err)
-		}
-		return "", "", fmt.Errorf("s3 put failed: %w", err)
+		return "", "", fmt.Errorf("s3 put failed: %w", withoutAddress(req, err))
 	}
 	defer resp.Body.Close()
 
@@ -168,6 +161,21 @@ func (s *S3Service) Upload(ctx context.Context, fileName, contentType string, da
 	}
 
 	return presigned.PublicURL, presigned.StorageKey, nil
+}
+
+// withoutAddress drops the request URL that net/http puts into its errors: the query holds the credential and the
+// signature. The operation, the host and the cause stay, unless the cause quotes an answer that repeats the address.
+func withoutAddress(req *http.Request, err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	for _, secret := range []string{"X-Amz-", req.URL.Query().Get("X-Amz-Signature"), path.Base(req.URL.Path), path.Base(req.URL.EscapedPath())} {
+		if strings.Contains(urlErr.Err.Error(), secret) {
+			return fmt.Errorf("%s %s: the answer could not be read", urlErr.Op, req.URL.Host)
+		}
+	}
+	return fmt.Errorf("%s %s: %w", urlErr.Op, req.URL.Host, urlErr.Err)
 }
 
 func hmacSHA256(key, data []byte) []byte {

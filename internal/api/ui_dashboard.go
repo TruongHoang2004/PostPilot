@@ -120,7 +120,7 @@ const dashboardHTML = `<!DOCTYPE html>
       font-weight: 600;
     }
     .status-PUBLISHED, .status-ACTIVE { background: rgba(16,185,129,0.2); color: #34d399; }
-    .status-SCHEDULED, .status-QUEUED { background: rgba(245,158,11,0.2); color: #fbbf24; }
+    .status-SCHEDULED, .status-QUEUED, .status-AWAITING_PLATFORM { background: rgba(245,158,11,0.2); color: #fbbf24; }
     .status-FAILED, .status-EXPIRED { background: rgba(239,68,68,0.2); color: #f87171; }
     .upload-zone {
       border: 2px dashed var(--border);
@@ -199,7 +199,7 @@ const dashboardHTML = `<!DOCTYPE html>
       <div class="stat-card"><div class="label">Đang Hẹn Giờ</div><div class="value" id="st-scheduled">0</div></div>
       <div class="stat-card"><div class="label">Đã Đăng Thành Công</div><div class="value" id="st-published">0</div></div>
       <div class="stat-card"><div class="label">Lỗi / Đang Retry</div><div class="value" id="st-failed">0</div></div>
-      <div class="stat-card"><div class="label">Fast / Heavy Queue</div><div class="value" id="st-queues">0 / 0</div></div>
+      <div class="stat-card"><div class="label">Fast / Heavy / Upload Queue</div><div class="value" id="st-queues">0 / 0 / 0</div></div>
     </div>
 
     <div class="main-grid">
@@ -351,7 +351,7 @@ const dashboardHTML = `<!DOCTYPE html>
         document.getElementById('st-scheduled').textContent = stats.scheduled_posts;
         document.getElementById('st-published').textContent = stats.published_posts;
         document.getElementById('st-failed').textContent = stats.failed_posts;
-        document.getElementById('st-queues').textContent = stats.fast_queue_depth + ' / ' + stats.heavy_queue_depth;
+        document.getElementById('st-queues').textContent = stats.fast_queue_depth + ' / ' + stats.heavy_queue_depth + ' / ' + stats.upload_queue_depth;
 
         const channelsData = await fetch('/api/v1/channels').then(r => r.json());
         const channels = channelsData.channels || [];
@@ -617,7 +617,13 @@ const dashboardHTML = `<!DOCTYPE html>
     }
 
     async function publishNow(id) {
-      await fetch('/api/v1/posts/' + id + '/publish-now?sync=true', { method: 'POST' });
+      const send = resend => fetch('/api/v1/posts/' + id + '/publish-now?sync=true' + (resend ? '&resend=true' : ''), { method: 'POST' });
+      const res = await send(false);
+      if (!res.ok) {
+        const answer = await res.json().catch(() => ({}));
+        if (!answer.publication_unconfirmed) alert(answer.error || 'Chưa đăng được');
+        else if (confirm('Bài có thể đã lên Facebook. Đăng lại?')) await send(true);
+      }
       refreshAll();
     }
 

@@ -11,6 +11,7 @@ import (
 var (
 	_ domain.PublisherPort  = (*PublisherAdapter)(nil)
 	_ domain.CommenterPort  = (*PublisherAdapter)(nil)
+	_ domain.Permalinker    = (*PublisherAdapter)(nil)
 	_ domain.PublisherError = (*GraphAPIError)(nil)
 )
 
@@ -33,6 +34,25 @@ func (a *PublisherAdapter) Client() *Client {
 // Platform returns the FACEBOOK platform identifier.
 func (a *PublisherAdapter) Platform() domain.PlatformType {
 	return domain.PlatformFacebook
+}
+
+// Describe declares Facebook Pages: every media type and comments under published posts.
+func (a *PublisherAdapter) Describe() domain.PlatformDescriptor {
+	return domain.PlatformDescriptor{
+		Platform:    domain.PlatformFacebook,
+		DisplayName: "Facebook",
+		AccountNoun: "Page",
+		MediaTypes: []string{
+			domain.MediaTypeNone, domain.MediaTypeLink, domain.MediaTypeImage,
+			domain.MediaTypeAlbum, domain.MediaTypeVideo, domain.MediaTypeReel,
+		},
+		Comments: true,
+	}
+}
+
+// PermalinkURL returns the public URL of a published object.
+func (a *PublisherAdapter) PermalinkURL(_ domain.Channel, externalPostID string) string {
+	return "https://facebook.com/" + externalPostID
 }
 
 // Publish transforms generic publish requests from the Core Domain into Meta Graph API calls.
@@ -71,7 +91,7 @@ func (a *PublisherAdapter) VerifyToken(ctx context.Context, accessToken string) 
 		IsValid:   info.IsValid,
 		ExpiresAt: info.ExpiresAt,
 		Scopes:    info.Scopes,
-		RawInfo:   info,
+		Info:      domain.TokenInfo(*info),
 	}, nil
 }
 

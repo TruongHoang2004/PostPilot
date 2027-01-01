@@ -13,10 +13,12 @@ const (
 	PostStatusScheduled       = "SCHEDULED"
 	PostStatusQueued          = "QUEUED"
 	PostStatusProcessing      = "PROCESSING"
-	PostStatusPublished       = "PUBLISHED"
-	PostStatusFailed          = "FAILED"
-	PostStatusCancelled       = "CANCELLED"
-	PostStatusRejected        = "REJECTED"
+	// PostStatusAwaitingPlatform: the platform has everything and is still working; PostPilot asks until it knows.
+	PostStatusAwaitingPlatform = "AWAITING_PLATFORM"
+	PostStatusPublished        = "PUBLISHED"
+	PostStatusFailed           = "FAILED"
+	PostStatusCancelled        = "CANCELLED"
+	PostStatusRejected         = "REJECTED"
 )
 
 // Post comment status constants.
@@ -120,6 +122,8 @@ type PostComment struct {
 const (
 	QueueTierFast  = "FAST"  // For NONE, LINK, IMAGE, ALBUM
 	QueueTierHeavy = "HEAVY" // For VIDEO, REEL
+	// QueueTierUpload is for jobs of platforms with SendsFiles. A post never carries it: its worker passes the job on.
+	QueueTierUpload = "UPLOAD"
 )
 
 // Post is the core Aggregate Root of the "Post & Publishing" bounded context.
@@ -131,6 +135,8 @@ type Post struct {
 	LibraryItemID  string `json:"library_item_id,omitempty"`
 	// DeleteAfterPublish soft-deletes the source library item once this post is published.
 	DeleteAfterPublish bool `json:"delete_after_publish"`
+	// PlatformOptions holds the options of the post's own platform only.
+	PlatformOptions PlatformOptions `json:"platform_options,omitempty"`
 	// Comments are posted under the post, in order, right after it is published. Their outcome is
 	// tracked per comment and never changes Status. Loaded on demand (detail view), not in lists.
 	Comments          []PostComment `json:"comments,omitempty"`
@@ -157,9 +163,14 @@ type Post struct {
 	NextRetryAt       *time.Time    `json:"next_retry_at,omitempty"`
 	LastErrorCode     int           `json:"last_error_code,omitempty"`
 	LastErrorMessage  string        `json:"last_error_message,omitempty"`
-	CreatedBy         string        `json:"created_by"`
-	CreatedAt         time.Time     `json:"created_at"`
-	UpdatedAt         time.Time     `json:"updated_at"`
+	// PublishRun, OutcomeUnknown and EncryptedPublishHandle: see run.go. Clients see publication_unconfirmed instead.
+	PublishRun     string `json:"-"`
+	OutcomeUnknown bool   `json:"-"`
+	// EncryptedPublishHandle is the sealed PublishHandle of the publication that is open at the platform; empty: none.
+	EncryptedPublishHandle string    `json:"-"`
+	CreatedBy              string    `json:"created_by"`
+	CreatedAt              time.Time `json:"created_at"`
+	UpdatedAt              time.Time `json:"updated_at"`
 }
 
 // DetermineQueueTier automatically routes the post to FAST or HEAVY queue based on media type.
@@ -184,6 +195,10 @@ func (p *Post) CanCancel() bool {
 		p.Status == PostStatusPendingApproval ||
 		p.Status == PostStatusRejected
 }
+
+// CanUnschedule reports whether the post may go back to being a draft. A post that may be public may not: the draft
+// would look as if it was never sent.
+func (p *Post) CanUnschedule() bool { return p.CanCancel() && !p.MayBePublic() }
 
 // CanReview checks if a post is in a reviewable state (PENDING_APPROVAL).
 func (p *Post) CanReview() bool {
@@ -283,6 +298,10 @@ type PublishJobPayload struct {
 	QueueTier      string    `json:"queue_tier"`
 	Attempt        int       `json:"attempt"`
 	EnqueuedAt     time.Time `json:"enqueued_at"`
+	RunID          string    `json:"run_id,omitempty"` // empty in jobs from before runs existed
+	// Anew: a person wants the post sent again if the platform still does not confirm the open publication. A job that
+	// recovery pushes again has lost this wish and only asks.
+	Anew bool `json:"anew,omitempty"`
 }
 
 // SystemStats aggregates high-level dashboard metrics.
@@ -297,6 +316,7 @@ type SystemStats struct {
 	RejectedPosts        int `json:"rejected_posts"`
 	FastQueueDepth       int `json:"fast_queue_depth"`
 	HeavyQueueDepth      int `json:"heavy_queue_depth"`
+	UploadQueueDepth     int `json:"upload_queue_depth"`
 }
 
 // CanResubmit reports whether an author may send the post to review (a draft, or one a reviewer rejected).
@@ -304,8 +324,12 @@ func (p *Post) CanResubmit() bool {
 	return p.Status == PostStatusDraft || p.Status == PostStatusRejected
 }
 
-// CanEdit reports whether content and schedule may still be changed by an author.
+// CanEdit reports whether content and schedule may still be changed by an author. A post that may be public may not: a
+// new time or text would send it a second time.
 func (p *Post) CanEdit() bool {
+	if p.MayBePublic() {
+		return false
+	}
 	for _, s := range EditablePostStatuses() {
 		if p.Status == s {
 			return true
@@ -340,6 +364,9 @@ func (p *Post) ApplyPatch(patch PostPatch, now time.Time) error {
 	}
 	if p.MediaURLs == nil {
 		p.MediaURLs = []string{}
+	}
+	if patch.PlatformOptions != nil {
+		p.PlatformOptions = patch.PlatformOptions.Clone()
 	}
 	p.MediaType = NormalizeMediaType(p.MediaType, p.LinkURL)
 	p.QueueTier = DetermineQueueTier(p.MediaType)

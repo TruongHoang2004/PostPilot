@@ -19,6 +19,7 @@ import (
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/notifier"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/redis"
+	"github.com/TruongHoang2004/PostPilot/internal/platform"
 	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
 )
 
@@ -30,6 +31,15 @@ func (m mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	rec := httptest.NewRecorder()
 	m.fn(rec, req)
 	return rec.Result(), nil
+}
+
+func testRegistry(t *testing.T, fbClient *facebook.Client) *domain.PublisherRegistry {
+	t.Helper()
+	registry, err := platform.NewRegistry(platform.Deps{Facebook: fbClient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return registry
 }
 
 func TestSchedulerAndProcessorEndToEnd(t *testing.T) {
@@ -79,8 +89,8 @@ func TestSchedulerAndProcessorEndToEnd(t *testing.T) {
 		t.Fatalf("create post error: %v", err)
 	}
 
-	sched := NewScheduler(cfg, store, redisClient, cipher, fbClient, notif, logger)
-	proc := NewProcessor(cfg, store, redisClient, cipher, fbClient, notif, logger)
+	sched := NewScheduler(cfg, store, redisClient, testCreds(store, cipher, testRegistry(t, fbClient)), testRegistry(t, fbClient), notif, logger)
+	proc := NewProcessor(cfg, store, redisClient, testCreds(store, cipher, testRegistry(t, fbClient)), testRegistry(t, fbClient), notif, logger)
 
 	enqueued := sched.ScanAndEnqueueDuePosts(domain.WithTenantContext(context.Background(), domain.DefaultTenantContext()))
 	if enqueued != 1 {
@@ -157,8 +167,8 @@ func TestSchedulerAndProcessorOtherOrganization(t *testing.T) {
 		t.Fatalf("create post error: %v", err)
 	}
 
-	sched := NewScheduler(cfg, store, redisClient, cipher, fbClient, notif, logger)
-	proc := NewProcessor(cfg, store, redisClient, cipher, fbClient, notif, logger)
+	sched := NewScheduler(cfg, store, redisClient, testCreds(store, cipher, testRegistry(t, fbClient)), testRegistry(t, fbClient), notif, logger)
+	proc := NewProcessor(cfg, store, redisClient, testCreds(store, cipher, testRegistry(t, fbClient)), testRegistry(t, fbClient), notif, logger)
 
 	enqueued := sched.ScanAndEnqueueDuePosts(domain.WithTenantContext(context.Background(), &domain.TenantContext{OrganizationID: "workspace-b"}))
 	if enqueued != 1 {
@@ -191,20 +201,20 @@ func TestSchedulerAndProcessorOtherOrganization(t *testing.T) {
 	}
 }
 
-func TestComputeBackoffDuration(t *testing.T) {
-	d1 := ComputeBackoffDuration(1)
+func TestRetryDelay(t *testing.T) {
+	d1 := domain.RetryDelay(1)
 	if d1 != 1*time.Minute {
 		t.Fatalf("expected 1m for attempt 1, got %v", d1)
 	}
-	d2 := ComputeBackoffDuration(2)
+	d2 := domain.RetryDelay(2)
 	if d2 != 5*time.Minute {
 		t.Fatalf("expected 5m for attempt 2, got %v", d2)
 	}
-	d3 := ComputeBackoffDuration(3)
+	d3 := domain.RetryDelay(3)
 	if d3 != 15*time.Minute {
 		t.Fatalf("expected 15m for attempt 3, got %v", d3)
 	}
-	d4 := ComputeBackoffDuration(4)
+	d4 := domain.RetryDelay(4)
 	if d4 != 15*time.Minute {
 		t.Fatalf("expected 15m for attempt 4, got %v", d4)
 	}
@@ -242,7 +252,7 @@ func TestProcessorArchivesLibraryItemAfterPublish(t *testing.T) {
 	}
 	keepPost, dropPost := mk(keepItem, false), mk(dropItem, true)
 
-	proc := NewProcessor(cfg, store, redisClient, cipher, fbClient, notif, logger)
+	proc := NewProcessor(cfg, store, redisClient, testCreds(store, cipher, testRegistry(t, fbClient)), testRegistry(t, fbClient), notif, logger)
 	for _, p := range []*domain.Post{keepPost, dropPost} {
 		if err := proc.ProcessPostByID(ctx, p.ID); err != nil {
 			t.Fatalf("process %s: %v", p.ID, err)
@@ -266,9 +276,9 @@ func TestProcessorArchivesLibraryItemAfterPublish(t *testing.T) {
 // answers comment calls through commentReply (by message) and records every path it sees.
 func runCommentCase(t *testing.T, commentReply func(w http.ResponseWriter, form url.Values), mkDrafts ...func(ctx context.Context, store *database.InMemoryStore) []domain.PostComment) ([]domain.PostComment, *domain.Post, []string) {
 	t.Helper()
-	old := commentDelays
-	commentDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
-	t.Cleanup(func() { commentDelays = old })
+	old := DefaultLimits.CommentDelays
+	DefaultLimits.CommentDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { DefaultLimits.CommentDelays = old })
 
 	cfg := config.Load()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -302,7 +312,7 @@ func runCommentCase(t *testing.T, commentReply func(w http.ResponseWriter, form 
 	if err != nil {
 		t.Fatal(err)
 	}
-	proc := NewProcessor(cfg, store, redis.NewInMemoryClient(), cipher, fbClient, notifier.NewTelegramNotifier("", "", logger), logger)
+	proc := NewProcessor(cfg, store, redis.NewInMemoryClient(), testCreds(store, cipher, testRegistry(t, fbClient)), testRegistry(t, fbClient), notifier.NewTelegramNotifier("", "", logger), logger)
 	if err := proc.ProcessPostByID(ctx, post.ID); err != nil {
 		t.Fatalf("process: %v", err)
 	}
@@ -369,9 +379,9 @@ func TestProcessorSendsImageAttachmentFromMediaAssetAndKeepsAllLinksInMessage(t 
 }
 
 func TestRetryFailedCommentsPostsOnlyTheFailedOnesOnce(t *testing.T) {
-	old := commentDelays
-	commentDelays = []time.Duration{time.Millisecond}
-	t.Cleanup(func() { commentDelays = old })
+	old := DefaultLimits.CommentDelays
+	DefaultLimits.CommentDelays = []time.Duration{time.Millisecond}
+	t.Cleanup(func() { DefaultLimits.CommentDelays = old })
 
 	cfg := config.Load()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -405,7 +415,7 @@ func TestRetryFailedCommentsPostsOnlyTheFailedOnesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proc := NewProcessor(cfg, store, redis.NewInMemoryClient(), cipher, fbClient, notifier.NewTelegramNotifier("", "", logger), logger)
+	proc := NewProcessor(cfg, store, redis.NewInMemoryClient(), testCreds(store, cipher, testRegistry(t, fbClient)), testRegistry(t, fbClient), notifier.NewTelegramNotifier("", "", logger), logger)
 
 	// Not published yet: nothing to retry.
 	if _, err := proc.RetryFailedComments(ctx, post.ID); !errors.Is(err, ErrCommentsNotRetryable) {
@@ -450,9 +460,9 @@ func TestPublishSendsOneShortNoticeWithTheCommentResult(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer tg.Close()
-	old := commentDelays
-	commentDelays = []time.Duration{time.Millisecond}
-	t.Cleanup(func() { commentDelays = old })
+	old := DefaultLimits.CommentDelays
+	DefaultLimits.CommentDelays = []time.Duration{time.Millisecond}
+	t.Cleanup(func() { DefaultLimits.CommentDelays = old })
 
 	cfg := config.Load()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -480,7 +490,7 @@ func TestPublishSendsOneShortNoticeWithTheCommentResult(t *testing.T) {
 	post, _ := store.CreatePost(ctx, &domain.Post{ChannelID: ch.ID, Content: "hello\nworld", MediaType: domain.MediaTypeNone, Status: domain.PostStatusScheduled, ScheduledAt: time.Now().UTC().Add(-time.Minute), MaxRetries: 3,
 		Comments: []domain.PostComment{{Content: "first"}, {Content: "second"}}})
 	notif := notifier.NewTelegramNotifier("1:t", "-100", logger).WithAPIBase(tg.URL)
-	if err := NewProcessor(cfg, store, redis.NewInMemoryClient(), cipher, fbClient, notif, logger).ProcessPostByID(ctx, post.ID); err != nil {
+	if err := NewProcessor(cfg, store, redis.NewInMemoryClient(), testCreds(store, cipher, testRegistry(t, fbClient)), testRegistry(t, fbClient), notif, logger).ProcessPostByID(ctx, post.ID); err != nil {
 		t.Fatal(err)
 	}
 	want := "⚠️ Đã đăng · Shop A\nhttps://facebook.com/321_654\nBình luận: 1/2\nLỗi bình luận 1: Page thiếu quyền, cần kết nối lại Facebook"

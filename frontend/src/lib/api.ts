@@ -26,6 +26,8 @@ import {
   Organization,
   OrganizationInvitation,
   OrganizationMember,
+  PlatformDescriptor,
+  PlatformOptions,
   PlatformType,
   Post,
   PublishLog,
@@ -74,17 +76,26 @@ function expireMatchingSession(token: string | null | undefined) {
   }
 }
 
+/** The refusal of a foreign file in the words of the studio: no form can tell whose file an address is. Other texts stay. */
+const inWords = (message: string): string =>
+  message.replace(/^(.+) only takes files uploaded to PostPilot(?: \(channel .*\))?$/, "$1 chỉ nhận tệp tải lên PostPilot.");
+
 async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
     if (res.status === 401) expireMatchingSession(responseTokens.get(res));
     let errorMsg = `HTTP Error ${res.status}`;
+    let waitingUntil: string | undefined, reason: string | undefined; // the platform takes no post before, and why
+    let openPosts: number | undefined;                                 // posts of a channel that are on their way
     try {
       const data = await res.json();
-      if (data.error) errorMsg = data.error;
+      if (data.error) errorMsg = inWords(data.error);
+      waitingUntil = data.waiting_until;
+      reason = data.reason;
+      openPosts = data.open_posts;
     } catch {
       // ignore
     }
-    throw new Error(errorMsg);
+    throw Object.assign(new Error(errorMsg), { status: res.status, waitingUntil, reason, openPosts });
   }
   return res.json() as Promise<T>;
 }
@@ -344,6 +355,15 @@ export const api = {
     return data.connections || [];
   },
 
+  async getPlatforms(): Promise<PlatformDescriptor[]> {
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/platforms`, {
+      cache: "no-store",
+      headers: getHeaders(),
+    });
+    const data = await handleResponse<{ platforms: PlatformDescriptor[] }>(res);
+    return data.platforms || [];
+  },
+
   async createChannel(channel: {
     platform?: PlatformType;
     external_id: string;
@@ -359,12 +379,13 @@ export const api = {
     return handleResponse<Channel>(res);
   },
 
-  async deleteChannel(channelID: string): Promise<{ message: string; channel_id: string }> {
-    const res = await fetchWithIdentity(`${API_BASE}/api/v1/channels/${channelID}`, {
+  /** abandon also gives up the posts that are on their way. access_revoked is false when the platform may still accept what PostPilot held. */
+  async deleteChannel(channelID: string, abandon = false): Promise<{ message: string; channel_id: string; access_revoked?: boolean }> {
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/channels/${channelID}${abandon ? "?abandon=true" : ""}`, {
       method: "DELETE",
       headers: getHeaders(),
     });
-    return handleResponse<{ message: string; channel_id: string }>(res);
+    return handleResponse<{ message: string; channel_id: string; access_revoked?: boolean }>(res);
   },
 
   async verifyChannelToken(channelID: string): Promise<VerifyTokenResponse> {
@@ -429,8 +450,9 @@ export const api = {
     await handleResponse(res);
   },
 
-  async getFBOAuthLoginUrl(): Promise<string> {
-    const res = await fetchWithIdentity(`${API_BASE}/api/v1/auth/facebook/login`, {
+  /** The page on which a platform asks whether PostPilot may publish on its accounts. */
+  async getConnectUrl(platform: PlatformType): Promise<string> {
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/auth/${platform.toLowerCase()}/login`, {
       cache: "no-store",
       headers: getHeaders(),
     });
@@ -519,7 +541,8 @@ export const api = {
     return handleResponse<LibraryItem>(res);
   },
 
-  async updateLibraryItem(id: string, patch: LibraryInput): Promise<LibraryItem> {
+  /** The options are part of every update: a form that leaves them out would keep some that it no longer shows. */
+  async updateLibraryItem(id: string, patch: LibraryInput & Required<Pick<LibraryInput, "platform_options">>): Promise<LibraryItem> {
     const res = await fetchWithIdentity(`${API_BASE}/api/v1/library/${id}`, { method: "PATCH", headers: getHeaders({ "Content-Type": "application/json" }), body: JSON.stringify(patch) });
     return handleResponse<LibraryItem>(res);
   },
@@ -566,6 +589,7 @@ export const api = {
     link_url?: string;
     media_urls?: string[];
     comments?: CommentInput[];
+    platform_options?: PlatformOptions;
     scheduled_at?: string;
     publish_now?: boolean;
     submit_for_approval?: boolean;
@@ -579,8 +603,9 @@ export const api = {
     return handleResponse<any>(res);
   },
 
-  async publishPostNow(id: string, sync = true): Promise<any> {
-    const res = await fetchWithIdentity(`${API_BASE}/api/v1/posts/${id}/publish-now?sync=${sync}`, {
+  /** resend sends a post again that may already be public. */
+  async publishPostNow(id: string, sync = true, resend = false): Promise<any> {
+    const res = await fetchWithIdentity(`${API_BASE}/api/v1/posts/${id}/publish-now?sync=${sync}${resend ? "&resend=true" : ""}`, {
       method: "POST",
       headers: getHeaders(),
     });

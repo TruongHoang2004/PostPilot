@@ -11,6 +11,7 @@ import {
   OrgRole,
 } from "@/lib/types";
 import { api } from "@/lib/api";
+import { platformName } from "@/lib/platforms";
 import { useOrg } from "@/context/OrgContext";
 import { useDialog } from "@/context/DialogContext";
 import {
@@ -786,7 +787,7 @@ export function TeamAndGroupsManager() {
                         <div className="truncate pr-2">
                           <span className="block truncate">{ch.name}</span>
                           <span className="text-[10px] text-slate-500 block truncate">
-                            {ch.platform || "FACEBOOK"} • {ch.external_id}
+                            {platformName(ch.platform)} • {ch.external_id}
                           </span>
                         </div>
                         {isSelected && <Check className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />}

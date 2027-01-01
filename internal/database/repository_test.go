@@ -574,16 +574,18 @@ func TestEntityMutationsRequireTheirOrganization(t *testing.T) {
 		t.Fatal(err)
 	}
 	operations := []func() error{
-		func() error { return store.MarkPostProcessing(b, post.ID) },
-		func() error { return store.MarkPostPublished(b, post.ID, "external", time.Now()) },
-		func() error { return store.MarkPostFailedOrRetry(b, post.ID, 1, nil, domain.PostStatusFailed, 0, "x") },
+		func() error { _, err := store.StartPost(b, post.ID, "", "run"); return err },
+		func() error { return publishedAs(b, store, post.ID, "external", time.Now()) },
+		func() error {
+			return store.MarkPostFailedOrRetry(b, post.ID, "run", domain.RunFailure{RetryCount: 1, Message: "x"})
+		},
 		func() error {
 			_, err := store.ReviewPost(b, post.ID, "reviewer", domain.ApprovalActionApproved, "")
 			return err
 		},
 		func() error { return store.UpdateChannelTokenStatus(b, ch.ID, domain.TokenStatusExpired, time.Now()) },
 		func() error { return store.UpdateChannelRateLimit(b, ch.ID, domain.RateLimitUsage{}) },
-		func() error { return store.MarkPostProcessing(t.Context(), post.ID) },
+		func() error { _, err := store.StartPost(t.Context(), post.ID, "", "run"); return err },
 	}
 	for i, op := range operations {
 		if err := op(); err == nil {
@@ -593,6 +595,49 @@ func TestEntityMutationsRequireTheirOrganization(t *testing.T) {
 	current, _ := store.GetPostByID(a, post.ID)
 	if current.Status != domain.PostStatusPendingApproval {
 		t.Fatal("foreign mutation changed post")
+	}
+
+	// Knowing the run does not help either.
+	planned, err := store.CreatePost(a, &domain.Post{ChannelID: ch.ID, Status: domain.PostStatusScheduled, ScheduledAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.QueuePost(b, planned.ID, planned.PublishRun, time.Now()); err == nil {
+		t.Fatal("a foreign workspace queued the post")
+	}
+	queued, err := store.QueuePost(a, planned.ID, planned.PublishRun, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.StartPost(b, planned.ID, queued.PublishRun, "run"); err == nil {
+		t.Fatal("a foreign workspace started the post")
+	}
+	if _, err := store.StartPost(a, planned.ID, queued.PublishRun, "run"); err != nil {
+		t.Fatal(err)
+	}
+	for name, op := range map[string]func(context.Context) error{
+		"renew": func(ctx context.Context) error { return store.RenewRun(ctx, planned.ID, "run") },
+		"save":  func(ctx context.Context) error { return store.SavePublishHandle(ctx, planned.ID, "run", "sealed") },
+		"await": func(ctx context.Context) error { return store.MarkPostAwaiting(ctx, planned.ID, "run", time.Second) },
+		"plan":  func(ctx context.Context) error { return store.PlanPoll(ctx, planned.ID, "run", time.Second) },
+		"fail": func(ctx context.Context) error {
+			return store.MarkPostFailedOrRetry(ctx, planned.ID, "run", domain.RunFailure{RetryCount: 1, Message: "x"})
+		},
+		"publish": func(ctx context.Context) error {
+			_, err := store.MarkPostPublished(ctx, planned.ID, domain.Publication{Run: "run", ExternalPostID: "x", PublishedAt: time.Now()})
+			return err
+		},
+		"cancel": func(ctx context.Context) error { return store.CancelPost(ctx, planned.ID) },
+	} {
+		if err := op(b); err == nil {
+			t.Errorf("a foreign workspace may %s the post", name)
+		}
+		if err := op(t.Context()); err == nil {
+			t.Errorf("without a workspace anyone may %s the post", name)
+		}
+	}
+	if got, _ := store.GetPostByID(a, planned.ID); got.Status != domain.PostStatusProcessing || got.PublishRun != "run" || got.HasPublishHandle() {
+		t.Fatalf("a foreign mutation changed the post: %+v", got)
 	}
 }
 

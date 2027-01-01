@@ -21,14 +21,14 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/TruongHoang2004/PostPilot/internal/app/credentials"
 	"github.com/TruongHoang2004/PostPilot/internal/app/mediacleanup"
 	"github.com/TruongHoang2004/PostPilot/internal/config"
 	"github.com/TruongHoang2004/PostPilot/internal/crypto"
 	"github.com/TruongHoang2004/PostPilot/internal/database"
 	_ "github.com/TruongHoang2004/PostPilot/internal/database/pgdriver"
-	"github.com/TruongHoang2004/PostPilot/internal/domain"
 	"github.com/TruongHoang2004/PostPilot/internal/infra/storage"
-	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
+	"github.com/TruongHoang2004/PostPilot/internal/platform"
 	"github.com/TruongHoang2004/PostPilot/internal/worker"
 )
 
@@ -70,8 +70,12 @@ func run(apply bool) int {
 		logger.Error("invalid TOKEN_ENCRYPTION_KEY", "error", err)
 		return mediacleanup.ExitFailures
 	}
-	fbClient := facebook.NewClient(cfg.FBGraphBaseURL, cfg.FBGraphVersion)
-	registry := domain.NewPublisherRegistry(facebook.NewPublisherAdapter(fbClient))
+	registry, fbClient, err := platform.BuildFromConfig(cfg, logger)
+	if err != nil {
+		logger.Error("cannot build publishing platforms", "error", err)
+		return mediacleanup.ExitFailures
+	}
+	creds := credentials.New(store, cipher, registry, platform.OAuthApps(cfg), logger)
 
 	cleaner := mediacleanup.New(store, objects, fbClient, cfg.MediaPlaceholderURL, logger)
 	return mediacleanup.Backfill(ctx, store, cleaner, mediacleanup.BackfillOptions{
@@ -81,7 +85,7 @@ func run(apply bool) int {
 		Pause:   mediacleanup.DefaultBackfillPause,
 		Out:     os.Stdout,
 		PictureFor: func(postID string) mediacleanup.PictureSource {
-			return worker.PictureSourceForPost(store, registry, cipher, postID)
+			return worker.PictureSourceForPost(store, registry, creds, postID)
 		},
 	})
 }

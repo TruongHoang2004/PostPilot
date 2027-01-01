@@ -2,28 +2,30 @@
 
 import { CSSProperties, DragEvent, KeyboardEvent, MouseEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Clock, Copy, ExternalLink, FileText, Link2, Pencil, Trash2, Undo2 } from "lucide-react";
-import { Channel, LibraryItem, MediaType, Post } from "@/lib/types";
+import { Channel, LibraryItem, MediaType, PlatformOptions, Post } from "@/lib/types";
 import { api } from "@/lib/api";
-import { boardHours, boardTime, dateFromKey, EDITABLE_STATUSES, formatDateTimeShort, formatTime, fromLocalInputValue, groupPostsByDay, localDateKey, mediaLabels, monthGrid, postDate, postStatusLabels, sameMonth, statusTone, toLocalInputValue, weekDays, weekdayShort } from "@/lib/schedule";
+import { boardHours, boardTime, cancelNote, canUnschedule, dateFromKey, formatDateTimeShort, formatTime, fromLocalInputValue, groupPostsByDay, isCancellable, isEditable, localDateKey, mediaLabels, monthGrid, postDate, postStateLabel, postStateLine, postTone, sameMonth, toLocalInputValue, weekDays, weekdayShort } from "@/lib/schedule";
+import { channelLabel, platformName } from "@/lib/platforms";
+import { platformsOf, postName, readDraft } from "@/lib/options";
 import { loadSchedulePrefs } from "@/lib/preferences";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
 import { fromStoredComments, toCommentPayload } from "./CommentsEditor";
 import { Modal } from "./Modal";
+import { LibraryPlan } from "./PostComposer";
+import { defaultTarget } from "./TargetPicker";
 
 const MONTH_CARDS = 3;
-const CANCELLABLE = ["DRAFT", "SCHEDULED", "QUEUED", "FAILED", "PENDING_APPROVAL", "REJECTED"];
 
 /** What a card carries when it is copied: enough to create an independent post or draft. */
-interface Content { title: string; content: string; media_type: MediaType; media_urls: string[]; link_url: string; channelId: string; at: Date | null }
+interface Content { title: string; content: string; media_type: MediaType; media_urls: string[]; link_url: string; platform_options?: PlatformOptions; channelId: string; at: Date | null }
 type Ref = { kind: "post" | "draft"; id: string };
 interface Cell { day: string; hour: number | null }
 
-const postContent = (p: Post): Content => ({ title: "", content: p.content, media_type: p.media_type, media_urls: p.media_urls || [], link_url: p.link_url || "", channelId: p.channel_id, at: postDate(p) });
-const draftContent = (d: LibraryItem): Content => ({ title: d.title, content: d.content, media_type: d.media_type, media_urls: d.media_urls || [], link_url: d.link_url || "", channelId: d.channel_id || "", at: null });
+const postContent = (p: Post): Content => ({ title: "", content: p.content, media_type: p.media_type, media_urls: p.media_urls || [], link_url: p.link_url || "", platform_options: p.platform_options, channelId: p.channel_id, at: postDate(p) });
+const draftContent = (d: LibraryItem): Content => ({ title: d.title, content: d.content, media_type: d.media_type, media_urls: d.media_urls || [], link_url: d.link_url || "", platform_options: d.platform_options, channelId: d.channel_id || "", at: null });
 /** Listings omit comments, so a copy reads them from its source; a failed read must not create a copy without them. */
 const commentsOf = async (ref: Ref) => toCommentPayload(fromStoredComments((ref.kind === "post" ? (await api.getPostDetail(ref.id)).post : await api.getLibraryItem(ref.id)).comments));
-const label = (c: Content) => (c.title || c.content || mediaLabels[c.media_type] || "Bài viết").trim();
 
 export function Thumbnail({ item }: { item: Content }) {
   const url = item.media_urls[0];
@@ -41,7 +43,7 @@ interface ScheduleBoardProps {
   channelFilter: string;
   refreshToken: number;
   onOpenPost: (postId: string) => void;
-  onEditDraft: (item: LibraryItem) => void;
+  onEditDraft: (item: LibraryItem, plan?: LibraryPlan) => void;
   onOpenDay: (dateKey: string) => void;
   onChanged: () => void;
 }
@@ -136,10 +138,11 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
     return () => { window.removeEventListener("scroll", onScroll, true); window.removeEventListener("resize", close); document.removeEventListener("keydown", onKey); };
   }, [openDay]);
 
+  /** action returns false when it has changed nothing and the person knows why. */
   const run = async (done: string, action: () => Promise<unknown>) => {
     if (busy) return;   // one change at a time: a double drop must not schedule twice
     setBusy(true); setSelected(null); setHover(null);
-    try { await action(); toast(done, "success"); }
+    try { if (await action() !== false) toast(done, "success"); }
     catch (err) { alert({ title: "Chưa thực hiện được", message: err instanceof Error ? err.message : "Không xác định", variant: "danger" }); }
     finally { setBusy(false); void loadDrafts(); onChanged(); }
   };
@@ -148,13 +151,23 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   const withChannel = (preferred: string, action: (channelId: string) => void) => {
     const channelId = preferred || channelFilter || (channels.length === 1 ? channels[0].id : "");
     if (channelId) action(channelId);
-    else if (channels.length === 0) refuse("Hãy kết nối một Fanpage trước.");
+    else if (channels.length === 0) refuse("Hãy kết nối một kênh trước.");
     else setChoose(() => action);
   };
   const timeFor = (cell: Cell, source: Date | null, channelId: string) => {
     const at = boardTime(cell.day, cell.hour, source, prefs.timeSlots, new Date(), visible, channelId ? [channelId] : []);
     if (!at) refuse("Không thể lên lịch vào thời điểm đã qua.");
     return at;
+  };
+
+  /** A draft as it is now, null if its platform has no rules of its own. false: something is missing, and the composer takes the draft from here. */
+  const ready = async (id: string, channelId: string, at: Date, deleteAfter: boolean): Promise<LibraryItem | null | false> => {
+    const now = await readDraft(platformsOf([channelId], channels), id, item => api.getLibraryItem(item));
+    if (!now || now.missing.length === 0) return now && now.draft;
+    if (await confirm({ title: "Chưa thể lên lịch", message: now.missing.join("\n"), confirmText: "Sửa bài", cancelText: "Huỷ", variant: "warning" })) {
+      onEditDraft(now.draft, { target: { ...defaultTarget(channels, channelGroups), channelIds: [channelId] }, at: toLocalInputValue(at), deleteAfter });
+    }
+    return false;
   };
 
   const reschedule = (post: Post, at: Date) => {
@@ -174,13 +187,14 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
       if (!draft) return;
       withChannel(draft.channel_id || "", channelId => {
         const at = timeFor(cell, null, channelId);
-        if (at) void run(`Đã lên lịch ${formatDateTimeShort(at)}.`, () => api.scheduleLibraryItem(draft.id, { channel_id: channelId, scheduled_at: at.toISOString(), delete_after_publish: true, submit_for_approval: needsApproval(channelId) }));
+        if (at) void run(`Đã lên lịch ${formatDateTimeShort(at)}.`, async () => await ready(draft.id, channelId, at, true) !== false
+          && api.scheduleLibraryItem(draft.id, { channel_id: channelId, scheduled_at: at.toISOString(), delete_after_publish: true, submit_for_approval: needsApproval(channelId) }));
       });
       return;
     }
     const post = visible.find(p => p.id === ref.id);
     if (!post) return;
-    if (!EDITABLE_STATUSES.includes(post.status)) { refuse(`Bài “${postStatusLabels[post.status]}” không di chuyển được. Hãy sao chép nếu muốn đăng lại.`); return; }
+    if (!isEditable(post)) { refuse(`Bài “${postStateLabel(post)}” không di chuyển được. Hãy sao chép nếu muốn đăng lại.`); return; }
     const at = timeFor(cell, postDate(post), post.channel_id);
     if (at) reschedule(post, at);
   };
@@ -190,17 +204,22 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
     if (!source) return;
     withChannel(source.channelId, channelId => {
       const at = timeFor(cell, source.at, channelId);
-      if (at) void run(`Đã dán một bản sao vào ${formatDateTimeShort(at)}.`, async () => api.createPost({ channel_id: channelId, content: source.content, media_type: source.media_type, media_urls: source.media_urls, link_url: source.link_url, comments: await commentsOf(source.source), scheduled_at: at.toISOString(), submit_for_approval: needsApproval(channelId) }));
+      if (at) void run(`Đã dán một bản sao vào ${formatDateTimeShort(at)}.`, async () => {
+        const draft = source.source.kind === "draft" ? await ready(source.source.id, channelId, at, false) : null;
+        if (draft === false) return false;
+        const item = draft ? draftContent(draft) : source;   // the draft may have been finished since it was copied
+        return api.createPost({ channel_id: channelId, content: item.content, media_type: item.media_type, media_urls: item.media_urls, link_url: item.link_url, platform_options: item.platform_options, comments: await commentsOf(source.source), scheduled_at: at.toISOString(), submit_for_approval: needsApproval(channelId) });
+      });
     });
   };
   const pasteDraft = () => {
     const source = clipboard;
-    if (source) void run("Đã tạo một bản nháp mới.", async () => api.createLibraryItem({ channel_id: source.channelId, title: source.title, content: source.content, media_type: source.media_type, media_urls: source.media_urls, link_url: source.link_url, comments: await commentsOf(source.source) }));
+    if (source) void run("Đã tạo một bản nháp mới.", async () => api.createLibraryItem({ channel_id: source.channelId, title: source.title, content: source.content, media_type: source.media_type, media_urls: source.media_urls, link_url: source.link_url, platform_options: source.platform_options, comments: await commentsOf(source.source) }));
   };
   const unschedule = (ref: Ref) => {
     const post = ref.kind === "post" ? visible.find(p => p.id === ref.id) : undefined;
     if (!post) return;
-    if (!CANCELLABLE.includes(post.status)) { refuse("Bài này không thể gỡ khỏi lịch."); return; }
+    if (!canUnschedule(post)) { refuse(`Bài “${postStateLabel(post)}” không thể gỡ khỏi lịch.`); return; }
     void run("Đã đưa bài về bản nháp.", () => api.unschedulePost(post.id));
   };
   const contentOf = (ref: Ref) => {
@@ -214,8 +233,9 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   const remove = async (ref: Ref) => {
     const item = contentOf(ref);
     const post = ref.kind === "post" ? visible.find(p => p.id === ref.id) : undefined;
-    if (!item || (post && !CANCELLABLE.includes(post.status))) { refuse("Bài đã đăng không xoá được từ lịch."); return; }
-    if (!await confirm({ title: "Xoá bài", message: `Xoá “${label(item).slice(0, 60)}”? Các bản sao khác không bị ảnh hưởng.`, confirmText: "Xoá", variant: "danger" })) return;
+    if (!item) return;
+    if (post && !isCancellable(post)) { refuse(`Bài “${postStateLabel(post)}” không xoá được từ lịch.`); return; }
+    if (!await confirm({ title: "Xoá bài", message: `Xoá “${postName(item).slice(0, 60)}”? ${post && cancelNote(post, platformName(post.platform), "xoá") || "Các bản sao khác không bị ảnh hưởng."}`, confirmText: "Xoá", variant: "danger" })) return;
     void run("Đã xoá.", async () => {
       if (!post) return api.deleteLibraryItem(ref.id);
       await api.cancelPost(post.id);
@@ -237,7 +257,7 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
   const card = (ref: Ref, item: Content, meta: string, tone: string, movable: boolean, size: "small" | "tall" | "wide", cell?: Cell) => {
     const active = selected?.kind === ref.kind && selected.id === ref.id;
     return <button key={ref.id} type="button" className={`board-card ${size} ${tone}`} aria-pressed={active} draggable={canCreatePost && movable}
-      aria-label={`${label(item).slice(0, 60)}, ${meta}`}
+      aria-label={`${postName(item).slice(0, 60)}, ${meta}`}
       onDragStart={event => { dragged.current = ref; event.dataTransfer.setData("text/plain", ref.id); setHover(null); }}
       onDragEnd={() => { dragged.current = null; }}
       onClick={(event: MouseEvent<HTMLButtonElement>) => {
@@ -262,20 +282,20 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
         else if (key === "delete" || key === "backspace") { event.preventDefault(); void remove(ref); }
       }}>
       <Thumbnail item={item} />
-      <span className="board-card-text"><strong>{size === "small" ? meta : label(item)}</strong><small>{size === "small" ? label(item) : meta}</small></span>
+      <span className="board-card-text"><strong>{size === "small" ? meta : postName(item)}</strong><small>{size === "small" ? postName(item) : meta}</small></span>
     </button>;
   };
   const postCard = (post: Post, size: "small" | "tall" | "wide", cell: Cell) => {
     const at = postDate(post);
-    const state = postStatusLabels[post.status] || post.status;
-    const page = post.channel_name || channels.find(c => c.id === post.channel_id)?.name || "Fanpage";
-    return card({ kind: "post", id: post.id }, postContent(post), `${formatTime(at)} · ${state}${size === "wide" ? ` · ${page}` : ""}`, statusTone(post.status), EDITABLE_STATUSES.includes(post.status) || CANCELLABLE.includes(post.status), size, cell);
+    const state = postStateLine(post);
+    const page = channelLabel({ name: post.channel_name || channels.find(c => c.id === post.channel_id)?.name || "Kênh", platform: post.platform || "FACEBOOK" }, channels);
+    return card({ kind: "post", id: post.id }, postContent(post), `${formatTime(at)} · ${state}${size === "wide" ? ` · ${page}` : ""}`, postTone(post), isEditable(post) || canUnschedule(post), size, cell);
   };
 
   const now = new Date();
   const today = localDateKey(now);
   const selectedPost = selected?.kind === "post" ? visible.find(p => p.id === selected.id) : undefined;
-  const placing = canCreatePost && !busy && (clipboard !== null || (selected !== null && (selected.kind === "draft" || (!!selectedPost && EDITABLE_STATUSES.includes(selectedPost.status)))));
+  const placing = canCreatePost && !busy && (clipboard !== null || (selected !== null && (selected.kind === "draft" || (!!selectedPost && isEditable(selectedPost)))));
   const placeButton = (cell: Cell) => {
     if (!placing) return null;
     // Only offer cells the card can really go to: the same time rule as the drop itself.
@@ -335,29 +355,29 @@ export function ScheduleBoard({ mode, dateKey, posts, channels, channelFilter, r
 
     {selected && menuAt && <div ref={menuRef} className="board-menu" role="menu" style={menuAt} aria-label="Thao tác với bài">
       {selectedPost && <button type="button" role="menuitem" onClick={() => { setSelected(null); onOpenPost(selectedPost.id); }}><ExternalLink size={14} aria-hidden="true" />Chi tiết</button>}
-      {selectedPost && EDITABLE_STATUSES.includes(selectedPost.status) && <button type="button" role="menuitem" onClick={() => { setSelected(null); setTiming({ post: selectedPost, value: toLocalInputValue(postDate(selectedPost)) }); }}><Clock size={14} aria-hidden="true" />Sửa giờ</button>}
+      {selectedPost && isEditable(selectedPost) && <button type="button" role="menuitem" onClick={() => { setSelected(null); setTiming({ post: selectedPost, value: toLocalInputValue(postDate(selectedPost)) }); }}><Clock size={14} aria-hidden="true" />Sửa giờ</button>}
       {selected.kind === "draft" && <button type="button" role="menuitem" onClick={() => { const draft = drafts.find(d => d.id === selected.id); setSelected(null); if (draft) onEditDraft(draft); }}><Pencil size={14} aria-hidden="true" />Sửa</button>}
       <button type="button" role="menuitem" onClick={() => copy(selected)}><Copy size={14} aria-hidden="true" />Sao chép</button>
-      {selectedPost && CANCELLABLE.includes(selectedPost.status) && <button type="button" role="menuitem" onClick={() => unschedule(selected)}><Undo2 size={14} aria-hidden="true" />Gỡ lịch</button>}
-      {(!selectedPost || CANCELLABLE.includes(selectedPost.status)) && <button type="button" role="menuitem" className="danger" onClick={() => void remove(selected)}><Trash2 size={14} aria-hidden="true" />Xoá</button>}
+      {selectedPost && canUnschedule(selectedPost) && <button type="button" role="menuitem" onClick={() => unschedule(selected)}><Undo2 size={14} aria-hidden="true" />Gỡ lịch</button>}
+      {(!selectedPost || isCancellable(selectedPost)) && <button type="button" role="menuitem" className="danger" onClick={() => void remove(selected)}><Trash2 size={14} aria-hidden="true" />Xoá</button>}
     </div>}
     {clipboard && !selected && <div className="board-clipboard" role="status">
-      <span>Đang sao chép “{label(clipboard).slice(0, 40)}”</span>
+      <span>Đang sao chép “{postName(clipboard).slice(0, 40)}”</span>
       <button type="button" className="dispatch-button" onClick={() => setClipboard(null)}>Bỏ sao chép</button>
     </div>}
     {hover && mode !== "day" && !selected && <div className="board-preview" aria-hidden="true">
       <Thumbnail item={hover.item} />
-      <p><strong>{label(hover.item).slice(0, 120)}</strong><small>{hover.meta}</small></p>
+      <p><strong>{postName(hover.item).slice(0, 120)}</strong><small>{hover.meta}</small></p>
     </div>}
     {timing && <Modal labelledBy="board-time-heading" onClose={() => setTiming(null)}><form className="dispatch-panel board-time" onSubmit={event => { event.preventDefault(); saveTime(); }}>
       <h2 id="board-time-heading">Sửa giờ đăng</h2>
-      <p>{label(postContent(timing.post)).slice(0, 80)}</p>
+      <p>{postName(postContent(timing.post)).slice(0, 80)}</p>
       <label className="dispatch-field">Giờ đăng<input type="datetime-local" required autoFocus value={timing.value} onChange={event => setTiming({ ...timing, value: event.target.value })} /></label>
       <div><button type="button" className="dispatch-button" onClick={() => setTiming(null)}>Huỷ</button><button type="submit" className="dispatch-button primary" disabled={busy}>Lưu giờ</button></div>
     </form></Modal>}
     {choose && <Modal labelledBy="board-channel-heading" onClose={() => setChoose(null)}><section className="dispatch-panel dispatch-create-org">
-      <h2 id="board-channel-heading">Đăng lên Fanpage nào?</h2>
-      <div className="board-choose">{channels.map(c => <button key={c.id} type="button" className="dispatch-button" onClick={() => { const next = choose; setChoose(null); next(c.id); }}>{c.name}</button>)}</div>
+      <h2 id="board-channel-heading">Đăng lên kênh nào?</h2>
+      <div className="board-choose">{channels.map(c => <button key={c.id} type="button" className="dispatch-button" onClick={() => { const next = choose; setChoose(null); next(c.id); }}>{channelLabel(c, channels)}</button>)}</div>
     </section></Modal>}
   </div>;
 }

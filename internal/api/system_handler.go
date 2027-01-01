@@ -19,6 +19,7 @@ func (s *Server) handleHealthCheck(w http.ResponseWriter, r *http.Request) {
 
 	fastDepth, _ := s.redis.QueueDepth(ctx, domain.QueueTierFast)
 	heavyDepth, _ := s.redis.QueueDepth(ctx, domain.QueueTierHeavy)
+	uploadDepth, _ := s.redis.QueueDepth(ctx, domain.QueueTierUpload)
 
 	status, code := "healthy", http.StatusOK
 	if redisErr != nil || dbErr != nil {
@@ -39,6 +40,7 @@ func (s *Server) handleHealthCheck(w http.ResponseWriter, r *http.Request) {
 		"redis_ok":           redisErr == nil,
 		"fast_queue_depth":   fastDepth,
 		"heavy_queue_depth":  heavyDepth,
+		"upload_queue_depth": uploadDepth,
 		"timestamp":          time.Now().UTC(),
 	})
 }
@@ -53,6 +55,12 @@ func (s *Server) handleGetStats(w http.ResponseWriter, r *http.Request) {
 	}
 	stats.FastQueueDepth, _ = s.redis.QueueDepth(ctx, domain.QueueTierFast)
 	stats.HeavyQueueDepth, _ = s.redis.QueueDepth(ctx, domain.QueueTierHeavy)
+	stats.UploadQueueDepth, _ = s.redis.QueueDepth(ctx, domain.QueueTierUpload)
 
 	writeJSON(w, http.StatusOK, stats)
+}
+
+// handleListPlatforms lists the platforms this server can publish to and what each supports.
+func (s *Server) handleListPlatforms(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"platforms": s.registry.Platforms()})
 }

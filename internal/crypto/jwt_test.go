@@ -138,41 +138,41 @@ func TestOAuthState_SignAndVerify(t *testing.T) {
 	userID := "user-uuid-1"
 
 	// 1. Valid state
-	state := SignOAuthState(orgID, userID, secret)
+	state := SignOAuthState(OAuthFlow{OrgID: orgID, UserID: userID}, secret)
 	if state == "" {
 		t.Fatalf("expected non-empty state")
 	}
 
-	gotOrgID, gotUserID, err := VerifyOAuthState(state, secret)
+	got, err := VerifyOAuthState(state, secret)
 	if err != nil {
 		t.Fatalf("unexpected error verifying oauth state: %v", err)
 	}
 
-	if gotOrgID != orgID || gotUserID != userID {
-		t.Fatalf("expected org=%s user=%s, got org=%s user=%s", orgID, userID, gotOrgID, gotUserID)
+	if got.OrgID != orgID || got.UserID != userID {
+		t.Fatalf("expected org=%s user=%s, got org=%s user=%s", orgID, userID, got.OrgID, got.UserID)
 	}
 
 	// 2. Empty secret
-	if SignOAuthState(orgID, userID, "") != "" {
+	if SignOAuthState(OAuthFlow{OrgID: orgID, UserID: userID}, "") != "" {
 		t.Fatalf("expected empty string when signing with empty secret")
 	}
-	if _, _, err := VerifyOAuthState(state, ""); err != ErrEmptySecret {
+	if _, err := VerifyOAuthState(state, ""); err != ErrEmptySecret {
 		t.Fatalf("expected ErrEmptySecret, got: %v", err)
 	}
 
 	// 3. Tampered state
 	tampered := state + "extra"
-	if _, _, err := VerifyOAuthState(tampered, secret); err == nil {
+	if _, err := VerifyOAuthState(tampered, secret); err == nil {
 		t.Fatalf("expected error for tampered state")
 	}
 
 	// 4. Wrong secret
-	if _, _, err := VerifyOAuthState(state, "wrong-oauth-secret"); err == nil {
+	if _, err := VerifyOAuthState(state, "wrong-oauth-secret"); err == nil {
 		t.Fatalf("expected error for wrong secret")
 	}
 
 	// 5. Malformed state string
-	if _, _, err := VerifyOAuthState("no_dot_here", secret); err != ErrInvalidOAuthState {
+	if _, err := VerifyOAuthState("no_dot_here", secret); err != ErrInvalidOAuthState {
 		t.Fatalf("expected ErrInvalidOAuthState, got: %v", err)
 	}
 }

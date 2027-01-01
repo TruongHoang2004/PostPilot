@@ -195,6 +195,8 @@ func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 		PublishNow        bool                  `json:"publish_now"`
 		SubmitForApproval bool                  `json:"submit_for_approval"`
 		MaxRetries        int                   `json:"max_retries"`
+
+		PlatformOptions domain.PlatformOptions `json:"platform_options"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
@@ -213,7 +215,7 @@ func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, ferr := s.publishing.Create(r.Context(), targets,
-		publishing.Draft{Content: req.Content, LinkURL: req.LinkURL, MediaType: req.MediaType, MediaURLs: req.MediaURLs, Comments: req.Comments, ScheduledAt: schedTime, MaxRetries: req.MaxRetries},
+		publishing.Draft{Content: req.Content, LinkURL: req.LinkURL, MediaType: req.MediaType, MediaURLs: req.MediaURLs, Comments: req.Comments, PlatformOptions: req.PlatformOptions, ScheduledAt: schedTime, MaxRetries: req.MaxRetries},
 		publishing.Options{PublishNow: req.PublishNow, SubmitForApproval: req.SubmitForApproval})
 	if ferr != nil {
 		writePublishingError(w, ferr)
@@ -250,6 +252,8 @@ type bulkItemBody struct {
 	MediaURLs   []string              `json:"media_urls"`
 	Comments    []domain.CommentDraft `json:"comments"`
 	ScheduledAt string                `json:"scheduled_at"`
+
+	PlatformOptions domain.PlatformOptions `json:"platform_options"`
 }
 
 func decodeBulkRequest(w http.ResponseWriter, r *http.Request) (*publishing.BulkRequest, *publishing.Error) {
@@ -266,7 +270,7 @@ func decodeBulkRequest(w http.ResponseWriter, r *http.Request) (*publishing.Bulk
 		MaxRetries:        body.MaxRetries,
 	}
 	for i, item := range body.Items {
-		bi := publishing.BulkItem{Content: item.Content, LinkURL: item.LinkURL, MediaType: item.MediaType, MediaURLs: item.MediaURLs, Comments: item.Comments}
+		bi := publishing.BulkItem{Content: item.Content, LinkURL: item.LinkURL, MediaType: item.MediaType, MediaURLs: item.MediaURLs, Comments: item.Comments, PlatformOptions: item.PlatformOptions}
 		if strings.TrimSpace(item.ScheduledAt) != "" {
 			parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(item.ScheduledAt))
 			if err != nil {
@@ -351,7 +355,8 @@ func (s *Server) handleUpdatePost(w http.ResponseWriter, r *http.Request) {
 }
 
 // decodePostPatch reads the edits shared by "update" and "submit for approval". An empty body or an
-// empty scheduled_at changes nothing; comments replace every comment of the post when present.
+// empty scheduled_at changes nothing; comments replace every comment of the post when present, and platform_options
+// all options ({} removes them, null changes nothing).
 func decodePostPatch(w http.ResponseWriter, r *http.Request) (domain.PostPatch, bool) {
 	var body struct {
 		ScheduledAt *string                `json:"scheduled_at"`
@@ -360,12 +365,14 @@ func decodePostPatch(w http.ResponseWriter, r *http.Request) (domain.PostPatch, 
 		MediaType   *string                `json:"media_type"`
 		MediaURLs   *[]string              `json:"media_urls"`
 		Comments    *[]domain.CommentDraft `json:"comments"`
+
+		PlatformOptions *domain.PlatformOptions `json:"platform_options"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return domain.PostPatch{}, false
 	}
-	patch := domain.PostPatch{Content: body.Content, LinkURL: body.LinkURL, MediaType: body.MediaType, MediaURLs: body.MediaURLs, Comments: body.Comments}
+	patch := domain.PostPatch{Content: body.Content, LinkURL: body.LinkURL, MediaType: body.MediaType, MediaURLs: body.MediaURLs, Comments: body.Comments, PlatformOptions: body.PlatformOptions}
 	if body.ScheduledAt != nil && strings.TrimSpace(*body.ScheduledAt) != "" {
 		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(*body.ScheduledAt))
 		if err != nil {
@@ -406,9 +413,6 @@ func (s *Server) handlePostSubmitApproval(w http.ResponseWriter, r *http.Request
 	patch, ok := decodePostPatch(w, r)
 	if !ok {
 		return
-	}
-	if patch.Content != nil && *patch.Content == "" {
-		patch.Content = nil // "" has always meant "keep the current text" on this endpoint
 	}
 	updated, ferr := s.publishing.Resubmit(r.Context(), r.PathValue("id"), patch)
 	if ferr != nil {
@@ -493,11 +497,10 @@ func (s *Server) handleReviewPost(w http.ResponseWriter, r *http.Request) {
 	queueFailed := false
 	for _, reviewed := range outcomes {
 		if action == domain.ApprovalActionApproved && reviewed.Status == domain.PostStatusQueued {
-			err := s.redis.EnqueuePublishJob(ctx, domain.PublishJobPayload{OrganizationID: reviewed.OrganizationID, PostID: reviewed.ID, ChannelID: reviewed.ChannelID, QueueTier: reviewed.QueueTier, Attempt: 1, EnqueuedAt: time.Now().UTC()})
-			if err != nil {
+			if err := s.redis.EnqueuePublishJob(ctx, reviewed.Job(time.Now().UTC())); err != nil {
 				queueFailed = true
 				retryAt := time.Now().UTC().Add(30 * time.Second)
-				if persistErr := s.store.MarkPostFailedOrRetry(ctx, reviewed.ID, 0, &retryAt, domain.PostStatusFailed, 0, "queue unavailable after approval"); persistErr != nil {
+				if persistErr := s.store.MarkPostFailedOrRetry(ctx, reviewed.ID, reviewed.PublishRun, domain.RunFailure{RetryCount: reviewed.RetryCount, NextRetryAt: &retryAt, Message: "queue unavailable after approval"}); persistErr != nil {
 					s.logger.Error("Unable to persist approval recovery", "post_id", reviewed.ID, "error", persistErr)
 				}
 			}
@@ -557,75 +560,6 @@ func (s *Server) handleGetPostDetail(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handlePublishPostNow triggers immediate publishing (synchronous via `?sync=true` or async via Queue).
-func (s *Server) handlePublishPostNow(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	postID := r.PathValue("id")
-
-	post, err := s.store.GetPostByID(ctx, postID)
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "post not found"})
-		return
-	}
-
-	if post.Status == domain.PostStatusPendingApproval || post.Status == domain.PostStatusRejected {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "post status is " + post.Status + "; cannot be published directly without approval",
-		})
-		return
-	}
-	if post.IsTerminal() {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": "post is already in terminal state (" + post.Status + ")",
-		})
-		return
-	}
-
-	// Publishing an existing post at once skips the schedule, so it needs the approver tier.
-	if !s.requireChannelRole(w, r, post.ChannelID, domain.CanApprovePost, "insufficient permissions to publish post directly") {
-		return
-	}
-
-	if r.URL.Query().Get("sync") == "true" && s.processor != nil {
-		err := s.processor.ProcessPostByID(ctx, post.ID)
-		updated, _ := s.store.GetPostByID(ctx, post.ID)
-		logs, _ := s.store.ListPublishLogsByPost(ctx, post.ID)
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{
-				"error":        err.Error(),
-				"post":         updated,
-				"publish_logs": logs,
-			})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"message":      "Post published directly successfully",
-			"post":         updated,
-			"publish_logs": logs,
-		})
-		return
-	}
-
-	payload := domain.PublishJobPayload{
-		OrganizationID: post.OrganizationID,
-		PostID:         post.ID,
-		ChannelID:      post.ChannelID,
-		QueueTier:      post.QueueTier,
-		Attempt:        post.RetryCount + 1,
-		EnqueuedAt:     time.Now().UTC(),
-	}
-	if err := s.redis.EnqueuePublishJob(ctx, payload); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"message":    "Post enqueued to priority queue (" + post.QueueTier + ")",
-		"post_id":    post.ID,
-		"queue_tier": post.QueueTier,
-	})
-}
-
 // handleRetryPostComments posts the FAILED comments of a published post again (one attempt each,
 // synchronously) and returns the post with its comments and publish logs.
 func (s *Server) handleRetryPostComments(w http.ResponseWriter, r *http.Request) {
@@ -677,11 +611,29 @@ func (s *Server) handleCancelPost(w http.ResponseWriter, r *http.Request) {
 	if !s.requireChannelRole(w, r, post.ChannelID, domain.CanCreatePost, "no permission to cancel posts on this channel") {
 		return
 	}
-	if err = s.store.CancelPost(r.Context(), post.ID); err != nil {
+	if s.waitsForOwner(post) {
+		err = s.store.CancelAwaitingPost(r.Context(), post.ID, post.PublishRun)
+	} else {
+		err = s.store.CancelPost(r.Context(), post.ID)
+	}
+	if err != nil {
 		writeJSON(w, 409, map[string]any{"error": err.Error()})
 		return
 	}
+	s.auditPost(r.Context(), "POST_CANCEL", post)
 	writeJSON(w, 200, map[string]any{"message": "Post schedule cancelled successfully", "post_id": post.ID})
+}
+
+// waitsForOwner reports whether the platform holds the post and will not make it public by itself. Such a post can still be
+// cancelled: PostPilot stops asking about it, and what the platform holds stays there.
+func (s *Server) waitsForOwner(post *domain.Post) bool {
+	if post.Status != domain.PostStatusAwaitingPlatform {
+		return false
+	}
+	platform := domain.NormalizePlatform(post.Platform)
+	publisher, err := s.registry.Get(platform)
+	owned, ok := publisher.(domain.OwnerPublisher)
+	return err == nil && ok && owned.OwnerPublishes(post.PlatformOptions[platform])
 }
 
 // handleUnschedulePost takes a post off the calendar and keeps its content as a draft.

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -251,5 +252,83 @@ func TestLoginFailureDoesNotLeakCredentials(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"isError":true`) {
 		t.Errorf("expected tool error, got %s", out.String())
+	}
+}
+
+// An assistant that reads a waiting post as failed would create it again.
+func TestToolsExplainWaitingPosts(t *testing.T) {
+	explained := 0
+	for _, tool := range allTools() {
+		switch tool.Name {
+		case "list_posts", "create_post", "update_post", "publish_now":
+			explained++
+			if !strings.Contains(tool.Description, "waiting_until") {
+				t.Errorf("%s does not name waiting_until", tool.Name)
+			}
+		}
+	}
+	if explained != 4 {
+		t.Errorf("found %d of 4 tools", explained)
+	}
+}
+
+// An assistant has to know that a person posts the video on TikTok, and that such a post can still be cancelled.
+func TestToolsExplainTikTok(t *testing.T) {
+	words := map[string][]string{
+		"list_posts":  {"publication_state=HANDED_OVER", "TikTok inbox", "tell the user"},
+		"cancel_post": {"except a TikTok post in AWAITING_PLATFORM", "a video stays in the TikTok inbox"},
+	}
+	for _, tool := range allTools() {
+		for _, w := range words[tool.Name] {
+			if !strings.Contains(tool.Description, w) {
+				t.Errorf("%s does not say %q", tool.Name, w)
+			}
+		}
+		delete(words, tool.Name)
+	}
+	if len(words) != 0 {
+		t.Errorf("no tools %v", words)
+	}
+}
+
+// Options of single platforms pass through every tool that writes the content of posts, and every one of these tools
+// tells its client to ask the user.
+func TestToolsPassPlatformOptions(t *testing.T) {
+	const options = `{"YOUTUBE":{"title":"T","made_for_kids":false}}`
+	for name, c := range map[string]struct {
+		args string
+		at   func(body map[string]any) any
+	}{
+		"create_post":         {`{"channel_id":"c1","content":"hi","platform_options":` + options + `}`, func(b map[string]any) any { return b["platform_options"] }},
+		"update_post":         {`{"id":"p1","platform_options":` + options + `}`, func(b map[string]any) any { return b["platform_options"] }},
+		"submit_for_approval": {`{"id":"p1","platform_options":` + options + `}`, func(b map[string]any) any { return b["platform_options"] }},
+		"bulk_preview":        {`{"channel_id":"c1","items":[{"content":"hi","platform_options":` + options + `}]}`, func(b map[string]any) any { return b["items"].([]any)[0].(map[string]any)["platform_options"] }},
+		"bulk_create":         {`{"channel_id":"c1","items":[{"content":"hi","platform_options":` + options + `}]}`, func(b map[string]any) any { return b["items"].([]any)[0].(map[string]any)["platform_options"] }},
+	} {
+		f := newFakeAPI(t)
+		if text, isErr := resultText(t, exchange(t, f, false, call(1, name, c.args))[0]); isErr {
+			t.Errorf("%s: %s", name, text)
+			continue
+		}
+		body, _ := f.lastBody.Load().(map[string]any)
+		var want any
+		if err := json.Unmarshal([]byte(options), &want); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.at(body); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s sent %v, want %v", name, got, want)
+		}
+		found := false
+		for _, tool := range allTools() {
+			if schema, _ := json.Marshal(tool.props); tool.Name == name {
+				found = true
+				for _, words := range []string{`"platform_options"`, "ASK THE USER", "title (one line, max 100 characters)", "privacy (public, unlisted or private)", "made_for_kids (true or false", "synthetic_media (true if"} {
+					found = found && strings.Contains(string(schema), words)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s does not explain platform_options", name)
+		}
 	}
 }

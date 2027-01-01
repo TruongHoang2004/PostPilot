@@ -61,7 +61,7 @@ func (s *Server) handleRefreshChannelHealth(w http.ResponseWriter, r *http.Reque
 
 	collectCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	collector := worker.NewHealthCollector(s.store, s.cipher, s.registry, s.notifier, s.cfg.FrontendURL, s.logger)
+	collector := worker.NewHealthCollector(s.store, s.creds, s.registry, s.notifier, s.cfg.FrontendURL, s.logger)
 	result, err := collector.CollectChannel(collectCtx, *channel)
 	switch {
 	case errors.Is(err, worker.ErrHealthChannelUnusable):
@@ -92,14 +92,14 @@ func healthLocation(r *http.Request) *time.Location {
 	return time.UTC
 }
 
-// buildChannelHealth gathers a Page's posts, the workspace's other visible Pages' posts (for shared
-// content), stored statistics and connections, and evaluates them.
+// buildChannelHealth gathers a Page's posts, the posts of the workspace's other visible channels on the same platform (for
+// shared content), stored statistics and connections, and evaluates them.
 func (s *Server) buildChannelHealth(ctx context.Context, channel *domain.Channel, loc *time.Location) (domain.PageHealthReport, error) {
 	now := time.Now().UTC()
 	from := now.AddDate(0, 0, -(domain.HealthHistoryDays + 1))
 	to := now.AddDate(0, 0, domain.HealthUpcomingDays+2)
 	statuses := []string{domain.PostStatusPublished, domain.PostStatusFailed, domain.PostStatusScheduled,
-		domain.PostStatusQueued, domain.PostStatusProcessing}
+		domain.PostStatusQueued, domain.PostStatusProcessing, domain.PostStatusAwaitingPlatform}
 
 	var all []domain.Post
 	for page := 0; page < healthPostPages; page++ {
@@ -123,7 +123,7 @@ func (s *Server) buildChannelHealth(ctx context.Context, channel *domain.Channel
 	onAccount := 0
 	for _, c := range channels {
 		names[c.ID] = c.Name
-		if role, ok := s.resolveChannelPermission(ctx, c.ID); ok && domain.CanViewChannel(role) {
+		if role, ok := s.resolveChannelPermission(ctx, c.ID); ok && domain.CanViewChannel(role) && c.Platform == channel.Platform {
 			visible[c.ID] = true
 		}
 		if c.IsActive && channel.ConnectedAccountID != "" && c.ConnectedAccountID == channel.ConnectedAccountID {

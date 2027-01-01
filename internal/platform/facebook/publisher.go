@@ -35,6 +35,8 @@ type StepExecutionLog struct {
 // - ALBUM        -> Upload individual photos `published=false` + POST /{page_id}/feed `attached_media`
 // - VIDEO        -> POST /{page_id}/videos (uses Chunked Binary Upload if local file)
 // - REEL         -> 3-phase flow for Facebook Reels (`/{page_id}/video_reels`)
+//
+// Only the last request of a flow makes the post public. Errors before it are marked domain.NothingPublic.
 func (c *Client) PublishPost(ctx context.Context, pageID, token string, post *domain.Post) (*PublishOutcome, error) {
 	if post.MediaType == domain.MediaTypeNone || post.MediaType == domain.MediaTypeLink {
 		return c.PublishTextOrLink(ctx, pageID, token, post.Content, post.LinkURL)
@@ -183,12 +185,12 @@ func (c *Client) PublishPhotoAlbum(ctx context.Context, pageID, token, message s
 			Error:          err,
 		})
 		if err != nil {
-			return outcome, err
+			return outcome, domain.NothingPublic(err)
 		}
 
 		mediaID := extractFBID(res)
 		if mediaID == "" {
-			return outcome, errors.New("missing photo id from unpublished photo upload")
+			return outcome, domain.NothingPublic(errors.New("missing photo id from unpublished photo upload"))
 		}
 		attachedMedia = append(attachedMedia, map[string]string{"media_fbid": mediaID})
 	}
@@ -271,13 +273,13 @@ func (c *Client) PublishVideoChunked(ctx context.Context, pageID, token, descrip
 		Error:          err,
 	})
 	if err != nil {
-		return outcome, err
+		return outcome, domain.NothingPublic(err)
 	}
 
 	sessionID, _ := startRes["upload_session_id"].(string)
 	videoID, _ := startRes["video_id"].(string)
 	if sessionID == "" {
-		return outcome, errors.New("missing upload_session_id in video start phase")
+		return outcome, domain.NothingPublic(errors.New("missing upload_session_id in video start phase"))
 	}
 
 	// Phase 2: Transfer each chunk (respecting start_offset & end_offset returned by Meta)
@@ -310,7 +312,7 @@ func (c *Client) PublishVideoChunked(ctx context.Context, pageID, token, descrip
 			Error:          err,
 		})
 		if err != nil {
-			return outcome, err
+			return outcome, domain.NothingPublic(err)
 		}
 		newStart := parseOffset(transferRes["start_offset"], -1)
 		newEnd := parseOffset(transferRes["end_offset"], -1)
@@ -388,23 +390,23 @@ func (c *Client) PublishReelByURL(ctx context.Context, pageID, token, descriptio
 		Error:          err,
 	})
 	if err != nil {
-		return outcome, err
+		return outcome, domain.NothingPublic(err)
 	}
 
 	videoID, _ := startRes["video_id"].(string)
 	if videoID == "" {
-		return outcome, errors.New("missing video_id in reel start response")
+		return outcome, domain.NothingPublic(errors.New("missing video_id in reel start response"))
 	}
 
 	// Hosted Reel uploads use the upload URL returned by Meta, not the Graph video node.
 	uploadURL, _ := startRes["upload_url"].(string)
 	parsed, parseErr := url.Parse(uploadURL)
 	if parseErr != nil || parsed.Scheme != "https" || parsed.Host != "rupload.facebook.com" || parsed.User != nil {
-		return outcome, errors.New("Meta returned an invalid Reel upload URL")
+		return outcome, domain.NothingPublic(errors.New("Meta returned an invalid Reel upload URL"))
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, http.NoBody)
 	if err != nil {
-		return outcome, err
+		return outcome, domain.NothingPublic(err)
 	}
 	request.Header.Set("Authorization", "OAuth "+token)
 	request.Header.Set("file_url", videoURL)
@@ -422,7 +424,7 @@ func (c *Client) PublishReelByURL(ctx context.Context, pageID, token, descriptio
 		Error:          err,
 	})
 	if err != nil {
-		return outcome, err
+		return outcome, domain.NothingPublic(err)
 	}
 
 	// Step 3: Publish Reel

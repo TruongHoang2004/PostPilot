@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Film, FileText, Image as ImageIcon, Layers, Link as LinkIcon, Upload, Video, X } from "lucide-react";
 import { MediaType } from "@/lib/types";
 import { api } from "@/lib/api";
+import { isImageUrl } from "@/lib/utils";
 import { useDialog } from "@/context/DialogContext";
 
 export const mediaTypeOptions: { type: MediaType; label: string; icon: typeof FileText }[] = [
@@ -75,7 +76,6 @@ export function MediaUploader({ mediaType, onMediaTypeChange, urls, onUrlsChange
     setUrlText("");
   };
   const removeUrl = (index: number) => { onUrlsChange(urls.filter((_, i) => i !== index)); setActive(0); };
-  const isImageUrl = (url: string) => /\.(jpe?g|png|webp|gif)(\?|$)/i.test(url);
   const makeCover = (index: number) => { onUrlsChange([urls[index], ...urls.filter((_, i) => i !== index)]); setActive(0); };
   const isVideoUrl = (url: string) => ["VIDEO", "REEL"].includes(mediaType) || /\.(mp4|mov|webm|m4v)(\?|$)/i.test(url);
   const isLink = mediaType === "LINK";

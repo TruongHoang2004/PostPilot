@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/TruongHoang2004/PostPilot/internal/domain"
 )
 
 // Config holds the application configuration.
@@ -38,6 +40,21 @@ type Config struct {
 	// MCP connector (/mcp) and its OAuth authorization server are enabled with this URL as issuer.
 	PublicAPIURL string
 
+	// YouTube Data API. YouTube is offered once both parts of the application are set.
+	YouTubeClientID            string
+	YouTubeClientSecret        string
+	YouTubeRedirectURI         string
+	YouTubeUploadsPerWorkspace int // a day: all workspaces share the quota of PostPilot's Google project
+	YouTubeMaxVideoMB          int
+	YouTubeAPIBaseURL          string // only for tests: other addresses than Google's
+	YouTubeOAuthBaseURL        string
+
+	// TikTok's Content Posting API. TikTok is offered once both parts of the application are set.
+	TikTokClientKey    string
+	TikTokClientSecret string
+	TikTokRedirectURI  string
+	TikTokAPIBaseURL   string // only for tests: another address than TikTok's
+
 	// Object storage provider: "s3" (default, MinIO/AWS/compatible via S3_*) or "r2" (Cloudflare R2 via R2_*)
 	StorageProvider string
 
@@ -63,6 +80,7 @@ type Config struct {
 	HealthCheckInterval       time.Duration // Page health collection (audience + post engagement)
 	FastWorkerConcurrency     int
 	HeavyWorkerConcurrency    int
+	UploadWorkerConcurrency   int // for platforms whose files PostPilot sends itself
 	RateLimitThresholdPercent int
 	VideoChunkSizeBytes       int
 
@@ -106,6 +124,19 @@ func Load() *Config {
 		FrontendURL:          strings.TrimRight(getEnv("FRONTEND_URL", "http://localhost:3000"), "/"),
 		PublicAPIURL:         strings.TrimRight(strings.TrimSpace(getEnv("PUBLIC_API_URL", "")), "/"),
 
+		YouTubeClientID:            strings.TrimSpace(getEnv("YOUTUBE_CLIENT_ID", "")),
+		YouTubeClientSecret:        strings.TrimSpace(getEnv("YOUTUBE_CLIENT_SECRET", "")),
+		YouTubeRedirectURI:         getEnv("YOUTUBE_REDIRECT_URI", "http://localhost:8080/api/v1/auth/youtube/callback"),
+		YouTubeUploadsPerWorkspace: getEnvInt("YOUTUBE_UPLOADS_PER_WORKSPACE", 20),
+		YouTubeMaxVideoMB:          getEnvInt("YOUTUBE_MAX_VIDEO_MB", 2048),
+		YouTubeAPIBaseURL:          getEnv("YOUTUBE_API_BASE_URL", ""),
+		YouTubeOAuthBaseURL:        getEnv("YOUTUBE_OAUTH_BASE_URL", ""),
+
+		TikTokClientKey:    strings.TrimSpace(getEnv("TIKTOK_CLIENT_KEY", "")),
+		TikTokClientSecret: strings.TrimSpace(getEnv("TIKTOK_CLIENT_SECRET", "")),
+		TikTokRedirectURI:  getEnv("TIKTOK_REDIRECT_URI", "http://localhost:8080/api/v1/auth/tiktok/callback"),
+		TikTokAPIBaseURL:   getEnv("TIKTOK_API_BASE_URL", ""),
+
 		MediaCleanupEnabled: getEnvBool("MEDIA_CLEANUP_ENABLED", false),
 		MediaPlaceholderURL: strings.TrimSpace(getEnv("MEDIA_PLACEHOLDER_URL", "")),
 
@@ -129,6 +160,7 @@ func Load() *Config {
 		HealthCheckInterval:       time.Duration(getEnvInt("HEALTH_CHECK_INTERVAL_HOURS", 6)) * time.Hour,
 		FastWorkerConcurrency:     getEnvInt("FAST_WORKER_CONCURRENCY", 4),
 		HeavyWorkerConcurrency:    getEnvInt("HEAVY_WORKER_CONCURRENCY", 2),
+		UploadWorkerConcurrency:   getEnvInt("UPLOAD_WORKER_CONCURRENCY", 2),
 		RateLimitThresholdPercent: getEnvInt("RATE_LIMIT_THRESHOLD_PERCENT", 80),
 		VideoChunkSizeBytes:       getEnvInt("VIDEO_CHUNK_SIZE_BYTES", 4*1024*1024),
 
@@ -212,8 +244,43 @@ func (c *Config) ValidateWorkerRuntime() error {
 	if c.TokenEncryptionKey == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
 		return fmt.Errorf("set a private TOKEN_ENCRYPTION_KEY before starting")
 	}
-	if c.SchedulerInterval <= 0 || c.TokenCheckInterval <= 0 || c.HealthCheckInterval <= 0 || c.FastWorkerConcurrency < 1 || c.HeavyWorkerConcurrency < 1 {
+	if c.SchedulerInterval <= 0 || c.TokenCheckInterval <= 0 || c.HealthCheckInterval <= 0 || c.FastWorkerConcurrency < 1 || c.HeavyWorkerConcurrency < 1 || c.UploadWorkerConcurrency < 1 {
 		return fmt.Errorf("invalid worker intervals or concurrency")
 	}
 	return nil
+}
+
+// OAuthAppConfig is a platform's application plus the names of the variables it comes from, for operator messages.
+type OAuthAppConfig struct {
+	domain.OAuthApp
+	ClientIDEnv string
+	SecretEnv   string
+	RedirectEnv string
+}
+
+// OAuthApp returns the application accounts of a platform are connected with. ok is false when the platform has no
+// application settings; a known but unconfigured application has an empty ClientID.
+func (c *Config) OAuthApp(platform domain.PlatformType) (app OAuthAppConfig, ok bool) {
+	switch platform {
+	case domain.PlatformFacebook:
+		app = OAuthAppConfig{
+			OAuthApp:    domain.OAuthApp{ClientID: c.FBAppID, ClientSecret: c.FBAppSecret, RedirectURI: c.FBRedirectURI},
+			ClientIDEnv: "FB_APP_ID", SecretEnv: "FB_APP_SECRET", RedirectEnv: "FB_REDIRECT_URI",
+		}
+		if c.FBAppID == "your_facebook_app_id" { // .env.example placeholder
+			app.ClientID, app.ClientSecret = "", ""
+		}
+		return app, true
+	case domain.PlatformYouTube:
+		return OAuthAppConfig{
+			OAuthApp:    domain.OAuthApp{ClientID: c.YouTubeClientID, ClientSecret: c.YouTubeClientSecret, RedirectURI: c.YouTubeRedirectURI},
+			ClientIDEnv: "YOUTUBE_CLIENT_ID", SecretEnv: "YOUTUBE_CLIENT_SECRET", RedirectEnv: "YOUTUBE_REDIRECT_URI",
+		}, true
+	case domain.PlatformTikTok:
+		return OAuthAppConfig{
+			OAuthApp:    domain.OAuthApp{ClientID: c.TikTokClientKey, ClientSecret: c.TikTokClientSecret, RedirectURI: c.TikTokRedirectURI},
+			ClientIDEnv: "TIKTOK_CLIENT_KEY", SecretEnv: "TIKTOK_CLIENT_SECRET", RedirectEnv: "TIKTOK_REDIRECT_URI",
+		}, true
+	}
+	return OAuthAppConfig{}, false
 }

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { SystemHealth } from "@/lib/types";
 import { api } from "@/lib/api";
+import { noteConnecting } from "@/lib/platforms";
 import { FACEBOOK_SIGNIN_ENABLED } from "@/lib/features";
 import { ArrowUpRight, CalendarDays, Check, CheckCircle2, ChevronUp, FileText, Flag, History, LogOut, Menu, Moon, Plus, RefreshCw, Sun, Users, X, type LucideIcon } from "lucide-react";
 import { useTheme } from "@/context/ThemeContext";
@@ -41,7 +42,7 @@ export function Sidebar({ health, pendingApprovalsCount = 0, loading, autoRefres
   const go = (tab: NavigationTab) => { setOpen(false); onTabChange(tab); };
   const tabs: { id: NavigationTab; name: string; icon: LucideIcon }[] = [
     { id: "history", name: "Lịch đăng", icon: CalendarDays }, { id: "library", name: "Kho nội dung", icon: FileText },
-    { id: "approvals", name: "Phê duyệt", icon: CheckCircle2 }, { id: "pages", name: "Fanpage", icon: Flag }, { id: "team", name: "Đội nhóm", icon: Users }, { id: "activity", name: "Nhật ký hoạt động", icon: History },
+    { id: "approvals", name: "Phê duyệt", icon: CheckCircle2 }, { id: "pages", name: "Kênh", icon: Flag }, { id: "team", name: "Đội nhóm", icon: Users }, { id: "activity", name: "Nhật ký hoạt động", icon: History },
   ];
   const composing = activeTab === "studio";
   const createButton = <button className="dispatch-button primary dispatch-create" aria-current={composing ? "page" : undefined} onClick={() => go("studio")}><Plus size={16} aria-hidden="true" />Tạo bài</button>;
@@ -79,7 +80,7 @@ export function Sidebar({ health, pendingApprovalsCount = 0, loading, autoRefres
             <button onClick={toggleTheme}>{theme === "light" ? <Moon size={16} /> : <Sun size={16} />}Giao diện {theme === "light" ? "tối" : "sáng"}</button>
             <button onClick={onToggleAutoRefresh} aria-pressed={autoRefresh}><Check aria-hidden="true" size={16} style={{ opacity: autoRefresh ? 1 : 0 }} />Tự cập nhật mỗi 5 giây</button>
             <button onClick={() => { setCreateError(""); setCreating(true); }}><Plus size={16} />Tạo workspace mới</button>
-            {FACEBOOK_SIGNIN_ENABLED && (facebookLinked ? <button onClick={async () => { try { await api.unlinkFacebook(); setFacebookLinked(false); toast("Đã hủy liên kết Facebook.", "success"); } catch (e) { toast(e instanceof Error ? e.message : "Không thể hủy liên kết", "danger"); } }}><Check aria-hidden="true" size={16} />Đã liên kết Facebook · Hủy liên kết</button> : <button onClick={async () => { try { window.location.href = await api.getFBLinkUrl(); } catch (e) { toast(e instanceof Error ? e.message : "Không thể liên kết Facebook", "danger"); } }}>Liên kết Facebook để đăng nhập nhanh</button>)}
+            {FACEBOOK_SIGNIN_ENABLED && (facebookLinked ? <button onClick={async () => { try { await api.unlinkFacebook(); setFacebookLinked(false); toast("Đã hủy liên kết Facebook.", "success"); } catch (e) { toast(e instanceof Error ? e.message : "Không thể hủy liên kết", "danger"); } }}><Check aria-hidden="true" size={16} />Đã liên kết Facebook · Hủy liên kết</button> : <button onClick={async () => { try { const page = await api.getFBLinkUrl(); noteConnecting("FACEBOOK"); window.location.href = page; } catch (e) { toast(e instanceof Error ? e.message : "Không thể liên kết Facebook", "danger"); } }}>Liên kết Facebook để đăng nhập nhanh</button>)}
             <button onClick={logout}><LogOut size={16} />Đăng xuất</button>
           </div>
         </details>

@@ -293,10 +293,10 @@ func (c *connector) redirectWithError(w http.ResponseWriter, r *http.Request, ar
 }
 
 type pageData struct {
-	Issuer, Error, Notice, AppName, RedirectHost, Email, Ticket string
-	Params                                                      map[string]string
-	Orgs                                                        []domain.Organization
-	ChooseOrg                                                   bool
+	Issuer, Front, Error, Notice, AppName, RedirectHost, Email, Ticket string
+	Params                                                             map[string]string
+	Orgs                                                               []domain.Organization
+	ChooseOrg                                                          bool
 }
 
 func (c *connector) renderPage(w http.ResponseWriter, status int, d pageData) {
@@ -314,7 +314,7 @@ func (c *connector) renderPage(w http.ResponseWriter, status int, d pageData) {
 	}
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action "+formAction+"; frame-ancestors 'none'; base-uri 'none'")
 	w.WriteHeader(status)
-	d.Issuer = c.issuer
+	d.Issuer, d.Front = c.issuer, c.s.cfg.FrontendURL
 	if err := c.tmpl.Execute(w, d); err != nil {
 		c.s.logger.Error("render oauth page failed", "error", err)
 	}
@@ -718,7 +718,7 @@ small{color:#8c959f;font-size:12px}
 </style></head><body><div class="card">
 <h1>Kết nối PostPilot</h1>
 {{if .Params}}
-<div class="app"><b>{{.AppName}}</b> muốn truy cập PostPilot thay bạn: xem, tạo, lên lịch và đăng bài trên các Fanpage bạn có quyền.<br><small>Sau khi đồng ý sẽ quay lại: {{.RedirectHost}}</small></div>
+<div class="app"><b>{{.AppName}}</b> muốn truy cập PostPilot thay bạn: xem, tạo, duyệt, lên lịch, đăng và huỷ bài trên mọi kênh bạn có quyền.<br><small>Sau khi đồng ý sẽ quay lại: {{.RedirectHost}}</small></div>
 {{end}}
 {{if .Error}}<div class="err">{{.Error}}</div>{{end}}
 {{if .Params}}
@@ -735,6 +735,7 @@ small{color:#8c959f;font-size:12px}
 <div class="row"><button type="submit" name="action" value="cancel" formnovalidate>Huỷ</button>
 <button type="submit" name="action" value="allow" class="primary">{{if .ChooseOrg}}Kết nối{{else}}Đăng nhập và cho phép{{end}}</button></div>
 </form>
+<p><small>Khi tiếp tục, bạn đồng ý với <a href="{{.Front}}/terms" target="_blank" rel="noopener">Điều khoản</a> và <a href="{{.Front}}/privacy" target="_blank" rel="noopener">Quyền riêng tư</a>.</small></p>
 <p><small>Chỉ cho phép nếu bạn vừa bấm kết nối PostPilot trong Claude. Bạn có thể ngắt kết nối bất cứ lúc nào trong phần Connectors của Claude.</small></p>
 {{end}}
 </div></body></html>`

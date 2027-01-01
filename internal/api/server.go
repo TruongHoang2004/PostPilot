@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/TruongHoang2004/PostPilot/internal/app/credentials"
 	"github.com/TruongHoang2004/PostPilot/internal/app/publishing"
 	"github.com/TruongHoang2004/PostPilot/internal/config"
 	"github.com/TruongHoang2004/PostPilot/internal/crypto"
@@ -27,6 +28,7 @@ type Server struct {
 	store     database.Store
 	redis     *redis.Client
 	cipher    *crypto.TokenCipher
+	creds     *credentials.Service
 	registry  *domain.PublisherRegistry
 	fbClient  *facebook.Client
 	s3        *storage.S3Service
@@ -36,6 +38,7 @@ type Server struct {
 	logger    *slog.Logger
 
 	publishing *publishing.Service
+	oauthApp   func(domain.PlatformType) (config.OAuthAppConfig, bool) // cfg.OAuthApp; tests add a platform
 }
 
 func NewServer(
@@ -43,39 +46,34 @@ func NewServer(
 	store database.Store,
 	redisClient *redis.Client,
 	cipher *crypto.TokenCipher,
-	fbClient *facebook.Client,
+	creds *credentials.Service,
+	registry *domain.PublisherRegistry,
+	fbClient *facebook.Client, // Facebook sign-in, linking and manual Page tokens; everything else uses the registry
 	s3 *storage.S3Service,
 	aiGen *ai.GeminiGenerator,
 	notif *notifier.TelegramNotifier,
 	proc *worker.Processor,
 	logger *slog.Logger,
 ) *Server {
-	reg := domain.NewPublisherRegistry()
-	if fbClient != nil {
-		reg.Register(facebook.NewPublisherAdapter(fbClient))
+	if registry == nil {
+		panic("api.NewServer: nil publisher registry")
 	}
 	s := &Server{
 		cfg:       cfg,
 		store:     store,
 		redis:     redisClient,
 		cipher:    cipher,
-		registry:  reg,
+		creds:     creds,
+		registry:  registry,
 		fbClient:  fbClient,
 		s3:        s3,
 		aiGen:     aiGen,
 		notifier:  notif,
 		processor: proc,
 		logger:    logger,
+		oauthApp:  cfg.OAuthApp,
 	}
-	s.publishing = publishing.NewService(store, redisClient, s, logger)
-	return s
-}
-
-// WithPublisherRegistry allows injecting a custom multi-platform adapter registry into the API Server.
-func (s *Server) WithPublisherRegistry(reg *domain.PublisherRegistry) *Server {
-	if reg != nil {
-		s.registry = reg
-	}
+	s.publishing = publishing.NewService(store, redisClient, s, registry, logger)
 	return s
 }
 
@@ -87,6 +85,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /", s.handleDashboardUI)
 	mux.HandleFunc("GET /healthz", s.handleHealthCheck)
 	mux.HandleFunc("GET /api/v1/stats", s.handleGetStats)
+	mux.HandleFunc("GET /api/v1/platforms", s.handleListPlatforms)
 
 	// 2. Multi-Tenant Identity & RBAC Module (org_handler.go)
 	mux.HandleFunc("POST /api/v1/auth/register", s.handleAuthRegister)
@@ -158,8 +157,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/auth/facebook/signin", s.handleFBSignIn)
 	mux.HandleFunc("GET /api/v1/auth/facebook/link", s.handleFBLink)
 	mux.HandleFunc("DELETE /api/v1/auth/facebook/link", s.handleFBUnlink)
-	mux.HandleFunc("GET /api/v1/auth/facebook/login", s.orgAdmin(s.handleFBOAuthLogin))
-	mux.HandleFunc("GET /api/v1/auth/facebook/callback", s.handleFBOAuthCallback)
+	mux.HandleFunc("GET /api/v1/auth/{platform}/login", s.orgAdmin(s.handleConnectLogin))
+	mux.HandleFunc("GET /api/v1/auth/{platform}/callback", s.handleConnectCallback)
 	mux.HandleFunc("POST /api/v1/auth/facebook/exchange-token", s.orgAdmin(s.handleFBExchangeUserToken))
 	mux.HandleFunc("GET /api/v1/webhooks/facebook", s.handleFBWebhookVerify)
 	mux.HandleFunc("POST /api/v1/webhooks/facebook", s.handleFBWebhookEvent)

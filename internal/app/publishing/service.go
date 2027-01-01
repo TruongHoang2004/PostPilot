@@ -28,6 +28,13 @@ type PermissionResolver interface {
 	ResolveChannelPermission(ctx context.Context, channelID string) (domain.GroupRole, bool)
 }
 
+// PlatformCatalog describes the platforms this process can publish to (implemented by domain.PublisherRegistry).
+type PlatformCatalog interface {
+	Describe(platform domain.PlatformType) (domain.PlatformDescriptor, bool)
+	// Rules returns the platform's own rules for posts and their options; nil: it has none.
+	Rules(platform domain.PlatformType) domain.PostRules
+}
+
 // Error carries an HTTP-mappable status with a user-facing message.
 type Error struct {
 	Status  int
@@ -63,19 +70,20 @@ func (s *Service) requireApproval(ctx context.Context, orgID, channelID string) 
 
 // Service orchestrates post creation, bulk planning and edits.
 type Service struct {
-	store  database.Store
-	queue  JobQueue
-	perms  PermissionResolver
-	logger *slog.Logger
-	now    func() time.Time
+	store     database.Store
+	queue     JobQueue
+	perms     PermissionResolver
+	platforms PlatformCatalog
+	logger    *slog.Logger
+	now       func() time.Time
 }
 
 // NewService wires the application service.
-func NewService(store database.Store, queue JobQueue, perms PermissionResolver, logger *slog.Logger) *Service {
+func NewService(store database.Store, queue JobQueue, perms PermissionResolver, platforms PlatformCatalog, logger *slog.Logger) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{store: store, queue: queue, perms: perms, logger: logger, now: func() time.Time { return time.Now().UTC() }}
+	return &Service{store: store, queue: queue, perms: perms, platforms: platforms, logger: logger, now: func() time.Time { return time.Now().UTC() }}
 }
 
 // WithStore swaps the storage port (tests inject failing stores to prove fail-closed behaviour).
@@ -194,6 +202,59 @@ func (s *Service) ResolveTargets(ctx context.Context, t Targets, publishNow bool
 	return res, nil
 }
 
+// checkTargets rejects a draft that a target's platform cannot publish, before anything is written. It returns
+// the first problem in request order; the draft must already be normalised. The options it returns are the ones to
+// store: those of the targets' platforms, in the form of these platforms.
+func (s *Service) checkTargets(ctx context.Context, targets []ResolvedTarget, draft Draft) (domain.PlatformOptions, *Error) {
+	var own map[string]domain.MediaAsset // the workspace's files among the draft's media, read when a target needs them
+	options := domain.PlatformOptions{}
+	for _, t := range targets {
+		platform := domain.NormalizePlatform(t.Channel.Platform)
+		desc, ok := s.platforms.Describe(platform)
+		if !ok {
+			return nil, fail(http.StatusBadRequest, "platform %s is not supported (channel %s)", platform, t.Channel.Name)
+		}
+		if !desc.SupportsMediaType(draft.MediaType) {
+			return nil, fail(http.StatusBadRequest, "%s does not support media_type %s (channel %s)", desc.DisplayName, draft.MediaType, t.Channel.Name)
+		}
+		if len(draft.Comments) > 0 && !desc.Comments {
+			return nil, fail(http.StatusBadRequest, "%s does not support comments (channel %s)", desc.DisplayName, t.Channel.Name)
+		}
+		var media []domain.MediaAsset
+		if desc.OwnMediaOnly {
+			if own == nil {
+				assets, err := s.store.FindMediaAssets(ctx, draft.MediaURLs)
+				if err != nil {
+					return nil, s.storageFailure("looking up media files", err)
+				}
+				own = make(map[string]domain.MediaAsset, len(assets))
+				for _, a := range assets {
+					own[a.PublicURL] = a
+				}
+			}
+			for _, url := range draft.MediaURLs {
+				asset, ok := own[url]
+				if !ok {
+					return nil, fail(http.StatusBadRequest, "%s only takes files uploaded to PostPilot (channel %s)", desc.DisplayName, t.Channel.Name)
+				}
+				media = append(media, asset)
+			}
+		}
+		if rules := s.platforms.Rules(platform); rules != nil {
+			// Also without options: an adapter may fill in what it needs.
+			normal, err := rules.NormalizeOptions(draft.PlatformOptions[platform])
+			if err == nil {
+				err = rules.CheckPost(domain.PostDraft{Content: draft.Content, LinkURL: draft.LinkURL, MediaType: draft.MediaType, Media: media, Options: normal})
+			}
+			if err != nil {
+				return nil, fail(http.StatusBadRequest, "%s (channel %s)", err.Error(), t.Channel.Name)
+			}
+			options[platform] = normal
+		}
+	}
+	return options, nil
+}
+
 // approvalRequiredChannels collects channel IDs that belong to at least one approval-required group.
 // Any storage error is returned (never swallowed) so callers fail closed.
 func (s *Service) approvalRequiredChannels(ctx context.Context, orgID string) (map[string]bool, error) {
@@ -230,6 +291,8 @@ type Draft struct {
 	MaxRetries  int
 	// Comments are posted under the post, in order, right after it is published (optional).
 	Comments []domain.CommentDraft
+	// PlatformOptions may name more platforms than the targets have; a post stores those of its own platform.
+	PlatformOptions domain.PlatformOptions
 	// LibraryItemID links the post to the library item it was copied from; DeleteAfterPublish then
 	// soft-deletes that item once the post is published.
 	LibraryItemID      string
@@ -260,6 +323,7 @@ func buildPost(tc *domain.TenantContext, target ResolvedTarget, draft Draft, opt
 		CreatedBy:      tc.UserID,
 		SubmittedBy:    tc.UserID,
 
+		PlatformOptions:    draft.PlatformOptions.Only(target.Channel.Platform),
 		LibraryItemID:      draft.LibraryItemID,
 		DeleteAfterPublish: draft.DeleteAfterPublish && draft.LibraryItemID != "",
 	}
@@ -295,8 +359,14 @@ func (s *Service) Create(ctx context.Context, targets Targets, draft Draft, opts
 	if ferr := s.checkCommentAssets(ctx, draft.Comments); ferr != nil {
 		return nil, ferr
 	}
+	if ferr := s.checkOptionNames(draft.PlatformOptions); ferr != nil {
+		return nil, ferr
+	}
 	res, ferr := s.ResolveTargets(ctx, targets, opts.PublishNow)
 	if ferr != nil {
+		return nil, ferr
+	}
+	if draft.PlatformOptions, ferr = s.checkTargets(ctx, res.Targets, draft); ferr != nil {
 		return nil, ferr
 	}
 	now := s.now()
@@ -323,18 +393,18 @@ func (s *Service) Create(ctx context.Context, targets Targets, draft Draft, opts
 	}
 	s.audit(ctx, "POST_CREATE", "POST", result.Posts[0].ID, map[string]any{"count": len(result.Posts), "batch_id": result.BatchID, "publish_now": opts.PublishNow, "status": result.Posts[0].Status, "library_item_id": draft.LibraryItemID})
 
-	// Dispatch publish_now jobs. A broker failure must not strand later posts in QUEUED (the scheduler
-	// never reclaims QUEUED), so every remaining post is parked as a retryable FAILED before returning.
+	// Dispatch publish_now jobs. A broker failure must not leave later posts QUEUED until recovery finds them, so every
+	// remaining post is parked as a retryable FAILED before returning.
 	for i, post := range result.Posts {
 		if !(opts.PublishNow && post.Status == domain.PostStatusQueued) {
 			continue
 		}
-		if ferr := s.enqueue(ctx, post, 1); ferr != nil {
+		if ferr := s.enqueue(ctx, post); ferr != nil {
 			for _, rest := range result.Posts[i+1:] {
 				if rest.Status == domain.PostStatusQueued {
 					retryAt := s.now()
-					if perr := s.store.MarkPostFailedOrRetry(ctx, rest.ID, 0, &retryAt, domain.PostStatusFailed, 0, "queue unavailable at creation; scheduler will retry"); perr != nil {
-						s.logger.Error("post stranded in QUEUED after broker failure; operator reconciliation required", "post_id", rest.ID, "batch_id", result.BatchID, "error", perr)
+					if perr := s.store.MarkPostFailedOrRetry(ctx, rest.ID, rest.PublishRun, domain.RunFailure{NextRetryAt: &retryAt, Message: "queue unavailable at creation; scheduler will retry"}); perr != nil {
+						s.logger.Error("post stays QUEUED after a broker failure; recovery will push its job", "post_id", rest.ID, "batch_id", result.BatchID, "error", perr)
 					}
 				}
 			}
@@ -353,20 +423,12 @@ func (s *Service) audit(ctx context.Context, action, entityType, entityID string
 	}
 }
 
-func (s *Service) enqueue(ctx context.Context, post *domain.Post, attempt int) *Error {
-	payload := domain.PublishJobPayload{
-		OrganizationID: post.OrganizationID,
-		PostID:         post.ID,
-		ChannelID:      post.ChannelID,
-		QueueTier:      post.QueueTier,
-		Attempt:        attempt,
-		EnqueuedAt:     s.now(),
-	}
-	if err := s.queue.EnqueuePublishJob(ctx, payload); err != nil {
+func (s *Service) enqueue(ctx context.Context, post *domain.Post) *Error {
+	if err := s.queue.EnqueuePublishJob(ctx, post.Job(s.now())); err != nil {
 		s.logger.Error("Failed to enqueue publish_now job to redis", "post_id", post.ID, "error", err)
 		nowErr := s.now()
-		if perr := s.store.MarkPostFailedOrRetry(ctx, post.ID, 0, &nowErr, domain.PostStatusFailed, 0, fmt.Sprintf("failed to enqueue to redis: %v", err)); perr != nil {
-			s.logger.Error("post stranded in QUEUED after broker failure; operator reconciliation required", "post_id", post.ID, "error", perr)
+		if perr := s.store.MarkPostFailedOrRetry(ctx, post.ID, post.PublishRun, domain.RunFailure{NextRetryAt: &nowErr, Message: fmt.Sprintf("failed to enqueue to redis: %v", err)}); perr != nil {
+			s.logger.Error("post stays QUEUED after a broker failure; recovery will push its job", "post_id", post.ID, "error", perr)
 		}
 		return fail(http.StatusBadGateway, "failed to enqueue job to message broker")
 	}
@@ -381,6 +443,13 @@ type BulkItem struct {
 	MediaURLs   []string
 	Comments    []domain.CommentDraft
 	ScheduledAt *time.Time // explicit time; nil means "assign from the plan"
+
+	PlatformOptions domain.PlatformOptions
+}
+
+// draft is the content of the item.
+func (i BulkItem) draft() Draft {
+	return Draft{Content: i.Content, LinkURL: i.LinkURL, MediaType: i.MediaType, MediaURLs: i.MediaURLs, Comments: i.Comments, PlatformOptions: i.PlatformOptions}
 }
 
 // BulkRequest describes a series of posts plus a distribution plan.
@@ -445,6 +514,15 @@ func (s *Service) PlanBulk(ctx context.Context, req *BulkRequest) (*BulkPlan, *E
 			return nil, ferr
 		}
 		if ferr := s.checkCommentAssets(ctx, req.Items[i].Comments); ferr != nil {
+			return nil, fail(ferr.Status, "items[%d]: %s", i, ferr.Message)
+		}
+	}
+	for i, item := range req.Items {
+		ferr := s.checkOptionNames(item.PlatformOptions)
+		if ferr == nil {
+			req.Items[i].PlatformOptions, ferr = s.checkTargets(ctx, res.Targets, item.draft())
+		}
+		if ferr != nil {
 			return nil, fail(ferr.Status, "items[%d]: %s", i, ferr.Message)
 		}
 	}
@@ -532,7 +610,8 @@ func (s *Service) CreateBulk(ctx context.Context, req *BulkRequest) (*BulkResult
 	now := s.now()
 	posts := make([]*domain.Post, 0, len(req.Items)*len(plan.Resolution.Targets))
 	for i, item := range req.Items {
-		draft := Draft{Content: item.Content, LinkURL: item.LinkURL, MediaType: item.MediaType, MediaURLs: item.MediaURLs, Comments: item.Comments, ScheduledAt: plan.Slots[i].ScheduledAt, MaxRetries: req.MaxRetries}
+		draft := item.draft()
+		draft.ScheduledAt, draft.MaxRetries = plan.Slots[i].ScheduledAt, req.MaxRetries
 		for _, target := range plan.Resolution.Targets {
 			posts = append(posts, buildPost(tc, target, draft, Options{SubmitForApproval: req.SubmitForApproval}, now, plan.Resolution.GroupID))
 		}
@@ -547,7 +626,7 @@ func (s *Service) CreateBulk(ctx context.Context, req *BulkRequest) (*BulkResult
 }
 
 // Update edits an editable post after checking the author permission on its channel.
-// An EDITOR (non-admin) changing text, link or media on an approval-required channel sends the post
+// An EDITOR (non-admin) changing text, link, media or options on an approval-required channel sends the post
 // back to PENDING_APPROVAL so the reviewed content can never be swapped after approval; schedule-only
 // changes keep the current decision.
 func (s *Service) Update(ctx context.Context, postID string, patch domain.PostPatch) (*domain.Post, *Error) {
@@ -563,8 +642,17 @@ func (s *Service) Update(ctx context.Context, postID string, patch domain.PostPa
 	if patch.IsEmpty() {
 		return nil, fail(http.StatusBadRequest, "nothing to update")
 	}
+	if post.Unconfirmed() {
+		return nil, fail(http.StatusConflict, "post may already be public and cannot be edited; check the channel first")
+	}
 	if !post.CanEdit() {
 		return nil, fail(http.StatusConflict, "post cannot be edited in status %s", post.Status)
+	}
+	if ferr := s.editedOptions(post, &patch); ferr != nil {
+		return nil, ferr
+	}
+	if patch.IsEmpty() {
+		return post, nil // nothing but the options it has
 	}
 	patch.Resubmit = false
 	// Re-review applies to posts that carry (or can carry) a decision: SCHEDULED/FAILED/PENDING_APPROVAL.
@@ -583,7 +671,8 @@ func (s *Service) Update(ctx context.Context, postID string, patch domain.PostPa
 	return s.savePatch(ctx, post, patch, "POST_UPDATE")
 }
 
-// Resubmit saves optional edits to a DRAFT or REJECTED post and sends it to review.
+// Resubmit saves optional edits to a DRAFT or REJECTED post and sends it to review. An empty text means "keep the text",
+// except on a platform with rules of its own, which say themselves whether a post needs one.
 func (s *Service) Resubmit(ctx context.Context, postID string, patch domain.PostPatch) (*domain.Post, *Error) {
 	tc := domain.TenantFromContext(ctx)
 	post, err := s.store.GetPostByID(ctx, postID)
@@ -596,6 +685,12 @@ func (s *Service) Resubmit(ctx context.Context, postID string, patch domain.Post
 	}
 	if !post.CanResubmit() {
 		return nil, fail(http.StatusBadRequest, "only draft or rejected posts can be submitted for approval (status: %s)", post.Status)
+	}
+	if patch.Content != nil && *patch.Content == "" && s.platforms.Rules(post.Platform) == nil {
+		patch.Content = nil
+	}
+	if ferr := s.editedOptions(post, &patch); ferr != nil {
+		return nil, ferr
 	}
 	patch.Resubmit, patch.RequireReview, patch.SubmittedBy = true, true, ""
 	return s.savePatch(ctx, post, patch, "POST_SUBMIT_APPROVAL")
@@ -619,6 +714,25 @@ func (s *Service) savePatch(ctx context.Context, post *domain.Post, patch domain
 	if verr != nil {
 		return nil, fail(http.StatusBadRequest, "%s", verr.Error())
 	}
+	if patch.ChangesContent() {
+		channel, err := s.store.GetChannelByID(ctx, post.ChannelID)
+		if err != nil || channel == nil {
+			// Posts are deleted with their channel, so this is a storage failure or a race, not bad input.
+			s.logger.Error("channel lookup failed", "post_id", post.ID, "channel_id", post.ChannelID, "error", err)
+			return nil, fail(http.StatusServiceUnavailable, "cannot verify the post's channel right now")
+		}
+		merged := Draft{Content: content, LinkURL: link, MediaType: mediaType, MediaURLs: urls, PlatformOptions: preview.PlatformOptions}
+		if patch.Comments != nil { // the stored ones have been checked when they were stored
+			merged.Comments = *patch.Comments
+		}
+		options, ferr := s.checkTargets(ctx, []ResolvedTarget{{Channel: *channel}}, merged)
+		if ferr != nil {
+			return nil, ferr
+		}
+		if patch.PlatformOptions != nil {
+			patch.PlatformOptions = &options
+		}
+	}
 	if patch.Content != nil {
 		patch.Content = &content
 	}
@@ -639,7 +753,7 @@ func (s *Service) savePatch(ctx context.Context, post *domain.Post, patch domain
 		return nil, s.storageFailure("updating post", err)
 	}
 	changed := make([]string, 0, 6)
-	for name, set := range map[string]bool{"content": patch.Content != nil, "link_url": patch.LinkURL != nil, "media_type": patch.MediaType != nil, "media_urls": patch.MediaURLs != nil, "comments": patch.Comments != nil, "scheduled_at": patch.ScheduledAt != nil} {
+	for name, set := range map[string]bool{"content": patch.Content != nil, "link_url": patch.LinkURL != nil, "media_type": patch.MediaType != nil, "media_urls": patch.MediaURLs != nil, "comments": patch.Comments != nil, "platform_options": patch.PlatformOptions != nil, "scheduled_at": patch.ScheduledAt != nil} {
 		if set {
 			changed = append(changed, name)
 		}

@@ -12,6 +12,8 @@ import (
 
 	"github.com/TruongHoang2004/PostPilot/internal/database"
 	"github.com/TruongHoang2004/PostPilot/internal/domain"
+	"github.com/TruongHoang2004/PostPilot/internal/platform"
+	"github.com/TruongHoang2004/PostPilot/internal/platform/facebook"
 )
 
 type fakeQueue struct {
@@ -60,7 +62,11 @@ func newFixtureN(t *testing.T, role domain.OrgRole, channels int) (*Service, *da
 		roles[id] = domain.GroupRoleEditor
 	}
 	perms := fakePerms{roles: roles}
-	svc := NewService(store, queue, perms, slog.New(slog.NewTextHandler(io.Discard, nil))).WithClock(func() time.Time { return time.Date(2026, 11, 9, 8, 0, 0, 0, time.UTC) })
+	registry, err := platform.NewRegistry(platform.Deps{Facebook: facebook.NewClient("https://graph.invalid", "v0")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(store, queue, perms, registry, slog.New(slog.NewTextHandler(io.Discard, nil))).WithClock(func() time.Time { return time.Date(2026, 11, 9, 8, 0, 0, 0, time.UTC) })
 	return svc, store, queue, ctx, ids
 }
 
@@ -219,7 +225,13 @@ func TestUpdateRules(t *testing.T) {
 	if err != nil || !updated.ScheduledAt.Equal(later) {
 		t.Fatalf("reschedule failed: %+v %v", updated, err)
 	}
-	_ = store.MarkPostProcessing(ctx, post.ID)
+	queued, qerr := store.QueuePost(ctx, post.ID, updated.PublishRun, later)
+	if qerr != nil {
+		t.Fatal(qerr)
+	}
+	if _, serr := store.StartPost(ctx, post.ID, queued.PublishRun, "run"); serr != nil {
+		t.Fatal(serr)
+	}
 	if _, err := svc.Update(ctx, post.ID, domain.PostPatch{ScheduledAt: &later}); err == nil || err.Status != http.StatusConflict {
 		t.Fatalf("processing post must be 409, got %v", err)
 	}

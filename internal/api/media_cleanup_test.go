@@ -188,7 +188,7 @@ func TestCopyOfCleanedPostIs422(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.MarkPostPublished(f.ctx, orig.ID, "fb_1", time.Now().UTC()); err != nil {
+	if _, err := f.store.MarkPostPublished(f.ctx, orig.ID, domain.Publication{Run: orig.PublishRun, ExternalPostID: "fb_1", PublishedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	plan, err := f.store.LoadMediaCleanupPlan(f.ctx, orig.ID)

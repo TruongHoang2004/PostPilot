@@ -38,6 +38,32 @@ const api = sandbox.exports.api;
   assert.equal(api.getToken(), null, "current401 must end the expired session");
   assert.equal(events.length, 1);
 
+  api.setToken("held");
+  const held = api.publishPostNow("p");
+  pending.shift()(new Response('{"error":"the platform takes no further post","reason":"hết lượt hôm nay","waiting_until":"2026-12-26T08:01:00Z"}', {status:409}));
+  await assert.rejects(held, error => error.waitingUntil === "2026-12-26T08:01:00Z" && error.reason === "hết lượt hôm nay", "the refusal says why and until when");
+
+  for (const [said, shown] of [["YouTube only takes files uploaded to PostPilot (channel Kênh B)", "YouTube chỉ nhận tệp tải lên PostPilot."],
+    ["TikTok only takes files uploaded to PostPilot (channel Bếp (Nhà))", "TikTok chỉ nhận tệp tải lên PostPilot."], ["post not found", "post not found"]]) {
+    const refused = api.createPost({});
+    pending.shift()(new Response(JSON.stringify({ error: said }), {status:400}));
+    await assert.rejects(refused, error => error.message === shown);
+  }
+
+  const asked = [], answerLater = sandbox.fetch;
+  sandbox.fetch = (url, options) => { asked.push(`${options.method || "GET"} ${String(url).replace(/^.*?\/api\//, "/api/")}`); return answerLater(url, options); };
+  const busy = api.deleteChannel("c");
+  pending.shift()(new Response('{"error":"posts are on their way","open_posts":2}', {status:409}));
+  await assert.rejects(busy, error => error.openPosts === 2 && error.status === 409, "the refusal says how many posts are on their way");
+  const given = api.deleteChannel("c", true);
+  pending.shift()(new Response('{"access_revoked":false}', {status:200}));
+  assert.equal((await given).access_revoked, false);
+  const consent = api.getConnectUrl("YOUTUBE");
+  pending.shift()(new Response('{"oauth_login_url":"https://accounts.example/consent"}', {status:200}));
+  assert.equal(await consent, "https://accounts.example/consent");
+  assert.deepEqual(asked, ["DELETE /api/v1/channels/c", "DELETE /api/v1/channels/c?abandon=true", "GET /api/v1/auth/youtube/login"]);
+  sandbox.fetch = answerLater;
+
   api.setToken("upload-old");
   const upload = api.uploadMedia(new Blob(["test"]));
   api.setToken("upload-new");
@@ -53,5 +79,5 @@ const api = sandbox.exports.api;
   const local=schedule.exports.toLocalInputValue(new Date(original));
   assert.equal(local,"2026-10-28T10:30");
   assert.equal(new Date(local).toISOString(),original,"unchanged schedule shifted timezone");
-  console.log("PASS: stale/current fetch401, stale upload401 and Vietnam schedule round trip");
+  console.log("PASS: stale/current fetch401, stale upload401, a platform that takes no post and Vietnam schedule round trip");
 })().catch(error => {console.error(error); process.exitCode=1;});

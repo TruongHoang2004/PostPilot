@@ -17,7 +17,7 @@ html.dark {
 body { color: var(--foreground); background: var(--background); min-height: 100vh; font-feature-settings: "cv02", "cv03", "cv04", "cv11"; }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
-button:disabled { cursor: not-allowed; opacity: .5; }
+button:disabled, button[aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 ::selection { background: #2554b8; color: white; }
 .dispatch-app { min-height: 100vh; display: grid; grid-template-columns: 248px minmax(0, 1fr); }
@@ -204,6 +204,16 @@ html.dark .schedule-failure { color: #f4b6ad; }
 .composer-section { display: flex; flex-direction: column; gap: 10px; }
 .composer-row-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .composer-label { font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.option-fields { border-top: 1px solid var(--line); padding-top: 14px; }
+.option-fields h3 { font-size: 14px; font-weight: 600; }
+.option-count { font-size: 12px; color: var(--muted); }
+.option-count.over { color: var(--danger); font-weight: 600; }
+.option-list { display: grid; gap: 6px; font-size: 13px; }
+.option-list > div { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+.option-list dt { color: var(--muted); }
+.option-list dd { font-weight: 500; overflow-wrap: anywhere; }
+.option-posts { display: grid; gap: 12px; max-height: 240px; overflow-y: auto; font-size: 13px; }
+.option-posts li { display: grid; gap: 4px; }
 .composer-form textarea, .bulk-item-body textarea, .bulk-import textarea { width: 100%; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--foreground); padding: 12px 14px; font-size: 15px; line-height: 1.65; resize: vertical; }
 .composer-form input[type="text"], .composer-form input[type="url"], .composer-form input[type="datetime-local"], .composer-form select,
 .bulk-card input, .bulk-card select, .bulk-item-body input { border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--foreground); padding: 9px 12px; font-size: 13px; min-width: 0; }
@@ -633,6 +643,7 @@ html.dark .health-page { --hl-published: #5b8def; --hl-failed: #e0675c; }
 .detail-link { color: var(--accent); font-size: 13px; overflow-wrap: anywhere; text-decoration: underline; }
 .detail-alert { display: flex; gap: 10px; margin-bottom: 20px; padding: 12px 14px; border-radius: 6px; font-size: 13px; line-height: 1.5; color: #a03831; background: #faefed; }
 html.dark .detail-alert { color: #f4b6ad; background: #442c2c; }
+.detail-alert.info, html.dark .detail-alert.info { color: var(--accent); background: var(--accent-soft); }
 .detail-alert svg { flex-shrink: 0; margin-top: 1px; }
 .detail-alert p { overflow-wrap: anywhere; }
 .detail-comments { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; margin-top: 4px; padding-top: 18px; border-top: 1px solid var(--line); }
@@ -701,6 +712,6 @@ html.dark .page-alert { color: #ebd599; background: #40391f; }
 .add-page { padding: 24px; width: min(100%, 520px); display: flex; flex-direction: column; gap: 14px; }
 .add-page .dispatch-section-heading { margin-bottom: 0; }
 .add-page .detail-tech { margin-top: 0; }
-.add-page-facebook { width: 100%; }
+.add-page-connect { width: 100%; }
 .add-page-form { display: flex; flex-direction: column; gap: 14px; padding: 4px 16px 16px; }
 @media (max-width: 780px) { .page-alert { flex-wrap: wrap; } }

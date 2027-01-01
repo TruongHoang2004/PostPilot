@@ -5,6 +5,7 @@ import { AlertTriangle, Clock, Sparkles, X } from "lucide-react";
 import { Post } from "@/lib/types";
 import { combineDateAndTime, formatDateTimeShort, fromLocalInputValue, hasConflict, localDateKey, suggestSlots, toLocalInputValue } from "@/lib/schedule";
 import { SchedulePrefs } from "@/lib/preferences";
+import { postName } from "@/lib/options";
 import { TimeSlotEditor } from "./TimeSlotEditor";
 
 interface SchedulePickerProps {
@@ -22,7 +23,7 @@ interface SchedulePickerProps {
   pastNote?: string;                   // replaces the default past-time warning (callers that refuse past times)
 }
 
-/** Date/time picker with presets, preferred time slots and next-free-slot suggestions for the selected Fanpages. */
+/** Date/time picker with presets, preferred time slots and next-free-slot suggestions for the selected channels. */
 export function SchedulePicker({ id, value, onChange, posts, channelIds, prefs, onPrefsChange, allowEmpty = true, emptyHint, label = "Thời gian đăng", compact = false, pastNote }: SchedulePickerProps) {
   const now = new Date();
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -47,10 +48,10 @@ export function SchedulePicker({ id, value, onChange, posts, channelIds, prefs, 
       <button type="button" className="chip" onClick={() => pick(tonight)}>{tonight.getDate() === now.getDate() ? "Tối nay" : "Tối mai"} {prefs.timeSlots[prefs.timeSlots.length - 1] || "19:30"}</button>
       <button type="button" className="chip" onClick={() => pick(tomorrowMorning)}>Sáng mai {prefs.timeSlots[0] || "09:00"}</button>
     </div>
-    {!compact && suggestions.length > 0 && <div className="picker-suggest"><span className="dispatch-muted text-xs"><Sparkles size={13} aria-hidden="true" />Giờ trống gần nhất{channelIds.length ? " cho Fanpage đã chọn" : ""}:</span>
+    {!compact && suggestions.length > 0 && <div className="picker-suggest"><span className="dispatch-muted text-xs"><Sparkles size={13} aria-hidden="true" />Giờ trống gần nhất{channelIds.length ? " cho kênh đã chọn" : ""}:</span>
       <div className="chip-row" role="group" aria-label="Giờ trống gợi ý">{suggestions.map(d => <button key={d.getTime()} type="button" className="chip accent" aria-pressed={selected?.getTime() === d.getTime()} onClick={() => pick(d)}>{formatDateTimeShort(d)}</button>)}</div></div>}
     {selected && isPast && <p className="dispatch-note warning"><AlertTriangle size={14} aria-hidden="true" />{pastNote || "Thời gian đã qua: bài sẽ được đăng ngay ở lượt quét tiếp theo."}</p>}
-    {selected && !isPast && conflict && <p className="dispatch-note warning"><AlertTriangle size={14} aria-hidden="true" />Cách bài “{(conflict.content || "không có văn bản").slice(0, 40)}” dưới {prefs.minGapMinutes} phút trên cùng Fanpage.</p>}
+    {selected && !isPast && conflict && <p className="dispatch-note warning"><AlertTriangle size={14} aria-hidden="true" />Cách bài “{postName(conflict).slice(0, 40)}” dưới {prefs.minGapMinutes} phút trên cùng kênh.</p>}
     {!compact && !selected && allowEmpty && <p className="dispatch-note">{emptyHint || "Chưa hẹn giờ."}</p>}
     {!compact && onPrefsChange && <details className="picker-prefs"><summary>Khung giờ ưa thích ({prefs.timeSlots.join(", ")})</summary>
       <TimeSlotEditor idPrefix={id} prefs={prefs} onChange={onPrefsChange} />

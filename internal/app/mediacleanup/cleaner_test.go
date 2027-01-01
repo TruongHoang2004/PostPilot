@@ -148,7 +148,7 @@ func (f fixture) postWithStatus(t *testing.T, status, mediaType string, urls ...
 
 func (f fixture) publish(t *testing.T, p *domain.Post) {
 	t.Helper()
-	if err := f.store.MarkPostPublished(f.ctx, p.ID, "fb_"+p.ID, time.Now().UTC()); err != nil {
+	if _, err := f.store.MarkPostPublished(f.ctx, p.ID, domain.Publication{Run: p.PublishRun, ExternalPostID: "fb_" + p.ID, PublishedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -204,6 +204,34 @@ func TestPublishedPostMediaIsDeletedAndReplacedByThumbnail(t *testing.T) {
 			}
 			if got.MediaType != domain.MediaTypeAlbum {
 				t.Fatalf("media_type = %s, must stay ALBUM", got.MediaType)
+			}
+		})
+	}
+}
+
+// A post in AWAITING_PLATFORM holds its files: TikTok may still fetch the video from its URL, and a post that fails after
+// waiting is sent again. Named here on its own, because the test above follows the list it checks.
+func TestPostAwaitingThePlatformHoldsTheFile(t *testing.T) {
+	for name, setup := range fixtures(t) {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			shared := f.asset(t, "shared.png")
+			published := f.post(t, domain.MediaTypeImage, shared.PublicURL)
+			waiting := f.postWithStatus(t, domain.PostStatusAwaitingPlatform, domain.MediaTypeImage, shared.PublicURL)
+			f.publish(t, published)
+			if got := f.reload(t, waiting.ID).Status; got != domain.PostStatusAwaitingPlatform {
+				t.Fatalf("holder status = %s", got)
+			}
+			objects := &fakeObjects{}
+			c := New(f.store, objects, fakeFetcher{known: map[string]bool{shared.PublicURL: true}}, "", quiet())
+			if _, err := c.Run(f.ctx, published.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got := objects.deletedKeys(); len(got) != 0 {
+				t.Fatalf("a post waiting for the platform uses the file; deleted %v", got)
+			}
+			if !f.assetExists(t, shared.ID) {
+				t.Fatal("media asset deleted although held")
 			}
 		})
 	}

@@ -1,11 +1,16 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Post, ApprovalAction } from "@/lib/types";
 import { api } from "@/lib/api";
 import { useOrg } from "@/context/OrgContext";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useDialog } from "@/context/DialogContext";
+import { nextTryText } from "@/lib/schedule";
+import { optionLines } from "@/lib/options";
+import { freshFile, platformName } from "@/lib/platforms";
+import { PlatformOptionList } from "./PlatformOptionsFields";
+import { PostStatusBadge } from "./PostStatusBadge";
 import {
   CheckCircle2,
   XCircle,
@@ -24,6 +29,8 @@ import {
   Edit3,
 } from "lucide-react";
 
+const hasOptions = (post: Post) => optionLines(post.platform, post.platform_options).length > 0;
+
 type FilterTab = "ALL" | "PENDING_APPROVAL" | "REJECTED" | "APPROVED";
 
 /** Editorial review. Rejected posts are edited in the composer (onEditPost); a new reloadKey refetches after a save. */
@@ -32,11 +39,14 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
   const { toast } = useDialog();
 
   const [posts, setPosts] = useState<Post[]>([]);
+  const [visit, setVisit] = useState("");   // changes whenever the list is loaded, see freshFile
   const [loading, setLoading] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<FilterTab>("PENDING_APPROVAL");
 
   // Modal Review State
   const [reviewModalPost, setReviewModalPost] = useState<Post | null>(null);
+  const [batchPosts, setBatchPosts] = useState<Post[]>([]);   // what a decision about the whole batch covers
+  const opening = useRef(0);
   const [reviewAction, setReviewAction] = useState<ApprovalAction>("APPROVED");
   const [reviewNote, setReviewNote] = useState<string>("");
   const [applyToBatch, setApplyToBatch] = useState<boolean>(true);
@@ -47,6 +57,7 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
     try {
       const data = await api.getPosts("ALL", 100);
       setPosts(data);
+      setVisit(Date.now().toString(36));
     } catch (err) {
       console.error("Lỗi khi tải danh sách bài duyệt:", err);
       toast("Không thể tải danh sách bài phê duyệt", "danger");
@@ -63,7 +74,7 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
   const pendingCount = posts.filter((p) => p.status === "PENDING_APPROVAL").length;
   const rejectedCount = posts.filter((p) => p.status === "REJECTED").length;
   const approvedCount = posts.filter(
-    (p) => p.status === "SCHEDULED" || p.status === "QUEUED" || p.status === "PUBLISHED"
+    (p) => p.status === "SCHEDULED" || p.status === "QUEUED" || p.status === "AWAITING_PLATFORM" || p.status === "PUBLISHED"
   ).length;
 
   // Filtered list
@@ -74,6 +85,7 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
       return (
         p.status === "SCHEDULED" ||
         p.status === "QUEUED" ||
+        p.status === "AWAITING_PLATFORM" ||
         p.status === "PUBLISHED" ||
         (p.reviewed_by && p.status !== "REJECTED" && p.status !== "PENDING_APPROVAL")
       );
@@ -82,11 +94,20 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
   });
 
   // Open Review Dialog
-  const openReviewModal = (post: Post, action: ApprovalAction) => {
+  const openReviewModal = async (post: Post, action: ApprovalAction) => {
+    const turn = ++opening.current;
+    let covered: Post[] = [];
+    if (post.batch_id) {
+      try { covered = (await api.getPostBatch(post.batch_id)).posts.filter((p) => p.status === "PENDING_APPROVAL"); }
+      catch { if (turn === opening.current) toast("Không tải được các bài cùng nhóm. Thử lại.", "danger"); return; }
+      if (turn !== opening.current) return;   // another post was opened meanwhile
+    }
+    setBatchPosts(covered);
     setReviewModalPost(post);
     setReviewAction(action);
     setReviewNote("");
-    setApplyToBatch(Boolean(post.batch_id));
+    // Options are part of what is approved: whoever covers several posts with one decision has to choose that.
+    setApplyToBatch(Boolean(post.batch_id) && !covered.some(hasOptions));
   };
 
   // Submit Review
@@ -277,23 +298,21 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
                 {/* Header row */}
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <div className="flex items-center gap-2">
-                    <span
+                    {isPending || isRejected ? <span
                       className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5 ${
                         isPending
                           ? "bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-500/30"
-                          : isRejected
-                          ? "bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-500/30"
-                          : "bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-500/30"
+                          : "bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-500/30"
                       }`}
                     >
                       {isPending && <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-ping" />}
                       {post.status}
-                    </span>
+                    </span> : <><PostStatusBadge post={post} />{nextTryText(post) && <span className="text-xs text-slate-500">{nextTryText(post)}</span>}</>}
 
                     <span className="flex items-center gap-1 text-xs font-semibold text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700">
                       <Flag className="h-3 w-3 text-blue-500" />
                       {post.channel_name || "Kênh phát sóng"}
-                      <span className="text-[10px] text-slate-500">({post.platform || "FACEBOOK"})</span>
+                      <span className="text-[10px] text-slate-500">({platformName(post.platform)})</span>
                     </span>
 
                     <span className="flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md">
@@ -347,7 +366,7 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
                   {/* Media thumbnails */}
                   {post.media_urls && post.media_urls.length > 0 && (
                     <div className="flex flex-wrap gap-2 pt-1">
-                      {post.media_urls.map((url, idx) => (
+                      {post.media_urls.map((file) => freshFile(post.platform, file, visit)).map((url, idx) => (
                         <div
                           key={idx}
                           className="relative h-20 w-28 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-black flex items-center justify-center group"
@@ -384,6 +403,8 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
                     </div>
                   )}
                 </div>
+
+                {hasOptions(post) && <div className="mt-3"><PlatformOptionList platform={post.platform} options={post.platform_options} /></div>}
 
                 {/* Action Bar */}
                 <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
@@ -483,6 +504,11 @@ export function ApprovalInbox({ onEditPost, reloadKey }: { onEditPost: (post: Po
                   <span className="font-bold">Áp dụng cho toàn bộ bài cùng nhóm (Batch)</span>
                 </div>
               </label>
+            )}
+            {applyToBatch && batchPosts.some(hasOptions) && (
+              <ul className="option-posts">
+                {batchPosts.map((p) => <li key={p.id}><strong>{p.channel_name || "Kênh"} · {platformName(p.platform)}</strong><PlatformOptionList platform={p.platform} options={p.platform_options} /></li>)}
+              </ul>
             )}
           </div>
         </ConfirmDialog>

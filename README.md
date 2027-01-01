@@ -56,22 +56,28 @@ PostPilot/
     │   ├── channel.go                 # Thực thể Channel (PlatformType, ExternalID, RateLimitUsage, TokenStatus)
     │   ├── media.go                   # Thực thể MediaAsset, MediaAttachment & phân loại QueueTier (FAST/HEAVY)
     │   ├── post.go                    # Aggregate Root Post, PublishLog, PublishJobPayload & Domain Invariants
-    │   └── ports.go                   # Outbound Port PublisherPort, PublisherError & PublisherRegistry
+    │   ├── ports.go                   # Outbound Port PublisherPort, PublisherError & PublisherRegistry
+    │   └── connector.go               # Outbound Port ConnectorPort (kết nối tài khoản qua OAuth)
     ├── database/
     │   ├── pgdriver/driver.go         # Native PostgreSQL v3 Wire Protocol driver (SCRAM-SHA-256, MD5, Simple Query)
     │   ├── migrator.go                # Engine thực thi SQL Migration tự động bằng Golang
     │   └── repository.go              # Repository thao tác PostgreSQL + InMemoryStore fallback
     ├── infra/
-    │   ├── redis/client.go            # Redis Queue Client (postpilot:queue:fast/heavy) + Channel Rate-Limit Cache
+    │   ├── redis/client.go            # Redis Queue Client (postpilot:queue:fast/heavy/upload) + Channel Rate-Limit Cache
     │   ├── storage/s3_minio.go        # Ký AWS Signature V4 Presigned PUT URL cho S3 / MinIO / Cloudflare R2
     │   ├── storage/provider.go        # Chọn nhà cung cấp lưu trữ: STORAGE_PROVIDER=s3 (mặc định) | r2 (R2_*), không bắt buộc kết nối
     │   ├── notifier/telegram.go       # Gửi cảnh báo thời gian thực qua Telegram Bot
     │   └── ai/gemini.go               # Tích hợp Google Gemini API tự động viết nội dung bài đăng
-    ├── platform/                      # Secondary Platform Adapters thực thi domain.PublisherPort
+    ├── platform/                      # Secondary Platform Adapters thực thi domain.PublisherPort & ConnectorPort
+    │   ├── registry.go                # Đăng ký mọi adapter nền tảng (BuildFromConfig)
+    │   ├── rest/                      # HTTP client dùng chung cho các adapter mới
+    │   ├── youtube/                   # YouTube Platform Adapter (YouTube Data API v3)
+    │   ├── tiktok/                    # TikTok Platform Adapter (Content Posting API, gửi vào hộp thư)
     │   └── facebook/                  # Facebook Platform Adapter
     │       ├── adapter.go             # PublisherAdapter cầu nối giữa Core Domain và Meta Graph API
     │       ├── client.go              # HTTP Client gọi Meta Graph API v20.0 & đọc Header X-Page-Usage
     │       ├── auth.go                # Luồng OAuth2 & đổi Short-lived -> Long-lived -> Permanent Page Token
+    │       ├── connector.go           # Kết nối Page, thực thi domain.ConnectorPort
     │       ├── publisher.go           # Engine đăng bài: Text, Link, Single Photo, Multi-Photo Album, Chunked Video, Reels
     │       └── errors.go              # Phân loại mã lỗi Meta thực thi domain.PublisherError
     ├── worker/
@@ -81,7 +87,8 @@ PostPilot/
         ├── server.go                  # HTTP Router, Dependency Injection & Middleware (CORS, Logging, Recovery)
         ├── publishing_handler.go      # Handler quản lý vòng đời bài viết (/api/v1/posts*)
         ├── channel_handler.go         # Handler quản lý Kênh phát sóng (/api/v1/channels*)
-        ├── facebook_handler.go        # Handler tích hợp OAuth2 & Webhook Facebook (/api/v1/auth/facebook/*, /api/v1/webhooks/facebook)
+        ├── connect_handler.go         # Handler kết nối tài khoản theo nền tảng (/api/v1/auth/{platform}/login, /callback)
+        ├── facebook_handler.go        # Handler đăng nhập/liên kết & Webhook Facebook (/api/v1/auth/facebook/{signin,link,exchange-token}, /api/v1/webhooks/facebook)
         ├── media_handler.go           # Handler tải lên & Presign S3 Media (/api/v1/media/*)
         ├── ai_handler.go              # Handler sáng tạo nội dung AI (/api/v1/ai/generate)
         ├── system_handler.go          # Handler Healthcheck & Thống kê hệ thống (/healthz, /api/v1/stats)

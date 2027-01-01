@@ -1,7 +1,9 @@
 package domain
 
 import (
+	"context"
 	"errors"
+	"io"
 	"strings"
 	"time"
 )
@@ -15,6 +17,15 @@ const (
 	MediaTypeVideo = "VIDEO" // Standard video (Long-form / Chunked upload)
 	MediaTypeReel  = "REEL"  // Short vertical video 9:16 (Reels / Shorts / TikTok)
 )
+
+func isKnownMediaType(mediaType string) bool {
+	switch mediaType {
+	case MediaTypeNone, MediaTypeLink, MediaTypeImage, MediaTypeAlbum, MediaTypeVideo, MediaTypeReel:
+		return true
+	default:
+		return false
+	}
+}
 
 // NormalizeMediaType normalizes the media format based on post input data.
 func NormalizeMediaType(mediaType string, linkURL string) string {
@@ -68,6 +79,36 @@ func (m MediaAsset) IsImage() bool {
 	return strings.HasPrefix(strings.ToLower(m.MimeType), "image/")
 }
 
+var (
+	// ErrMediaNotFound: PostPilot has no such file for this post, or its upload was never finished.
+	ErrMediaNotFound = errors.New("a media file of the post is not stored in PostPilot")
+	// ErrMediaChanged: the file was written again after the approval of the post. An upload link works for 15 minutes.
+	ErrMediaChanged = errors.New("a media file of the post was changed after the approval")
+)
+
+// MediaInfo is what the storage says about a file.
+type MediaInfo struct {
+	Size     int64     // -1: the storage did not say, only from Stat
+	Modified time.Time // when its content was written
+	Version  string    // another one whenever the content is another one
+	Encoded  bool      // stored with a Content-Encoding: a browser may show another file than the one that is stored
+}
+
+// MediaStream is a media file that is being read. Whoever opened it closes the body.
+type MediaStream struct {
+	MediaInfo               // of the whole file
+	Body      io.ReadCloser // from the requested offset to the end
+}
+
+// MediaSource reads stored media files without their public address. Its errors never hold an address or a key.
+type MediaSource interface {
+	Stat(ctx context.Context, storageKey string) (MediaInfo, error)
+	// Open reads a file from an offset to its end.
+	Open(ctx context.Context, storageKey string, offset int64) (*MediaStream, error)
+	// Address is where others read the file today.
+	Address(storageKey string) string
+}
+
 // ThumbnailKeyPrefix is the object-storage prefix of the small JPEG kept for a post after its media is
 // cleaned up. Thumbnails have no media_assets row, so cleanup never deletes them and a URL under this
 // prefix counts as "not found" when a new post or library item references it.
@@ -91,10 +132,12 @@ func (e *MediaNotFoundError) Error() string {
 }
 
 // MediaHoldingPostStatuses are the post statuses that keep a file alive: the post may still be published
-// (or retried / resubmitted after an edit). PUBLISHED and CANCELLED posts never hold a file.
+// (or retried / resubmitted after an edit). AWAITING_PLATFORM holds too: the platform may still fetch the
+// file (TikTok pulls it from its URL), and a post that fails after waiting is sent again. PUBLISHED and
+// CANCELLED posts never hold a file.
 var MediaHoldingPostStatuses = []string{
 	PostStatusDraft, PostStatusPendingApproval, PostStatusScheduled, PostStatusQueued,
-	PostStatusProcessing, PostStatusFailed, PostStatusRejected,
+	PostStatusProcessing, PostStatusAwaitingPlatform, PostStatusFailed, PostStatusRejected,
 }
 
 // OwnedMediaURLs returns the URLs that live in PostPilot's bucket (under baseURL). An empty baseURL

@@ -5,6 +5,7 @@ export interface SystemHealth {
   redis_ok: boolean;
   fast_queue_depth: number;
   heavy_queue_depth: number;
+  upload_queue_depth: number;
   timestamp: string;
   storage_provider?: string;       // "s3" (MinIO/S3) or "r2" (Cloudflare R2)
   storage_configured?: boolean;    // false: uploads answer 503 until the storage settings are complete
@@ -21,11 +22,15 @@ export interface SystemStats {
   rejected_posts?: number;
   fast_queue_depth?: number;
   heavy_queue_depth?: number;
+  upload_queue_depth?: number;
 }
 
 export type TokenStatus = 'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'RATE_LIMITED' | 'WARNING';
 
-export type PlatformType = 'FACEBOOK' | 'LINKEDIN' | 'TWITTER' | 'TIKTOK';
+export type PlatformType = 'FACEBOOK' | 'YOUTUBE' | 'TIKTOK' | 'LINKEDIN' | 'TWITTER';
+
+/** What only one platform knows about a post, by platform, e.g. YouTube's title. A platform without options is left out. */
+export type PlatformOptions = Partial<Record<PlatformType, Record<string, unknown>>>;
 
 export interface ChannelConnection {
   id: string;
@@ -49,7 +54,7 @@ export interface Channel {
   category?: string;
   masked_token?: string;
   connection_id?: string;
-  connected_account_id?: string;     // Facebook account that connected the Page
+  connected_account_id?: string;     // account that connected the channel
   connected_account_name?: string;
   connected_by_user_id?: string;     // PostPilot user who connected it
   token_status: TokenStatus;
@@ -65,12 +70,23 @@ export interface Channel {
 
 export type MediaType = 'NONE' | 'LINK' | 'IMAGE' | 'ALBUM' | 'VIDEO' | 'REEL';
 
+/** What a publishing platform is and can do (GET /api/v1/platforms). */
+export interface PlatformDescriptor {
+  platform: PlatformType;
+  display_name: string;
+  account_noun: string;              // what one channel is called, e.g. "Page"
+  media_types: MediaType[];
+  comments: boolean;
+  own_media_only?: boolean;          // takes only files uploaded to PostPilot
+}
+
 export type PostStatus =
   | 'DRAFT'
   | 'PENDING_APPROVAL'
   | 'SCHEDULED'
   | 'QUEUED'
   | 'PROCESSING'
+  | 'AWAITING_PLATFORM'
   | 'PUBLISHED'
   | 'FAILED'
   | 'REJECTED'
@@ -115,7 +131,12 @@ export interface Post {
   link_url?: string;
   media_type: MediaType;
   media_urls?: string[] | null;
+  platform_options?: PlatformOptions;
   status: PostStatus;
+  publication_unconfirmed?: boolean; // the post may be public although PostPilot could not confirm it
+  /** HANDED_OVER: the owner of the account has to post it in the app. The others: waiting does not help any more, so ask the platform again, or send the post again. */
+  publication_state?: 'NOT_CONFIRMED' | 'HANDED_OVER' | 'NOT_POSTED';
+  waiting_until?: string;           // its platform takes no further post before; PostPilot tries again then
   scheduled_at: string;
   published_at?: string;
   submitted_by?: string;
@@ -183,6 +204,8 @@ export interface VerifyTokenResponse {
   is_valid: boolean;
   debug_info?: TokenDebugInfo;
   error?: string;
+  account_changed?: boolean; // the account acts on another channel than the connected one
+  last_checked_at?: string;  // the platform was not asked now: this is when it was
 }
 
 // Multi-Tenant, RBAC & Approval Types
@@ -373,6 +396,7 @@ export interface PostPatch {
   media_type?: MediaType;
   media_urls?: string[];
   comments?: CommentInput[];  // replaces every comment of the post when present
+  platform_options?: PlatformOptions; // replaces all options of the post when present
 }
 
 // Content library ("Kho nội dung") — reusable ready-made posts; archived_at = soft delete ("Đã đăng" section)
@@ -386,6 +410,7 @@ export interface LibraryItem {
   link_url?: string;
   media_type: MediaType;
   media_urls: string[];
+  platform_options?: PlatformOptions;
   publish_count: number;
   last_published_at?: string;
   archived_at?: string;
@@ -408,12 +433,13 @@ export interface LibraryQuery {
 
 export interface LibraryInput {
   title?: string;
-  channel_id?: string;       // "" clears the preferred Fanpage on update
+  channel_id?: string;       // "" clears the preferred channel on update
   content?: string;
   link_url?: string;
   media_type?: MediaType;
   media_urls?: string[];
   comments?: CommentInput[];  // replaces every comment of the item when present
+  platform_options?: PlatformOptions; // replaces all options of the item when present
 }
 
 export interface LibraryScheduleRequest {

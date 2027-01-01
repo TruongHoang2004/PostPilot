@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Channel, ChannelGroup } from "@/lib/types";
 import { tokenStatus } from "@/lib/pages";
+import { channelLabel, platformName } from "@/lib/platforms";
 import { matchesSearch } from "@/lib/utils";
 import { Search } from "lucide-react";
 import { Select } from "./Select";
@@ -28,8 +29,8 @@ export function targetPayload(sel: TargetSelection): { channel_id?: string; chan
 
 /**
  * Re-validates a selection against freshly loaded channels/groups. Returns the SAME object when nothing
- * changed so effects keyed on the selection do not re-run. With preselect, the first Fanpage is chosen when
- * nothing is (the composer passes false: no Fanpage means "only save to the library").
+ * changed so effects keyed on the selection do not re-run. With preselect, the first channel is chosen when
+ * nothing is (the composer passes false: no channel means "only save to the library").
  */
 export function reconcileTarget(prev: TargetSelection, channels: Channel[], groups: ChannelGroup[], preselect = true): TargetSelection {
   const groupId = groups.some(g => g.id === prev.groupId) ? prev.groupId : groups[0]?.id || "";
@@ -45,9 +46,9 @@ export function targetIsComplete(sel: TargetSelection): boolean {
 }
 
 export function targetLabel(sel: TargetSelection, channels: Channel[], groups: ChannelGroup[]): string {
-  if (sel.mode === "GROUP") return groups.find(g => g.id === sel.groupId)?.name || "Nhóm Fanpage";
-  const names = channels.filter(c => sel.channelIds.includes(c.id)).map(c => c.name);
-  return names.length ? (names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2}` : names.join(", ")) : "Chọn Fanpage";
+  if (sel.mode === "GROUP") return groups.find(g => g.id === sel.groupId)?.name || "Nhóm kênh";
+  const names = channels.filter(c => sel.channelIds.includes(c.id)).map(c => channelLabel(c, channels));
+  return names.length ? (names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2}` : names.join(", ")) : "Chọn kênh";
 }
 
 interface TargetPickerProps { channels: Channel[]; channelGroups: ChannelGroup[]; value: TargetSelection; onChange: (next: TargetSelection) => void; idPrefix: string }
@@ -61,7 +62,8 @@ export function TargetPicker({ channels, channelGroups, value, onChange, idPrefi
   // Both bulk actions apply to the pages on screen only; a selection hidden by the search is kept.
   const selectVisible = () => onChange({ ...value, channelIds: [...value.channelIds, ...visibleIds.filter(id => !value.channelIds.includes(id))] });
   const clearVisible = () => onChange({ ...value, channelIds: value.channelIds.filter(id => !visibleIds.includes(id)) });
-  const modes: { id: TargetMode; label: string }[] = [{ id: "MULTI", label: "Fanpage" }, { id: "GROUP", label: `Nhóm (${channelGroups.length})` }];
+  const mixed = channels.some(c => c.platform !== channels[0].platform);   // then a name alone does not say where a post goes
+  const modes: { id: TargetMode; label: string }[] = [{ id: "MULTI", label: "Kênh" }, { id: "GROUP", label: `Nhóm (${channelGroups.length})` }];
   const toggleChannel = (id: string) => {
     const ids = value.channelIds.includes(id) ? value.channelIds.filter(x => x !== id) : [...value.channelIds, id];
     onChange({ ...value, channelIds: ids });
@@ -70,18 +72,18 @@ export function TargetPicker({ channels, channelGroups, value, onChange, idPrefi
     <div className="composer-row-head"><span className="composer-label" id={`${idPrefix}-target-label`}>Đăng lên</span>
       <div className="chip-row" role="group" aria-labelledby={`${idPrefix}-target-label`}>{modes.map(mode => <button key={mode.id} type="button" className="chip" aria-pressed={value.mode === mode.id} onClick={() => onChange({ ...value, mode: mode.id })}>{mode.label}</button>)}</div>
     </div>
-    {value.mode === "MULTI" && (channels.length === 0 ? <p className="dispatch-note warning">Chưa có Fanpage nào được kết nối.</p> : <>
+    {value.mode === "MULTI" && (channels.length === 0 ? <p className="dispatch-note warning">Chưa có kênh nào được kết nối.</p> : <>
       <div className="target-search"><Search size={15} aria-hidden="true" /><input type="search" value={search} onChange={event => setSearch(event.target.value)}
-        onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} placeholder="Tìm Fanpage theo tên hoặc số điện thoại…" aria-label="Tìm Fanpage" autoComplete="off" /></div>
-      <div className="check-list" role="group" aria-label="Chọn nhiều Fanpage">
-        {visible.map(c => <label key={c.id} className="check-item"><input type="checkbox" checked={value.channelIds.includes(c.id)} onChange={() => toggleChannel(c.id)} /><span>{c.name}</span><small>{c.token_status === "ACTIVE" ? "sẵn sàng" : tokenStatus(c.token_status).label.toLowerCase()}</small></label>)}
-        {visible.length === 0 ? <p className="check-empty" role="status">Không tìm thấy Fanpage phù hợp.</p> :
+        onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} placeholder="Tìm kênh theo tên hoặc số điện thoại…" aria-label="Tìm kênh" autoComplete="off" /></div>
+      <div className="check-list" role="group" aria-label="Chọn nhiều kênh">
+        {visible.map(c => <label key={c.id} className="check-item"><input type="checkbox" checked={value.channelIds.includes(c.id)} onChange={() => toggleChannel(c.id)} /><span>{c.name}</span><small>{mixed && `${platformName(c.platform)} · `}{c.token_status === "ACTIVE" ? "sẵn sàng" : tokenStatus(c.token_status).label.toLowerCase()}</small></label>)}
+        {visible.length === 0 ? <p className="check-empty" role="status">Không tìm thấy kênh phù hợp.</p> :
           <div className="check-actions"><button type="button" onClick={selectVisible}>{filtering ? `Chọn ${visible.length} kết quả` : "Chọn tất cả"}</button><button type="button" onClick={clearVisible}>{filtering ? "Bỏ chọn kết quả" : "Bỏ chọn"}</button></div>}
       </div>
-      {hiddenSelected > 0 && <p className="dispatch-note" role="status">Còn {hiddenSelected} Fanpage đã chọn không nằm trong kết quả tìm.</p>}
+      {hiddenSelected > 0 && <p className="dispatch-note" role="status">Còn {hiddenSelected} kênh đã chọn không nằm trong kết quả tìm.</p>}
     </>)}
-    {value.mode === "GROUP" && (channelGroups.length === 0 ? <p className="dispatch-note warning">Chưa có nhóm Fanpage. Tạo nhóm trong tab Đội nhóm.</p> : <>
-      <label className="dispatch-field"><span className="sr-only">Nhóm Fanpage</span><Select id={`${idPrefix}-group`} value={value.groupId} onChange={groupId => onChange({ ...value, groupId })}>{channelGroups.map(g => <option key={g.id} value={g.id}>{g.name} ({g.channel_count ?? g.channels?.length ?? 0} Fanpage){g.require_approval ? " · cần duyệt" : ""}</option>)}</Select></label>
+    {value.mode === "GROUP" && (channelGroups.length === 0 ? <p className="dispatch-note warning">Chưa có nhóm kênh. Tạo nhóm trong tab Đội nhóm.</p> : <>
+      <label className="dispatch-field"><span className="sr-only">Nhóm kênh</span><Select id={`${idPrefix}-group`} value={value.groupId} onChange={groupId => onChange({ ...value, groupId })}>{channelGroups.map(g => <option key={g.id} value={g.id}>{g.name} ({g.channel_count ?? g.channels?.length ?? 0} kênh){g.require_approval ? " · cần duyệt" : ""}</option>)}</Select></label>
     </>)}
   </div>;
 }

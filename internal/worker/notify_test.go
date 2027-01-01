@@ -55,7 +55,7 @@ func TestFailureNoticeNamesTheStageTheReasonAndLinksToThePost(t *testing.T) {
 	cipher, _ := crypto.NewTokenCipher(cfg.TokenEncryptionKey)
 	ctx := domain.WithTenantContext(context.Background(), domain.DefaultTenantContext())
 	enc, _ := cipher.Encrypt("EAAB_token")
-	proc := NewProcessor(cfg, store, redis.NewInMemoryClient(), cipher, fbClient, notifier.NewTelegramNotifier("1:t", "-100", logger).WithAPIBase(tg.URL), logger)
+	proc := NewProcessor(cfg, store, redis.NewInMemoryClient(), testCreds(store, cipher, testRegistry(t, fbClient)), testRegistry(t, fbClient), notifier.NewTelegramNotifier("1:t", "-100", logger).WithAPIBase(tg.URL), logger)
 	reel := func(ext string, token string) *domain.Post {
 		ch, _ := store.UpsertChannel(ctx, &domain.Channel{Platform: domain.PlatformFacebook, ExternalID: ext, Name: "Shop " + ext, EncryptedAccessToken: enc, TokenStatus: token, IsActive: true})
 		_ = store.UpdateChannelTokenStatus(ctx, ch.ID, token, time.Now())
@@ -106,6 +106,7 @@ func TestFailedStage(t *testing.T) {
 		"Mở phiên tải video":     {step("REEL_UPLOAD_START", nil)}, // answered without a video id
 		"Tải video lên Facebook": {step("CHUNK_VIDEO_START", nil), step("CHUNK_VIDEO_TRANSFER_3", fail)},
 		"Xuất bản video":         {step("REEL_UPLOAD_START", nil), step("REEL_UPLOAD_TRANSFER", nil), step("REEL_UPLOAD_FINISH", fail)},
+		"named by its adapter":   {{Action: "PUBLISH_FEED", Stage: "an earlier one"}, {Action: "PUBLISH_FEED", Stage: "named by its adapter", Error: fail}},
 	} {
 		if got := failedStage(&domain.PublishResult{Steps: steps}); got != want {
 			t.Errorf("failedStage(%v) = %q, want %q", steps, got, want)

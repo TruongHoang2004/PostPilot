@@ -158,7 +158,7 @@ func TestPostgresPostQueriesBatchesAndEdits(t *testing.T) {
 	if err != nil || updated.Content != "a1 edited" || !updated.ScheduledAt.Equal(later) || updated.Status != domain.PostStatusScheduled {
 		t.Fatalf("UpdatePost wrong: %+v %v", updated, err)
 	}
-	if err := store.MarkPostProcessing(ctx, created[0].ID); err != nil {
+	if _, err := startedPost(ctx, store, created[0].ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.UpdatePost(ctx, created[0].ID, domain.PostPatch{Content: &text}); !errors.Is(err, domain.ErrPostNotEditable) {
@@ -166,7 +166,11 @@ func TestPostgresPostQueriesBatchesAndEdits(t *testing.T) {
 	}
 	// FAILED → SCHEDULED with retry reset.
 	retryAt := base.Add(time.Hour)
-	if err := store.MarkPostFailedOrRetry(ctx, created[1].ID, 2, &retryAt, domain.PostStatusFailed, 10, "boom"); err != nil {
+	started, err := startedPost(ctx, store, created[1].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkPostFailedOrRetry(ctx, started.ID, started.PublishRun, domain.RunFailure{RetryCount: 2, NextRetryAt: &retryAt, Code: 10, Message: "boom"}); err != nil {
 		t.Fatal(err)
 	}
 	re, err := store.UpdatePost(ctx, created[1].ID, domain.PostPatch{ScheduledAt: &later})

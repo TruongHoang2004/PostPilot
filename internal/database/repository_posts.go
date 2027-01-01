@@ -27,7 +27,8 @@ const postSelectColumns = `p.id, p.organization_id::text, p.channel_id, COALESCE
 	       COALESCE(p.submitted_by::text, ''), COALESCE(p.reviewed_by::text, ''), COALESCE(p.reviewed_at::text, ''), p.rejection_note,
 	       p.retry_count::text, p.max_retries::text, COALESCE(p.next_retry_at::text, ''), p.last_error_code::text, p.last_error_message,
 	       p.created_by, p.created_at::text, p.updated_at::text,
-	       COALESCE(p.library_item_id::text, ''), p.delete_after_publish::text`
+	       COALESCE(p.library_item_id::text, ''), p.delete_after_publish::text,
+	       p.publish_run, p.outcome_unknown::text, p.encrypted_publish_handle, p.platform_options::text`
 
 const postSelectFrom = ` FROM posts p
 	LEFT JOIN channels c ON c.id = p.channel_id
@@ -60,7 +61,7 @@ type sqlRunner interface {
 func scanPost(sc rowScanner) (*domain.Post, error) {
 	var post domain.Post
 	var orgIDStr, platformStr, groupIDStr, batchIDStr, mediaStr, schedStr, pubStr string
-	var subStr, revStr, revAtStr, retryStr, maxRetryStr, nextRetryStr, errCodeStr, createdStr, updatedStr, deleteFlagStr string
+	var subStr, revStr, revAtStr, retryStr, maxRetryStr, nextRetryStr, errCodeStr, createdStr, updatedStr, deleteFlagStr, unknownStr, optionsStr string
 	if err := sc.Scan(
 		&post.ID, &orgIDStr, &post.ChannelID, &post.ChannelName, &platformStr, &post.ExternalChannelID,
 		&groupIDStr, &batchIDStr, &post.BatchName,
@@ -70,11 +71,14 @@ func scanPost(sc rowScanner) (*domain.Post, error) {
 		&retryStr, &maxRetryStr, &nextRetryStr, &errCodeStr, &post.LastErrorMessage,
 		&post.CreatedBy, &createdStr, &updatedStr,
 		&post.LibraryItemID, &deleteFlagStr,
+		&post.PublishRun, &unknownStr, &post.EncryptedPublishHandle, &optionsStr,
 	); err != nil {
 		return nil, err
 	}
+	post.PlatformOptions = readOptions(optionsStr)
 	post.OrganizationID = orgIDStr
-	post.DeleteAfterPublish = deleteFlagStr == "true" || deleteFlagStr == "t"
+	post.DeleteAfterPublish = pgBool(deleteFlagStr)
+	post.OutcomeUnknown = pgBool(unknownStr)
 	post.ChannelGroupID = groupIDStr
 	post.BatchID = batchIDStr
 	post.SubmittedBy = subStr
@@ -105,6 +109,31 @@ func scanPost(sc rowScanner) (*domain.Post, error) {
 	return &post, nil
 }
 
+// optionsJSON is the form in which the options of a post or library item are stored; there is always an object.
+func optionsJSON(options domain.PlatformOptions) (string, error) {
+	if len(options) == 0 {
+		return "{}", nil
+	}
+	raw, err := json.Marshal(options)
+	return string(raw), err
+}
+
+// readOptions reads what is stored. A value that is no object, which only somebody with access to the database can write,
+// counts as none: the platform then refuses this post, and the lists that hold it can still be read.
+func readOptions(stored string) domain.PlatformOptions {
+	var options domain.PlatformOptions
+	_ = json.Unmarshal([]byte(stored), &options)
+	return options.Clone()
+}
+
+// newPostRun gives a post that is created QUEUED its first run.
+func newPostRun(post *domain.Post) {
+	post.PublishRun, post.OutcomeUnknown, post.EncryptedPublishHandle = "", false, ""
+	if post.Status == domain.PostStatusQueued {
+		post.PublishRun = domain.NewRunID()
+	}
+}
+
 // insertPost writes one prepared aggregate using the given runner (plain DB or transaction).
 func insertPost(ctx context.Context, run sqlRunner, post *domain.Post) error {
 	if post.MediaURLs == nil {
@@ -114,18 +143,23 @@ func insertPost(ctx context.Context, run sqlRunner, post *domain.Post) error {
 	if err != nil {
 		return err
 	}
+	options, err := optionsJSON(post.PlatformOptions)
+	if err != nil {
+		return err
+	}
 	post.QueueTier = domain.DetermineQueueTier(post.MediaType)
 	if post.MaxRetries <= 0 {
 		post.MaxRetries = 3
 	}
+	newPostRun(post)
 	query := `
 	INSERT INTO posts (
 		organization_id, channel_id, channel_group_id, batch_id, content, link_url, media_type, media_urls,
-		status, queue_tier, scheduled_at, max_retries, created_by, submitted_by, library_item_id, delete_after_publish
+		status, queue_tier, scheduled_at, max_retries, created_by, submitted_by, library_item_id, delete_after_publish, publish_run, platform_options
 	) VALUES (
 		$1, $2, NULLIF($3, '')::uuid, NULLIF($4, '')::uuid, $5, $6, $7, $8::jsonb,
 		$9, $10, $11, $12, $13, NULLIF($14, '')::uuid,
-		(SELECT id FROM library_items WHERE id = NULLIF($15, '')::uuid AND organization_id = $1), $16
+		(SELECT id FROM library_items WHERE id = NULLIF($15, '')::uuid AND organization_id = $1), $16, $17, $18::jsonb
 	)
 	RETURNING id, created_at::text, updated_at::text, COALESCE(library_item_id::text, '');`
 
@@ -135,7 +169,7 @@ func insertPost(ctx context.Context, run sqlRunner, post *domain.Post) error {
 		post.OrganizationID, post.ChannelID, post.ChannelGroupID, post.BatchID,
 		post.Content, post.LinkURL, post.MediaType, string(mediaJSON),
 		post.Status, post.QueueTier, post.ScheduledAt, post.MaxRetries, post.CreatedBy, post.SubmittedBy,
-		post.LibraryItemID, post.DeleteAfterPublish,
+		post.LibraryItemID, post.DeleteAfterPublish, post.PublishRun, options,
 	).Scan(&post.ID, &createdStr, &updatedStr, &post.LibraryItemID); err != nil {
 		return err
 	}
@@ -214,6 +248,19 @@ func (s *PostgresStore) QueryPosts(ctx context.Context, q domain.PostQuery) ([]d
 		list = append(list, *post)
 	}
 	return list, rows.Err()
+}
+
+// commitCreated commits the creation of posts, of which first is one. When the answer to the commit is lost but the post
+// is there, it is created: told of an error, a person would create it again, and recovery publishes the first one.
+func (s *PostgresStore) commitCreated(ctx context.Context, tx *sql.Tx, first *domain.Post) error {
+	err := tx.Commit()
+	if err == nil {
+		return nil
+	}
+	if _, readErr := s.GetPostByID(ctx, first.ID); readErr == nil {
+		return nil
+	}
+	return err
 }
 
 // CreatePostsBatch inserts an optional batch record and all posts in one transaction (all-or-nothing).
@@ -297,23 +344,28 @@ func (s *PostgresStore) CreatePostsBatch(ctx context.Context, batch *domain.Post
 		}
 		enrichPostChannel(post, channels[post.ChannelID])
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitCreated(ctx, tx, posts[0]); err != nil {
 		return nil, err
 	}
 	return posts, nil
 }
 
-// UpdatePost applies a patch to an editable post with a compare-and-set on its current status.
+// UpdatePost applies a patch to an editable post with a compare-and-set on its status and run id, so a post that was
+// queued, published or edited since it was read is refused.
 func (s *PostgresStore) UpdatePost(ctx context.Context, postID string, patch domain.PostPatch) (*domain.Post, error) {
 	post, err := s.GetPostByID(ctx, postID)
 	if err != nil {
 		return nil, err
 	}
-	prevStatus := post.Status
+	prevStatus, prevRun := post.Status, post.PublishRun
 	if err := post.ApplyPatch(patch, time.Now().UTC()); err != nil {
 		return nil, err
 	}
 	mediaJSON, err := json.Marshal(post.MediaURLs)
+	if err != nil {
+		return nil, err
+	}
+	options, err := optionsJSON(post.PlatformOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -341,11 +393,11 @@ func (s *PostgresStore) UpdatePost(ctx context.Context, postID string, patch dom
 	       reviewed_at = CASE WHEN $14 = 1 THEN NULL ELSE reviewed_at END,
 	       rejection_note = CASE WHEN $14 = 1 THEN '' ELSE rejection_note END,
 	       submitted_by = CASE WHEN $14 = 1 AND NULLIF($15, '') IS NOT NULL THEN NULLIF($15, '')::uuid ELSE submitted_by END,
-	       updated_at = NOW()
-	WHERE id = $11::uuid AND organization_id = $12 AND status = $13;`,
+	       publish_run = $16, platform_options = $18::jsonb, updated_at = NOW()
+	WHERE id = $11::uuid AND organization_id = $12 AND status = $13 AND publish_run = $17 AND NOT outcome_unknown AND encrypted_publish_handle = '';`,
 		post.Content, post.LinkURL, post.MediaType, string(mediaJSON), post.QueueTier,
 		post.ScheduledAt, post.Status, post.RetryCount, post.LastErrorCode, post.LastErrorMessage,
-		postID, orgID, prevStatus, clearReview, submittedBy(patch))
+		postID, orgID, prevStatus, clearReview, submittedBy(patch), domain.NewRunID(), prevRun, options)
 	if err != nil {
 		return nil, err
 	}
@@ -435,6 +487,7 @@ func (m *InMemoryStore) enrichPost(p *domain.Post) domain.Post {
 	if cp.MediaURLs == nil {
 		cp.MediaURLs = []string{}
 	}
+	cp.PlatformOptions = cp.PlatformOptions.Clone()
 	return cp
 }
 
@@ -463,6 +516,7 @@ func (m *InMemoryStore) insertPostLocked(post *domain.Post, tc *domain.TenantCon
 	if post.MediaURLs == nil {
 		post.MediaURLs = []string{}
 	}
+	newPostRun(post)
 	if post.LibraryItemID != "" { // same rule as PostgreSQL: an unknown or foreign library item is stored unlinked
 		if item, ok := m.library[post.LibraryItemID]; !ok || item.OrganizationID != post.OrganizationID {
 			post.LibraryItemID, post.DeleteAfterPublish = "", false
@@ -477,6 +531,7 @@ func (m *InMemoryStore) insertPostLocked(post *domain.Post, tc *domain.TenantCon
 	post.Comments = comments
 	stored := *post
 	stored.Comments = append([]domain.PostComment(nil), comments...)
+	stored.PlatformOptions = post.PlatformOptions.Clone()
 	m.posts[stored.ID] = &stored
 	enriched := m.enrichPost(&stored)
 	*post = enriched
@@ -616,6 +671,7 @@ func (m *InMemoryStore) UpdatePost(ctx context.Context, postID string, patch dom
 	if err := updated.ApplyPatch(patch, time.Now().UTC()); err != nil {
 		return nil, err
 	}
+	updated.PublishRun = domain.NewRunID()
 	if patch.MediaURLs != nil {
 		if err := m.missingOwnedMediaLocked(updated.MediaURLs); err != nil {
 			return nil, err

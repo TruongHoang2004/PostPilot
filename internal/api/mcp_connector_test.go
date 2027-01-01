@@ -29,7 +29,7 @@ type connectorEnv struct {
 func newConnectorEnv(t *testing.T) *connectorEnv {
 	t.Helper()
 	srv, _, _ := setupTestServer(t)
-	srv.cfg.PublicAPIURL = testIssuer
+	srv.cfg.PublicAPIURL, srv.cfg.FrontendURL = testIssuer, "https://studio.test"
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	hc := ts.Client()
@@ -265,6 +265,14 @@ func TestConnectorAuthorizeValidation(t *testing.T) {
 	if resp.Header.Get("X-Frame-Options") != "DENY" || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") ||
 		!strings.Contains(resp.Header.Get("Content-Security-Policy"), "form-action 'self' https://claude.ai") {
 		t.Errorf("missing page hardening headers: %v", resp.Header)
+	}
+	if !strings.Contains(body, "xem, tạo, duyệt, lên lịch, đăng và huỷ bài trên mọi kênh bạn có quyền") {
+		t.Errorf("the page does not say what the client may do: %s", body)
+	}
+	for _, link := range []string{`Khi tiếp tục, bạn đồng ý với <a href="https://studio.test/terms"`, `<a href="https://studio.test/privacy"`} {
+		if !strings.Contains(body, link) {
+			t.Errorf("the page does not link to %s: %s", link, body)
+		}
 	}
 
 	// Unknown or forged client, or unregistered redirect: error page, never a redirect.

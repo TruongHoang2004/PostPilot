@@ -4,16 +4,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Archive, BookOpen, CalendarClock, FileText, Pencil, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
 import { Channel, LibraryItem, Post } from "@/lib/types";
 import { api } from "@/lib/api";
+import { channelLabel } from "@/lib/platforms";
 import { localDateKey, mediaLabels } from "@/lib/schedule";
+import { postName } from "@/lib/options";
 import { useDebouncedSearch } from "@/lib/useDebouncedSearch";
 import { useDialog } from "@/context/DialogContext";
 import { useOrg } from "@/context/OrgContext";
 import { LibrarySchedulerDialog } from "./LibrarySchedulerDialog";
+import { LibraryPlan } from "./PostComposer";
 import { Select } from "./Select";
 
 const PAGE = 50;
 const formatWhen = (iso?: string) => iso ? new Date(iso).toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
-interface LibraryManagerProps { channels: Channel[]; posts: Post[]; refreshToken: number; onChanged: () => void; onCreate: () => void; onEdit: (item: LibraryItem) => void }
+interface LibraryManagerProps { channels: Channel[]; posts: Post[]; refreshToken: number; onChanged: () => void; onCreate: () => void; onEdit: (item: LibraryItem, plan?: LibraryPlan) => void }
 
 /** Part 1 of the studio: ready-made posts. "Kho nội dung" holds reusable content; "Đã đăng" holds items soft-deleted after publishing. */
 export function LibraryManager({ channels, posts, refreshToken, onChanged, onCreate, onEdit }: LibraryManagerProps) {
@@ -92,7 +95,7 @@ export function LibraryManager({ channels, posts, refreshToken, onChanged, onCre
     onChanged();
   };
   const remove = async (item: LibraryItem) => {
-    const ok = await confirm({ title: "Xoá bài khỏi kho", message: `Xoá “${(item.title || item.content).slice(0, 60)}”? Các bài đã lên lịch từ mục này vẫn được giữ nguyên. Hành động này không thể hoàn tác.`, confirmText: "Xoá", variant: "danger" });
+    const ok = await confirm({ title: "Xoá bài khỏi kho", message: `Xoá “${postName(item).slice(0, 60)}”? Các bài đã lên lịch từ mục này vẫn được giữ nguyên. Hành động này không thể hoàn tác.`, confirmText: "Xoá", variant: "danger" });
     if (!ok) return;
     setBusyId(item.id);
     try { await api.deleteLibraryItem(item.id); toast("Đã xoá bài trong kho.", "success"); patchList({ remove: item.id }); }
@@ -113,7 +116,7 @@ export function LibraryManager({ channels, posts, refreshToken, onChanged, onCre
       {canCreatePost && <button className="dispatch-button primary library-new" onClick={() => onCreate()}><Plus size={16} aria-hidden="true" />Thêm vào kho</button>}
     </div>
     <div className="library-filters">
-      <label className="dispatch-field">Fanpage<Select aria-label="Fanpage" value={channel} onChange={setChannel}><option value="">Tất cả Fanpage</option>{channels.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></label>
+      <label className="dispatch-field">Kênh<Select aria-label="Kênh" value={channel} onChange={setChannel}><option value="">Tất cả kênh</option>{channels.map(item => <option key={item.id} value={item.id}>{channelLabel(item, channels)}</option>)}</Select></label>
       <label className="dispatch-field schedule-search">Tìm bài viết<div><Search size={16} aria-hidden="true" /><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Tiêu đề hoặc nội dung…" /></div></label>
     </div>
     {error && <div className="dispatch-error" role="alert">{error}<button onClick={() => void load("user")}>Thử lại</button></div>}
@@ -123,14 +126,14 @@ export function LibraryManager({ channels, posts, refreshToken, onChanged, onCre
         const preview = ["IMAGE", "ALBUM"].includes(item.media_type) ? item.media_urls?.[0] : undefined;
         const busy = busyId === item.id || loading;
         const itemArchived = Boolean(item.archived_at);
-        const label = (item.title || item.content || mediaLabels[item.media_type] || "bài viết").slice(0, 50);
+        const label = postName(item).slice(0, 50);
         return <li key={item.id}><article className={`library-card${itemArchived ? " archived" : ""}`}>
           <div className="library-card-media">{preview ? <img src={preview} alt="" loading="lazy" onError={event => { event.currentTarget.style.display = "none"; }} /> : <FileText size={20} aria-hidden="true" />}</div>
           <div className="library-card-body">
-            <h2>{item.title || item.content.slice(0, 70) || mediaLabels[item.media_type]}</h2>
+            <h2>{item.title || item.content.slice(0, 70) || postName(item)}</h2>
             {item.title && <p className="library-card-text">{item.content}</p>}
             {!item.title && item.content.length > 70 && <p className="library-card-text">{item.content.slice(70)}</p>}
-            <p className="library-card-meta"><span className="chip static">{mediaLabels[item.media_type] || item.media_type}</span><span>{item.channel_name || "Mọi Fanpage"}</span>{item.publish_count > 0 && <span>Đã đăng {item.publish_count} lần{item.last_published_at ? ` · gần nhất ${formatWhen(item.last_published_at)}` : ""}</span>}</p>
+            <p className="library-card-meta"><span className="chip static">{mediaLabels[item.media_type] || item.media_type}</span><span>{item.channel_name || "Mọi kênh"}</span>{item.publish_count > 0 && <span>Đã đăng {item.publish_count} lần{item.last_published_at ? ` · gần nhất ${formatWhen(item.last_published_at)}` : ""}</span>}</p>
             {itemArchived && <p className="library-card-archived">Chuyển vào Đã đăng lúc {formatWhen(item.archived_at)}</p>}
           </div>
           <div className="library-card-actions">
@@ -146,6 +149,6 @@ export function LibraryManager({ channels, posts, refreshToken, onChanged, onCre
         </article></li>;
       })}</ul>}
     {hasMore && <div className="schedule-more"><button className="dispatch-button" onClick={() => void load("append")} disabled={loading || appending} aria-busy={appending}>{appending ? "Đang tải…" : "Tải thêm"}</button></div>}
-    {scheduling && <LibrarySchedulerDialog dateKey={localDateKey(new Date())} channels={channels} posts={posts} initialItem={scheduling} onClose={() => setScheduling(null)} onDone={() => { setScheduling(null); onChanged(); }} />}
+    {scheduling && <LibrarySchedulerDialog dateKey={localDateKey(new Date())} channels={channels} posts={posts} initialItem={scheduling} onCompose={(item, plan) => { setScheduling(null); onEdit(item, plan); }} onClose={() => setScheduling(null)} onDone={() => { setScheduling(null); onChanged(); }} />}
   </section>;
 }

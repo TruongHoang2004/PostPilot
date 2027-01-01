@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestLoadParsesStorageProviderAndR2(t *testing.T) {
 	t.Setenv("STORAGE_PROVIDER", " R2 ")
@@ -13,6 +16,26 @@ func TestLoadParsesStorageProviderAndR2(t *testing.T) {
 	cfg := Load()
 	if cfg.StorageProvider != "r2" || cfg.R2AccountID != "acct" || cfg.R2Bucket != "media" || cfg.R2PublicBaseURL != "https://cdn.example.com" || cfg.R2Endpoint != "" {
 		t.Fatalf("R2 settings not parsed: %+v", cfg)
+	}
+}
+
+// Jobs of a queue without a worker would wait for ever.
+func TestEveryQueueNeedsAWorker(t *testing.T) {
+	t.Setenv("TOKEN_ENCRYPTION_KEY", strings.Repeat("ab", 32))
+	queues := []string{"FAST_WORKER_CONCURRENCY", "HEAVY_WORKER_CONCURRENCY", "UPLOAD_WORKER_CONCURRENCY"}
+	for _, name := range queues {
+		t.Setenv(name, "")
+	}
+	if err := Load().ValidateWorkerRuntime(); err != nil {
+		t.Fatalf("the defaults: %v", err)
+	}
+	for _, name := range queues {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "0")
+			if err := Load().ValidateWorkerRuntime(); err == nil {
+				t.Fatal("no error")
+			}
+		})
 	}
 }
 

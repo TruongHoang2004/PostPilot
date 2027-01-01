@@ -19,25 +19,36 @@ PostPilot/
 │   │   ├── post.go                     # Post Aggregate Root, PublishLog, PublishJobPayload & Invariants (CanEdit/ApplyPatch)
 │   │   ├── schedule.go                 # SchedulePlan, GenerateScheduleSlots, Occupancy, PostQuery, PostBatch, PostPatch
 │   │   ├── library.go                  # LibraryItem (bài soạn sẵn, xoá mềm bằng archived_at), LibraryQuery, LibraryPatch
-│   │   └── ports.go                    # Outbound Ports: PublisherPort, PublisherError, PublisherRegistry
+│   │   ├── ports.go                    # Outbound Ports: PublisherPort, PublisherError, PublisherRegistry
+│   │   ├── connector.go                # Outbound Port: ConnectorPort (kết nối tài khoản qua OAuth)
+│   │   └── credentials.go              # Outbound Port: TokenRefresher (làm mới token hết hạn)
 │   ├── app/publishing/                 # APPLICATION SERVICE: target resolution, RBAC/approval rules, bulk planning, dispatch
 │   │   └── service.go                  # Service.Create / PlanBulk / CreateBulk / Update (dùng chung cho handler đơn & hàng loạt)
+│   ├── app/credentials/                # APPLICATION SERVICE: token dùng được cho một kênh, làm mới trước khi hết hạn
+│   │   └── service.go                  # Service.AccessToken / Renew / Verify / Close
 │   ├── api/                            # PRIMARY ADAPTER: Modular HTTP Handlers by Bounded Context
 │   │   ├── server.go                   # Router, Dependency Injection, Middleware (CORS, Logging, Recovery)
 │   │   ├── publishing_handler.go       # Publishing Context (/api/v1/posts*, /posts/bulk, /posts/bulk/preview, PATCH /posts/{id}, /posts/batches/{id})
 │   │   ├── library_handler.go          # Content Library (/api/v1/library*, /library/{id}/schedule, /restore)
 │   │   ├── channel_handler.go          # Channel Context (/api/v1/channels*)
-│   │   ├── facebook_handler.go         # Facebook Auth & Webhook Adapter (/api/v1/auth/facebook/*, /api/v1/webhooks/facebook)
+│   │   ├── connect_handler.go          # Kết nối tài khoản theo nền tảng (/api/v1/auth/{platform}/login, /callback)
+│   │   ├── facebook_handler.go         # Facebook sign-in/link & Webhook (/api/v1/auth/facebook/{signin,link,exchange-token}, /api/v1/webhooks/facebook)
 │   │   ├── media_handler.go            # Media Context (/api/v1/media/*)
 │   │   ├── ai_handler.go               # AI Content Context (/api/v1/ai/generate)
 │   │   ├── system_handler.go           # Observability Context (/healthz, /api/v1/stats)
 │   │   └── ui_dashboard.go             # Embedded HTML Dashboard
-│   ├── facebook/                       # SECONDARY ADAPTER: Meta Graph API v20.0 implementing PublisherPort
-│   │   ├── adapter.go                  # PublisherAdapter (implements domain.PublisherPort)
-│   │   ├── client.go                   # HTTP Client, Rate-Limit Header Parser (X-Page-Usage)
-│   │   ├── auth.go                     # OAuth2, Token Exchange (60 ngày) & Debug Token
-│   │   ├── publisher.go                # Đăng Text, Link, Photo, Album, Chunked Video & Reel
-│   │   └── errors.go                   # GraphAPIError (implements domain.PublisherError)
+│   ├── platform/                       # SECONDARY ADAPTERS
+│   │   ├── registry.go                 # BuildFromConfig: đăng ký mọi adapter nền tảng
+│   │   ├── rest/                       # HTTP client dùng chung cho các adapter mới: không redirect, không lộ địa chỉ trong lỗi
+│   │   ├── youtube/                    # YouTube Data API v3: kết nối kênh, tải video theo phiên; youtubetest = YouTube giả cho test
+│   │   ├── tiktok/                     # TikTok Content Posting API: kết nối tài khoản, gửi video vào hộp thư; tiktoktest = TikTok giả cho test
+│   │   └── facebook/                   # Meta Graph API v20.0 implementing PublisherPort & ConnectorPort
+│   │       ├── adapter.go              # PublisherAdapter (implements domain.PublisherPort)
+│   │       ├── connector.go            # Kết nối Page (implements domain.ConnectorPort)
+│   │       ├── client.go               # HTTP Client, Rate-Limit Header Parser (X-Page-Usage)
+│   │       ├── auth.go                 # OAuth2, Token Exchange (60 ngày) & Debug Token
+│   │       ├── publisher.go            # Đăng Text, Link, Photo, Album, Chunked Video & Reel
+│   │       └── errors.go               # GraphAPIError (implements domain.PublisherError)
 │   ├── worker/                         # APPLICATION ORCHESTRATION: Queue Worker & Cron Scheduler
 │   │   ├── scheduler.go                # Quét bài đến hạn (FOR UPDATE SKIP LOCKED) & Check Token qua PublisherRegistry
 │   │   └── processor.go                # Worker Pool 2 tầng (FAST / HEAVY) gọi PublisherPort & Exponential Backoff
@@ -95,7 +106,8 @@ flowchart TB
         subgraph API_Handlers ["internal/api (Modular HTTP Handlers)"]
             H_PUB["publishing_handler.go (/api/v1/posts*)"]
             H_CH["channel_handler.go (/api/v1/channels*)"]
-            H_FB["facebook_handler.go (/api/v1/auth/facebook/*)"]
+            H_CONN["connect_handler.go (/api/v1/auth/{platform}/login, /callback)"]
+            H_FB["facebook_handler.go (/api/v1/auth/facebook/signin, /link, /exchange-token)"]
             H_MED["media_handler.go (/api/v1/media/*)"]
             H_AI["ai_handler.go (/api/v1/ai/generate)"]
             H_SYS["system_handler.go (/healthz, /api/v1/stats)"]
@@ -253,20 +265,30 @@ sequenceDiagram
             Worker->>Redis: LPUSH vào postpilot:queue:fast hoặc postpilot:queue:heavy
         end
 
-        Worker->>Redis: Worker Pool (4 FAST + 2 HEAVY goroutines) gọi BRPOP
+        Worker->>Redis: Worker Pool (4 FAST + 2 HEAVY + 2 UPLOAD goroutines) gọi BRPOP
+        Worker->>DB: StartPost: QUEUED -> PROCESSING với publish_run mới; job không khớp publish_run thì bỏ
         Worker->>Redis: Kiểm tra Rate-Limit cache (postpilot:ratelimit:channel:<id>)
         alt Rate Limit >= 80% (Ngưỡng bảo vệ Kênh)
             Worker->>DB: Hoãn bài viết 5 phút (status='FAILED', next_retry_at = NOW() + 5m)
         else Rate Limit < 80% (An toàn)
-            Worker->>DB: Đánh dấu status='PROCESSING' & Giải mã AES-256-GCM Channel Token
+            Worker->>DB: Lấy Channel Token qua app/credentials (làm mới nếu sắp hết hạn)
             Worker->>Port: PublisherRegistry.Get(channel.Platform) -> Publish(ctx, PublishRequest)
             Port-->>Worker: Phản hồi PublishResult (ExternalPostID, Steps, RateLimitUsage)
+            Worker->>DB: Đánh dấu status='PUBLISHED' trước mọi việc khác
             Worker->>Redis: SETEX cập nhật chỉ số Rate-Limit (TTL 900s)
-            Worker->>DB: Lưu publish_logs, cập nhật rate_limit_* & đánh dấu status='PUBLISHED'
+            Worker->>DB: Lưu publish_logs, cập nhật rate_limit_*
+        else Nền tảng còn đang xử lý (PublishResult.Pending)
+            Worker->>DB: status='AWAITING_PLATFORM', giữ publish handle; vòng hỏi lại tiếp tục từ đây
+        else Không rõ bài đã lên hay chưa (mất kết nối sau khi gửi)
+            Worker->>DB: status='FAILED', outcome_unknown = TRUE, không hẹn thử lại
+            Worker->>Tele: Báo "Chưa rõ đã đăng hay chưa"
+        else Nền tảng báo chạm giới hạn (LimitedError)
+            Worker->>Redis: SET postpilot:hold:channel hoặc postpilot:hold:platform đến giờ hết giới hạn
+            Worker->>DB: status='FAILED', mã 429, hẹn next_retry_at, không trừ lượt thử (API trả waiting_until)
         else Lỗi tạm thời (PublisherError.IsRetryable() == true)
             Worker->>DB: Tính Exponential Backoff (1p -> 5p -> 15p) & hẹn next_retry_at
         else Lỗi vĩnh viễn (IsTokenExpired() hoặc retry_count >= max_retries)
-            Worker->>DB: Đánh dấu post='FAILED' (và channel token_status='EXPIRED' nếu hết hạn token)
+            Worker->>DB: Đánh dấu post='FAILED' (và channel token_status='EXPIRED' nếu token không còn dùng được)
             Worker->>Tele: Bắn cảnh báo Markdown khẩn cấp tới Admin qua Telegram
         end
     end
@@ -283,17 +305,60 @@ stateDiagram-v2
     [*] --> SCHEDULED : POST /api/v1/posts (publish_now = false)
     [*] --> QUEUED : POST /api/v1/posts (publish_now = true)
     SCHEDULED --> QUEUED : Scheduler quét định kỳ 15s (scheduled_at <= NOW)
+    SCHEDULED --> QUEUED : POST /api/v1/posts/{id}/publish-now
+    FAILED --> QUEUED : publish-now (bài chưa rõ kết quả cần resend=true)
     SCHEDULED --> CANCELLED : POST /api/v1/posts/{id}/cancel (Post.CanCancel)
     FAILED --> CANCELLED : POST /api/v1/posts/{id}/cancel (Post.CanCancel)
-    QUEUED --> PROCESSING : Worker BRPOP từ Redis (Rate Limit < 80%)
-    QUEUED --> FAILED : Rate Limit >= 80% (Tự động hẹn next_retry_at + 5 phút)
+    QUEUED --> PROCESSING : Worker BRPOP từ Redis (StartPost)
+    PROCESSING --> FAILED : Rate Limit >= 80% (Tự động hẹn next_retry_at + 5 phút)
+    PROCESSING --> FAILED : Nền tảng tạm không nhận thêm bài (tạm hoãn, không trừ lượt thử)
     PROCESSING --> PUBLISHED : PublisherPort trả về ExternalPostID thành công
+    PROCESSING --> AWAITING_PLATFORM : Nền tảng đã nhận đủ và còn xử lý
+    AWAITING_PLATFORM --> PUBLISHED : Hỏi lại, nền tảng xác nhận bài đã lên
+    AWAITING_PLATFORM --> FAILED : Nền tảng báo hỏng, lỗi đáng thử lại
+    AWAITING_PLATFORM --> FAILED_PERM : Nền tảng báo hỏng hẳn, hoặc chưa xác nhận sau 24 giờ
+    AWAITING_PLATFORM --> CANCELLED : cancel, chỉ khi chủ tài khoản mới là người đăng (hộp thư TikTok)
     PROCESSING --> FAILED : Lỗi tạm thời (retry_count < max_retries, Backoff 1m/5m/15m)
     FAILED --> QUEUED : Scheduler quét lại khi next_retry_at <= NOW
     PROCESSING --> FAILED_PERM : Lỗi vĩnh viễn (Token Expired) hoặc hết lượt retry (Gửi cảnh báo Telegram)
+    PROCESSING --> FAILED_PERM : Chưa rõ kết quả hoặc tiến trình bị ngắt (outcome_unknown, không tự thử lại)
+    QUEUED --> FAILED_PERM : Kẹt trong hàng đợi và trễ hơn 24 giờ
     PUBLISHED --> [*]
     CANCELLED --> [*]
 ```
+
+### Lượt đăng (run), phục hồi và bài chưa rõ kết quả
+
+- **Lượt đăng.** `posts.publish_run` là một id ngẫu nhiên, đổi mỗi khi bài vào hàng đợi, bắt đầu đăng, được sửa, kết thúc một lượt hoặc bị phục hồi. Job trong Redis mang id này. `Store.StartPost` chỉ chuyển `QUEUED` → `PROCESSING` khi id còn khớp, nên một job lặp hoặc job cũ bị bỏ và mỗi id chỉ được đăng một lần. Chỉ lượt đang giữ id mới ghi được kết quả; riêng `MarkPostPublished` thắng ở mọi trạng thái vì bài đã công khai.
+- **Dấu hiệu sống.** Lượt đang chạy gia hạn `updated_at` mỗi 30 giây. Không gia hạn được trong 4 phút, hoặc bài không còn là của mình, thì lượt tự dừng.
+- **Phục hồi** ([`internal/worker/recovery.go`](../internal/worker/recovery.go), mỗi phút, lần đầu sau 5 phút):
+  - `PROCESSING` không có dấu hiệu sống trong 5 phút → `FAILED`, chưa rõ kết quả, có cảnh báo. Nếu bài có publish handle và còn lượt thử thì chỉ hẹn thử lại: lượt sau tiếp tục đúng lần đăng đó. Lượt chỉ hỏi lại nền tảng theo yêu cầu của người (`NOT_CONFIRMED`) thì không hẹn gì: bài giữ nguyên, vì người đó mới quyết định có đăng mới hay không.
+  - `QUEUED` quá 10 phút → đẩy lại job với cùng id.
+  - `QUEUED` quá 10 phút và trễ hơn 24 giờ → `FAILED`, có cảnh báo. Chưa gửi gì nên vẫn sửa và đăng lại được. Bài chỉ chờ hỏi lại nền tảng (`NOT_CONFIRMED`) thì vẫn được đẩy lại job.
+- **Chưa rõ kết quả** (`posts.outcome_unknown`, trả ra API là `publication_unconfirmed`). Yêu cầu đăng đã gửi đi nhưng không có câu trả lời rõ ràng, nên bài có thể đã công khai. Hệ thống không tự thử lại; không sửa, đổi lịch hay gỡ lịch được. Người có quyền duyệt kiểm tra trên kênh rồi đăng lại bằng `resend=true`, hoặc huỷ bài.
+- **Nền tảng hoàn tất sau** (TikTok, YouTube). Bài ở `AWAITING_PLATFORM` không sửa hay đăng lại được, và chỉ huỷ được khi chủ tài khoản mới là người đăng. Vòng hỏi lại ([`internal/worker/polling.go`](../internal/worker/polling.go)) chạy ở worker mỗi 15 giây, tối đa 8 workspace cùng lúc, mỗi lượt tối đa 10 bài hoặc 1 phút:
+  - `Store.ClaimPoll` giữ bài trong 3 phút (`next_poll_at`), nên hai worker không hỏi cùng một bài và một worker chết tự mất quyền giữ.
+  - Hỏi mỗi 30 giây trong 10 phút đầu, mỗi 2 phút đến hết giờ đầu, sau đó mỗi 10 phút. Sau 24 giờ hỏi thêm một lần, rồi chuyển `FAILED`, chưa rõ kết quả.
+  - Kênh mất kết nối thì chỉ chờ, không gọi nền tảng; kết nối lại trong 24 giờ thì hỏi tiếp.
+- **Publish handle** (`posts.encrypted_publish_handle`) là mã nhận dạng lần đăng đang mở ở nền tảng, ví dụ `publish_id` hay địa chỉ upload. Còn handle thì mọi lượt sau chỉ hỏi hoặc tiếp tục lần đăng đó, không tạo lần đăng mới, nên `publish-now` không cần `resend=true`. Khi nền tảng không xác nhận sau 24 giờ hoặc từ chối hẳn (`publication_state = NOT_CONFIRMED`), chỉ người có quyền duyệt đi tiếp được: hỏi lại, hoặc `resend=true` để hỏi lại rồi đăng mới nếu vẫn không xác nhận. Nền tảng từng từ chối mà nay xử lý tiếp thì bài về `AWAITING_PLATFORM` với 24 giờ mới. Worker bỏ handle cũ và đánh dấu `outcome_unknown` trong một câu lệnh (`Store.DropPublishHandle`), ngay trước khi mở lần đăng mới. Bị chặn trước lúc đó (kênh mất kết nối, thiếu tệp, đang tạm hoãn) thì bài giữ nguyên. Giá trị của handle là bí mật: worker xoá chúng, và các phần dài của địa chỉ (đường dẫn, tham số), khỏi lỗi, `publish_logs`, log và thông báo.
+- **Chủ tài khoản tự đăng** (hộp thư TikTok, [`internal/worker/handover.go`](../internal/worker/handover.go)). Adapter trả `Pending` kèm `HandedOver` khi nền tảng đang chờ chủ tài khoản.
+  - Worker ghi điều đó vào bài (`Store.MarkPostHandedOver`, `publication_state = HANDED_OVER`), báo Telegram đúng một lần, rồi hỏi tiếp như thường.
+  - Dấu "đã báo" là khoá `.told` trong publish handle. Khoá bắt đầu bằng dấu chấm là của worker: adapter không thấy và không ghi đè được. Telegram không trả lời thì lần hỏi sau báo lại; worker chết giữa lúc báo và lúc ghi dấu thì có thể báo hai lần, không bao giờ mất tin.
+  - Sau 24 giờ mà video vẫn chờ thì bài thành `NOT_POSTED`; các nút và quy tắc như `NOT_CONFIRMED`.
+  - Adapter khai báo `domain.OwnerPublisher`: API dựa vào đó để cho huỷ bài đang chờ (`Store.CancelAwaitingPost`, một câu lệnh có điều kiện). Nếu chủ tài khoản vẫn đăng thì `PUBLISHED` thắng.
+- **Video TikTok** ([`internal/platform/tiktok`](../internal/platform/tiktok)) đi bằng một yêu cầu, và TikTok chỉ cho mã `publish_id` trong câu trả lời. Chỉ những mã lỗi đã liệt kê mới có nghĩa là chưa gửi gì; lỗi 5xx, mã lạ, mất câu trả lời hoặc không lưu được mã đều là chưa rõ kết quả, và chỉ người có quyền duyệt mới gửi video thứ hai được.
+- **Adapter của nền tảng hoàn tất sau** gọi `PublishRequest.SaveHandle` trước yêu cầu đầu tiên có thể làm bài công khai, hoặc ngay sau câu trả lời nếu nền tảng chỉ cho mã ở đó, và dừng khi lưu lỗi. Với `PublishRequest.OnlyAsk` (*Kiểm tra lại*) adapter chỉ hỏi, không gửi phần còn thiếu của một lần tải lên. Kết quả trả về bằng `Pending`, `PublishedWithoutID` hoặc `Dead`; trả `domain.ErrOutcomeUnknown` khi nền tảng không còn biết lần đăng.
+- **Tạm hoãn vì giới hạn của nền tảng** ([`internal/worker/held.go`](../internal/worker/held.go)). Adapter có `HasLimits` báo giới hạn bằng `domain.LimitedError`: phạm vi (kênh, hay cả nền tảng vì mọi workspace dùng chung ứng dụng) và chờ bao lâu. Bài thành `FAILED` với mã 429 và `next_retry_at`, không trừ lượt thử; API tính ra `waiting_until`, studio hiện *Tạm hoãn*, thống kê coi là đã lên lịch.
+  - Giờ hết giới hạn nằm trong Redis (`postpilot:hold:channel:<id>`, `postpilot:hold:platform:<nền tảng>`), nên các bài khác cùng phạm vi chờ luôn, không gọi nền tảng. Mất Redis thì bài vẫn được thử và nền tảng tự trả lời.
+  - Hết giờ chờ thì mỗi workspace có một bài hỏi trước, các bài khác của workspace đó chờ thêm 1 phút; bài đó dừng trước khi gọi nền tảng thì bài sau hỏi ngay. Workspace này không chờ workspace kia. Bị từ chối tiếp vì giới hạn thì cả phạm vi chờ gấp đôi lần trước, tối đa 1 giờ. Bấm *Thử lại ngay* khi chưa hết giờ chờ mà vẫn bị từ chối thì chờ lại đúng bằng lần trước. Nền tảng nhận một bài mới, hoặc 1 giờ không từ chối, thì tính lại từ đầu.
+  - Lần thử kế tiếp muộn hơn 24 giờ kể từ giờ hẹn hoặc giờ duyệt thì bài hỏng hẳn, có cảnh báo. Phải chờ hơn 1 giờ thì báo Telegram, một lần cho mỗi đợt chờ.
+  - Hạn mức dùng chung cho mọi workspace (`domain.SharedQuota`): mỗi workspace chỉ dùng được một phần. Số lượt đã bắt đầu đăng đếm trong `postpilot:share:<nền tảng>:<kỳ>:<workspace>`.
+- **Video YouTube** ([`internal/platform/youtube`](../internal/platform/youtube)) đi trong đúng một phiên tải lên. Địa chỉ phiên được lưu làm publish handle trước byte đầu tiên, và từ đó chỉ dùng phiên này. Phiên luôn trả lời được đã nhận bao nhiêu byte và mã của video khi đã đủ, nên mất mạng, worker chết hay token hết hạn giữa chừng không tạo ra video thứ hai. `PUBLISHED` nghĩa là YouTube đã xử lý xong: trước đó người xem chưa thấy gì.
+- **Hàng đợi tải tệp.** Nền tảng mà worker tự gửi tệp (`SendsFiles`) có hàng đợi riêng `postpilot:queue:upload`: vòng lặp FAST hoặc HEAVY nhận phải job như vậy thì chuyển sang đó, nên video đang tải lên không giữ chỗ của bài Facebook. `posts.queue_tier` không đổi.
+- **Tệp của bài.** Với nền tảng chỉ nhận tệp trong PostPilot (`OwnMediaOnly`), worker tìm tệp theo `public_url` trong đúng workspace trước mỗi lần đăng mới. Tệp bị ghi lại sau khi duyệt thì bài dừng hẳn. Nền tảng mà worker tự gửi tệp (`SendsFiles`) đọc tệp qua `PublishRequest.OpenMedia`, không qua địa chỉ công khai. Nền tảng tự tải tệp (TikTok) nhận địa chỉ từ `PublishRequest.MediaAddress`: ghép từ khoá lưu trữ của tệp và địa chỉ công khai hiện tại, vì bài cũ có thể còn mang địa chỉ cũ, kèm tham số `x-start` mới cho mỗi lần đăng để cache không trả bản cũ của tệp. TikTok tải tệp sau lần kiểm tra cuối của worker, nên khi video tới hộp thư worker xem lại tệp một lần nữa; tệp đã bị ghi lại sau khi duyệt thì tin Telegram có thêm cảnh báo.
+- **Đúng tài khoản.** Tài khoản đứng sau một token có thể đổi sang kênh khác. Với nền tảng khai báo `AccountMoves`, worker hỏi nền tảng token đang dùng kênh nào trước mỗi lần đăng mới. Khác kênh đã kết nối thì không gửi gì bằng token đó và kênh thành `EXPIRED`; chưa ghi được, hoặc kênh vừa được kết nối lại, thì bài thử lại sau. Mọi nghi ngờ khác để cho chính lần đăng trả lời. Bài vượt phần hạn mức của workspace thì dừng trước câu hỏi này.
+- **Adapter** bọc lỗi bằng `domain.NothingPublic` khi chắc chắn chưa có gì công khai (không kết nối được, hoặc lỗi ở bước tải ảnh/video trước yêu cầu đăng). Mọi lỗi không rõ khác sau khi đã gửi được coi là chưa rõ kết quả.
+- **Tắt tiến trình.** Tín hiệu dừng chỉ ngắt các vòng lặp. Lượt đang chạy có thêm 25 giây ở worker (10 giây ở API), sau đó bị ngắt và có 10 giây để ghi kết quả.
 
 ### Bài soạn sẵn & xoá mềm sau khi đăng
 
@@ -301,13 +366,17 @@ stateDiagram-v2
 
 ### Lưu trữ media (S3 / MinIO / Cloudflare R2)
 
-`internal/infra/storage` dùng chung một client S3 Signature V4 viết bằng stdlib; `storage.NewFromConfig` chọn `STORAGE_PROVIDER=s3` (mặc định) hoặc `r2` (endpoint `https://<account>.r2.cloudflarestorage.com`, vùng `auto`). Cấu hình thiếu không làm API dừng: `Configured()` trả `false`, upload trả `503` và `/healthz` báo `storage_configured:false`.
+`internal/infra/storage` dùng chung một client S3 Signature V4 viết bằng stdlib; `storage.NewFromConfig` chọn `STORAGE_PROVIDER=s3` (mặc định) hoặc `r2` (endpoint `https://<account>.r2.cloudflarestorage.com`, vùng `auto`). Cấu hình thiếu không làm API dừng: `Configured()` trả `false`, upload trả `503` và `/healthz` báo `storage_configured:false`. Worker cần cùng cấu hình này: nó đọc tệp để gửi cho nền tảng, và ghi nhà cung cấp, host, bucket vào log lúc khởi động.
 
 ---
 
+### Tuỳ chọn riêng của nền tảng
+
+`platform_options` giữ những gì chỉ một nền tảng cần, ví dụ tiêu đề và chế độ hiển thị của YouTube. Bài đăng chỉ có tuỳ chọn của nền tảng mình; bài soạn sẵn có thể có của nhiều nền tảng. Domain không biết các trường này, trừ `YOUTUBE.title` mà phần tìm trong kho cần: adapter khai báo `domain.PostRules` để đọc, chuẩn hoá và kiểm tra, cùng với giới hạn của nền tảng về nội dung. Kiểm tra chạy khi tạo, sửa, lên lịch từ thư viện, và một lần nữa ngay trước khi đăng.
+
 ## 6. Sơ Đồ Thực Thể Cơ Sở Dữ Liệu (PostgreSQL ER Diagram)
 
-Cơ sở dữ liệu PostgreSQL 16 được quản lý qua các bản migration `000001` → `000007`. Sơ đồ dưới đây mô tả lõi publishing; migration `000004` bổ sung `users`, `organizations`, `organization_members`, `organization_invitations`, `channel_groups`, `channel_group_items`, `channel_group_permissions`, `post_approvals`, `audit_logs` cùng cột `organization_id`/`batch_id`/review trên `posts`; `000005` thêm `oauth_states`; `000006` thêm `post_batches` (lô bài: `name`, `kind` BULK|FANOUT, `schedule_plan` JSONB, `item_count`) được `posts.batch_id` tham chiếu mềm, và chỉ mục `idx_posts_org_channel_sched (organization_id, channel_id, scheduled_at)` phục vụ lịch theo khoảng thời gian và phát hiện trùng giờ; `000007` thêm `library_items` (bài soạn sẵn: `title`, `channel_id` tuỳ chọn, nội dung/media, `publish_count`, `last_published_at`, `archived_at` = xoá mềm) và hai cột trên `posts`: `library_item_id` (FK `ON DELETE SET NULL`) cùng `delete_after_publish`:
+Cơ sở dữ liệu PostgreSQL 16 được quản lý qua các bản migration `000001` → `000007`. Sơ đồ dưới đây mô tả lõi publishing; migration `000004` bổ sung `users`, `organizations`, `organization_members`, `organization_invitations`, `channel_groups`, `channel_group_items`, `channel_group_permissions`, `post_approvals`, `audit_logs` cùng cột `organization_id`/`batch_id`/review trên `posts`; `000005` thêm `oauth_states`; `000006` thêm `post_batches` (lô bài: `name`, `kind` BULK|FANOUT, `schedule_plan` JSONB, `item_count`) được `posts.batch_id` tham chiếu mềm, và chỉ mục `idx_posts_org_channel_sched (organization_id, channel_id, scheduled_at)` phục vụ lịch theo khoảng thời gian và phát hiện trùng giờ; `000007` thêm `library_items` (bài soạn sẵn: `title`, `channel_id` tuỳ chọn, nội dung/media, `publish_count`, `last_published_at`, `archived_at` = xoá mềm) và hai cột trên `posts`: `library_item_id` (FK `ON DELETE SET NULL`) cùng `delete_after_publish`; `000016` thêm `publish_run`, `outcome_unknown` và chỉ mục `idx_posts_in_flight` cho lượt đăng và phục hồi; `000017` thêm `encrypted_publish_handle`, `awaiting_since`, `next_poll_at` cho nền tảng hoàn tất sau; `000019` và `000020` thêm `platform_options` vào `posts` và `library_items`:
 
 ```mermaid
 erDiagram
@@ -317,13 +386,15 @@ erDiagram
 
     channels {
         uuid id PK
-        varchar platform "FACEBOOK | LINKEDIN | TWITTER | TIKTOK"
+        varchar platform "FACEBOOK | YOUTUBE | TIKTOK | …"
         varchar external_id "External Platform ID (UK with platform)"
         varchar name
         varchar category
         text encrypted_access_token "AES-256-GCM Base64"
         varchar token_status "ACTIVE | EXPIRED | REVOKED"
-        timestamptz token_expires_at
+        timestamptz token_expires_at "hạn của access token; NULL = không rõ hoặc không hết hạn"
+        text encrypted_refresh_token "AES-256-GCM gắn với kênh; rỗng = không có"
+        timestamptz refresh_token_expires_at "NULL = không rõ hoặc không hết hạn"
         timestamptz last_checked_at
         int rate_limit_call_count
         int rate_limit_total_time
@@ -340,7 +411,8 @@ erDiagram
         text link_url
         varchar media_type "NONE | LINK | IMAGE | ALBUM | VIDEO | REEL"
         jsonb media_urls "Mảng URL ảnh/video"
-        varchar status "DRAFT | SCHEDULED | QUEUED | PROCESSING | PUBLISHED | FAILED | CANCELLED"
+        jsonb platform_options "tuỳ chọn của nền tảng của bài, ví dụ tiêu đề YouTube"
+        varchar status "DRAFT | PENDING_APPROVAL | REJECTED | SCHEDULED | QUEUED | PROCESSING | AWAITING_PLATFORM | PUBLISHED | FAILED | CANCELLED"
         varchar queue_tier "FAST | HEAVY"
         timestamptz scheduled_at
         timestamptz published_at
@@ -350,6 +422,11 @@ erDiagram
         timestamptz next_retry_at
         int last_error_code
         text last_error_message
+        text publish_run "id ngẫu nhiên của lượt đăng hiện tại"
+        boolean outcome_unknown "đã gửi nhưng chưa rõ bài có công khai không"
+        text encrypted_publish_handle "AES-256-GCM gắn với bài; rỗng = không có lần đăng đang mở"
+        timestamptz awaiting_since "vào AWAITING_PLATFORM lúc nào"
+        timestamptz next_poll_at "lần hỏi nền tảng kế tiếp, cũng là quyền giữ của một worker"
         varchar created_by
         timestamptz created_at
         timestamptz updated_at
@@ -422,14 +499,19 @@ erDiagram
    - Khi chạy local/test mà không bật PostgreSQL hoặc Redis, cả `fb-api` và `fb-worker` tự động chuyển sang `InMemoryStore` và bộ nhớ đệm trong `redis.Client`.
 4. **Bảo mật Token bằng AES-256-GCM** (`internal/crypto/aes.go`):
    - Access Token của mọi `Channel` luôn được mã hóa xác thực bằng `AES-256-GCM` với Nonce 12-byte ngẫu nhiên trước khi lưu xuống DB và luôn bị ẩn (`json:"-"`) khi trả JSON qua REST API, chỉ hiển thị chuỗi che `MaskToken`.
+   - Refresh token được mã hóa bằng `EncryptBound`: bản mã gắn với workspace, nền tảng và tài khoản, nên chép sang kênh hay cột khác sẽ không giải mã được.
+   - Publish handle cũng được mã hóa bằng `EncryptBound`, gắn với workspace và bài: chép sang bài hay workspace khác sẽ không mở được.
+   - `internal/app/credentials` là nơi duy nhất đổi token đã lưu thành token dùng được. Token sắp hết hạn (còn dưới 5 phút) được làm mới trước khi dùng, mỗi kênh chỉ một tiến trình làm một lúc (advisory lock của PostgreSQL). Kết quả chỉ được ghi khi refresh token trong DB vẫn là token vừa dùng, nên một lần kết nối lại luôn thắng.
+   - Kênh có refresh token chỉ chuyển sang `EXPIRED` khi chính refresh token không còn dùng được, hoặc tài khoản đứng sau nó đã đổi sang kênh khác; lỗi mạng hoặc access token bị từ chối sớm không ngắt kết nối kênh. Kênh không có refresh token (Fanpage) giữ quy tắc cũ.
+   - Xoá kênh có refresh token (`Store.RemoveChannel`): kiểm tra và xoá trong một giao dịch, giữ đúng khoá của việc làm mới token, nên không có lượt làm mới hay lượt đăng nào chen vào. Kênh đã xoá rồi mới thu hồi quyền ở nền tảng (`domain.AccessRevoker`); thu hồi lỗi không phục hồi kênh.
 5. **Chống trùng lặp khi Scale nhiều Worker (`SELECT ... FOR UPDATE SKIP LOCKED`)**:
-   - Hàm `PostgresStore.ClaimDuePosts` sử dụng CTE nguyên tử kết hợp khóa dòng `FOR UPDATE SKIP LOCKED`, đảm bảo nhiều container `fb-worker` chạy song song không bao giờ bốc trùng một bài đăng.
+   - Hàm `PostgresStore.ClaimDuePosts` sử dụng CTE nguyên tử kết hợp khóa dòng `FOR UPDATE SKIP LOCKED`, đảm bảo nhiều container `fb-worker` chạy song song không bao giờ bốc trùng một bài đăng. Mỗi lượt lấy tối đa 50 bài của mỗi workspace, bài đến hạn trước đi trước; bài thử lại đến hạn vào giờ thử lại. Job lặp trong Redis bị chặn ở `StartPost` nhờ `publish_run`.
 6. **Hàng đợi 2 tầng (`FAST` vs `HEAVY`) & Bảo vệ Rate-Limit tự động**:
-   - Tách biệt hàng đợi `postpilot:queue:fast` (4 goroutines cho Text, Link, Ảnh, Album) và `postpilot:queue:heavy` (2 goroutines cho Video Chunked 3 bước & Reels).
+   - Tách biệt hàng đợi `postpilot:queue:fast` (4 goroutines cho Text, Link, Ảnh, Album) và `postpilot:queue:heavy` (2 goroutines cho Video Chunked 3 bước & Reels). `postpilot:queue:upload` (2 goroutines) nhận bài của nền tảng mà worker tự tải tệp lên.
    - Tự động cập nhật `RateLimitUsage` từ adapter sau mỗi lần gọi API và chủ động hoãn bài đăng 5 phút nếu mức sử dụng chạm ngưỡng `80%`.
 
 8. **Tầng Application Service cho Publishing (`internal/app/publishing`)**:
    - `Service.ResolveTargets` gom toàn bộ quy tắc chọn đích (một kênh / nhiều kênh / nhóm), kiểm tra tồn tại, quyền kênh (VIEWER bị từ chối, EDITOR không được `publish_now` trên nhóm bắt buộc duyệt) ở **một nơi** cho cả tạo đơn lẻ lẫn hàng loạt.
    - `Service.PlanBulk` tính giờ đăng từ `domain.SchedulePlan` + `Occupancy` (các bài đang chờ trên cùng kênh) mà không ghi dữ liệu; `Service.CreateBulk` ghi lô + bài trong một transaction (`Store.CreatePostsBatch`). Fan-out một nội dung lên nhiều kênh cũng đi qua transaction này với `kind = FANOUT`.
-   - `Service.Update` cho phép sửa nội dung/đổi lịch bài `DRAFT|SCHEDULED|PENDING_APPROVAL|FAILED`; `Store.UpdatePost` dùng compare-and-set theo trạng thái để không ghi đè bài đã bị worker nhận (`QUEUED`/`PROCESSING`).
+   - `Service.Update` cho phép sửa nội dung/đổi lịch bài `DRAFT|SCHEDULED|PENDING_APPROVAL|FAILED`; `Store.UpdatePost` dùng compare-and-set theo trạng thái để không ghi đè bài đã bị worker nhận (`QUEUED`/`PROCESSING`/`AWAITING_PLATFORM`).
    - HTTP handler chỉ còn giải mã JSON và ánh xạ `publishing.Error` → mã trạng thái.

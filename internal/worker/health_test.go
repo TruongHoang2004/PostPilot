@@ -77,7 +77,7 @@ func TestHealthCollectorStoresStatsAndAlertsOnceWhenAPostIsConfirmedMissing(t *t
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.MarkPostPublished(ctx, p.ID, ext, at); err != nil {
+		if err := publishedAsAt(ctx, store, p.ID, ext, at); err != nil {
 			t.Fatal(err)
 		}
 		return p
@@ -90,8 +90,8 @@ func TestHealthCollectorStoresStatsAndAlertsOnceWhenAPostIsConfirmedMissing(t *t
 
 	notif := notifier.NewTelegramNotifier("1:t", "-100", logger).WithAPIBase(tg.URL)
 	clock := now
-	reg := domain.NewPublisherRegistry(facebook.NewPublisherAdapter(fbClient))
-	h := NewHealthCollector(store, cipher, reg, notif, "https://pp.example", logger).WithClock(func() time.Time { return clock })
+	reg := testRegistry(t, fbClient)
+	h := NewHealthCollector(store, testCreds(store, cipher, reg), reg, notif, "https://pp.example", logger).WithClock(func() time.Time { return clock })
 
 	res, err := h.CollectChannel(ctx, *ch)
 	if err != nil {
@@ -140,8 +140,12 @@ func TestHealthCollectorRefusesAPageWithAnInvalidToken(t *testing.T) {
 	cfg := config.Load()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cipher, _ := crypto.NewTokenCipher(cfg.TokenEncryptionKey)
-	h := NewHealthCollector(database.NewInMemoryStore(), cipher, domain.NewPublisherRegistry(), notifier.NewTelegramNotifier("", "", logger), "", logger)
-	_, err := h.CollectChannel(context.Background(), domain.Channel{IsActive: true, TokenStatus: domain.TokenStatusExpired})
+	empty, err := domain.NewPublisherRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHealthCollector(database.NewInMemoryStore(), testCreds(database.NewInMemoryStore(), cipher, empty), empty, notifier.NewTelegramNotifier("", "", logger), "", logger)
+	_, err = h.CollectChannel(context.Background(), domain.Channel{IsActive: true, TokenStatus: domain.TokenStatusExpired})
 	if err != ErrHealthChannelUnusable {
 		t.Fatalf("got %v", err)
 	}

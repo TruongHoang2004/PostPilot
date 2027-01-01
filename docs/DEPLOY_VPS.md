@@ -118,7 +118,7 @@ PostPilot dùng được Cloudflare R2 làm kho media thay MinIO — **chỉ b�
 
 1. Trên Cloudflare: tạo bucket R2, tạo **API token** (Object Read & Write) để lấy `Access Key ID`/`Secret Access Key`, bật **Public access** cho bucket để Meta tải được ảnh/video. Dùng **custom domain** cho production; domain `r2.dev` của Cloudflare chỉ dành cho thử nghiệm và bị giới hạn tốc độ.
 2. Thêm **CORS** cho bucket nếu trình duyệt upload thẳng bằng presigned URL (`AllowedOrigins: https://postpilot.hexta.org`, `AllowedMethods: PUT`, `AllowedHeaders: *`).
-3. Điền vào `/opt/postpilot/.env` rồi tạo lại container `api` để nhận biến mới (`docker restart` KHÔNG đọc lại `.env`): `docker compose -f docker-compose.prod.yml up -d api`.
+3. Điền vào `/opt/postpilot/.env` rồi tạo lại container `api` và `worker` để nhận biến mới (`docker restart` KHÔNG đọc lại `.env`): `docker compose -f docker-compose.prod.yml up -d api worker`.
    ```env
    STORAGE_PROVIDER=r2
    R2_ACCOUNT_ID=<Cloudflare account id>
@@ -128,9 +128,9 @@ PostPilot dùng được Cloudflare R2 làm kho media thay MinIO — **chỉ b�
    R2_PUBLIC_BASE_URL=https://<domain công khai của bucket>
    # Tùy chọn: R2_ENDPOINT=https://<account>.eu.r2.cloudflarestorage.com (jurisdiction EU)
    ```
-4. Kiểm tra: `docker compose -f docker-compose.prod.yml logs api | grep "Object storage"` (thiếu cấu hình sẽ có dòng cảnh báo liệt kê tên biến còn thiếu, không in giá trị), rồi `curl -s https://api-postpilot.hexta.org/healthz` phải có `"storage_provider":"r2","storage_configured":true`, rồi thử tải một ảnh trong tab **Bài soạn sẵn**.
+4. Kiểm tra: `docker compose -f docker-compose.prod.yml logs api | grep "Object storage"` (thiếu cấu hình sẽ có dòng cảnh báo liệt kê tên biến còn thiếu, không in giá trị), rồi `curl -s https://api-postpilot.hexta.org/healthz` phải có `"storage_provider":"r2","storage_configured":true`, rồi thử tải một ảnh trong tab **Bài soạn sẵn**. Worker phải đọc cùng kho: `docker compose -f docker-compose.prod.yml logs worker | grep -i "object storage"`.
 
-Ghi chú: phần R2 đã có kiểm thử về chữ ký/URL nhưng **chưa được thử với tài khoản Cloudflare thật** — hãy thử upload một ảnh sau khi cấu hình. Endpoint mặc định `https://<account>.r2.cloudflarestorage.com`, vùng ký `auto`, kiểu path-style; URL ký sẵn bắt buộc `https`. Media cũ đã lưu theo MinIO giữ nguyên URL cũ.
+Ghi chú: phần R2 đã có kiểm thử về chữ ký/URL nhưng **chưa được thử với tài khoản Cloudflare thật** — hãy thử upload một ảnh sau khi cấu hình. Endpoint mặc định `https://<account>.r2.cloudflarestorage.com`, vùng ký `auto`, kiểu path-style; URL ký sẵn bắt buộc `https`. Media cũ đã lưu theo MinIO giữ nguyên URL cũ. Nền tảng chỉ nhận tệp từ PostPilot (`own_media_only`) thì khác: worker tìm tệp trong kho đang cấu hình. Chép tệp sang R2 với đúng khoá cũ trước khi đổi, và để các bài đã duyệt của nền tảng đó đăng xong trước, hoặc duyệt lại sau khi đổi: tệp chép sang có giờ ghi mới nên bị coi là thay sau khi duyệt.
 
 ## Triển khai & rollback migration 000007 (Bài soạn sẵn)
 

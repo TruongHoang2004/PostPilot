@@ -99,20 +99,20 @@ func runLibraryStoreContract(t *testing.T, store Store, ctxA, ctxB context.Conte
 	}
 	keep, drop := mk(false), mk(true)
 	published := time.Now().UTC()
-	if err := store.MarkPostPublished(ctxA, keep.ID, "fb_1", published); err != nil {
+	if err := publishedAs(ctxA, store, keep.ID, "fb_1", published); err != nil {
 		t.Fatal(err)
 	}
 	item, _ := store.GetLibraryItem(ctxA, bound.ID)
 	if item.PublishCount != 1 || item.Archived() || item.LastPublishedAt == nil {
 		t.Fatalf("publish without the flag must only count: %+v", item)
 	}
-	if err := store.MarkPostPublished(ctxA, keep.ID, "fb_1", published); err != nil {
+	if err := publishedAs(ctxA, store, keep.ID, "fb_1", published); err != nil {
 		t.Fatal(err)
 	}
 	if item, _ = store.GetLibraryItem(ctxA, bound.ID); item.PublishCount != 1 {
 		t.Fatalf("repeated publish must not double count: %+v", item)
 	}
-	if err := store.MarkPostPublished(ctxA, drop.ID, "fb_2", published); err != nil {
+	if err := publishedAs(ctxA, store, drop.ID, "fb_2", published); err != nil {
 		t.Fatal(err)
 	}
 	if item, _ = store.GetLibraryItem(ctxA, bound.ID); item.PublishCount != 2 || !item.Archived() {
@@ -138,7 +138,7 @@ func runLibraryStoreContract(t *testing.T, store Store, ctxA, ctxB context.Conte
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.MarkPostPublished(ctxA, foreign.ID, "x", published); err == nil {
+	if err := publishedAs(ctxA, store, foreign.ID, "x", published); err == nil {
 		t.Fatal("publishing another tenant's post must fail")
 	}
 
@@ -223,7 +223,7 @@ func runLibraryRestoreAndOwnershipContract(t *testing.T, store Store, ctxA, ctxB
 	}
 	first, second, plain := mk(true), mk(true), mk(false)
 	now := time.Now().UTC()
-	if err := store.MarkPostPublished(ctxA, first.ID, "fb_a", now); err != nil {
+	if err := publishedAs(ctxA, store, first.ID, "fb_a", now); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := store.GetLibraryItem(ctxA, item.ID); !got.Archived() {
@@ -238,10 +238,10 @@ func runLibraryRestoreAndOwnershipContract(t *testing.T, store Store, ctxA, ctxB
 	if got, _ := store.GetPostByID(ctxA, first.ID); got.Status != domain.PostStatusPublished || !got.DeleteAfterPublish {
 		t.Fatalf("a published post keeps its history: %+v", got)
 	}
-	if err := store.MarkPostPublished(ctxA, second.ID, "fb_b", now); err != nil {
+	if err := publishedAs(ctxA, store, second.ID, "fb_b", now); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.MarkPostPublished(ctxA, plain.ID, "fb_c", now); err != nil {
+	if err := publishedAs(ctxA, store, plain.ID, "fb_c", now); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := store.GetLibraryItem(ctxA, item.ID); got.Archived() || got.PublishCount != 3 {
@@ -267,7 +267,7 @@ func runLibraryRestoreAndOwnershipContract(t *testing.T, store Store, ctxA, ctxB
 	if stored, _ := store.GetPostByID(ctxB, foreign.ID); stored.LibraryItemID != "" || stored.DeleteAfterPublish {
 		t.Fatalf("a foreign library id must not be stored: %+v", stored)
 	}
-	if err := store.MarkPostPublished(ctxB, foreign.ID, "fb_x", now); err != nil {
+	if err := publishedAs(ctxB, store, foreign.ID, "fb_x", now); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := store.GetLibraryItem(ctxA, item.ID); got.PublishCount != 3 {
@@ -368,7 +368,7 @@ func TestPostgresPublishSurvivesLibraryBookkeepingFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.MarkPostPublished(ctx, post.ID, "fb_1", time.Now().UTC()); err != nil {
+	if err := publishedAs(ctx, store, post.ID, "fb_1", time.Now().UTC()); err != nil {
 		t.Fatalf("library bookkeeping failure must not fail the publish record: %v", err)
 	}
 	got, _ := store.GetPostByID(ctx, post.ID)
@@ -390,7 +390,7 @@ func TestPostgresPublishSurvivesLibraryBookkeepingFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 		errs := make(chan error, 2)
-		go func() { errs <- store.MarkPostPublished(ctx, p.ID, "fb_race", time.Now().UTC()) }()
+		go func() { errs <- publishedAs(ctx, store, p.ID, "fb_race", time.Now().UTC()) }()
 		go func() { errs <- store.DeleteLibraryItem(ctx, item2.ID) }()
 		for j := 0; j < 2; j++ {
 			if err := <-errs; err != nil && !errors.Is(err, domain.ErrLibraryItemNotFound) {

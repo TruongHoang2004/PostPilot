@@ -130,7 +130,7 @@ func TestLibraryLifecycleScheduleAndSoftDelete(t *testing.T) {
 	}
 
 	// Publishing soft-deletes the item into the "Đã đăng" section.
-	if err := store.MarkPostPublished(ctx, post.ID, "fb_123", time.Now().UTC()); err != nil {
+	if _, err := store.MarkPostPublished(ctx, post.ID, domain.Publication{ExternalPostID: "fb_123", PublishedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	if got := listLibrary(t, srv, handler, "", ""); len(got.Items) != 1 || got.Items[0].ID == bound.ID {

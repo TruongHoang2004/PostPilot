@@ -7,11 +7,12 @@ import { api } from "@/lib/api";
 
 const actionLabels: Record<string, string> = {
   POST_CREATE: "Tạo bài đăng", POST_BULK_CREATE: "Tạo hàng loạt", POST_UPDATE: "Sửa bài đăng", POST_UNSCHEDULE: "Gỡ lịch bài đăng",
+  POST_CANCEL: "Huỷ bài đăng", POST_RESEND: "Đăng lại bài chưa rõ kết quả",
   POST_SUBMIT_APPROVAL: "Gửi duyệt", POST_REVIEW_APPROVED: "Duyệt bài", POST_REVIEW_REJECTED: "Từ chối bài",
   LIBRARY_CREATE: "Thêm vào kho", LIBRARY_UPDATE: "Sửa nội dung kho", LIBRARY_DELETE: "Xoá khỏi kho", LIBRARY_RESTORE: "Khôi phục vào kho", LIBRARY_SCHEDULE: "Lên lịch từ kho",
-  CHANNEL_CREATED: "Kết nối Fanpage",
+  CHANNEL_CREATED: "Kết nối kênh", CHANNEL_DELETE: "Xoá kênh",
 };
-const entityLabels: Record<string, string> = { POST: "Bài đăng", POST_BATCH: "Lô bài", LIBRARY_ITEM: "Nội dung trong kho", CHANNEL: "Fanpage" };
+const entityLabels: Record<string, string> = { POST: "Bài đăng", POST_BATCH: "Lô bài", LIBRARY_ITEM: "Nội dung trong kho", CHANNEL: "Kênh" };
 const humanize = (value: string) => { const t = value.toLowerCase().replace(/_/g, " "); return t.charAt(0).toUpperCase() + t.slice(1); };
 const actionLabel = (value: string) => actionLabels[value] ?? humanize(value);
 const entityLabel = (value: string) => entityLabels[value] ?? humanize(value);

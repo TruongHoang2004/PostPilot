@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
 )
 
 // TokenCipher provides AES-256-GCM symmetric encryption
@@ -45,6 +47,10 @@ func NewTokenCipher(rawKey string) (*TokenCipher, error) {
 
 // Encrypt encrypts a plaintext token into a Base64 string containing [nonce + ciphertext + GCM tag].
 func (tc *TokenCipher) Encrypt(plainText string) (string, error) {
+	return tc.seal(plainText, nil)
+}
+
+func (tc *TokenCipher) seal(plainText string, additional []byte) (string, error) {
 	if plainText == "" {
 		return "", errors.New("cannot encrypt empty token")
 	}
@@ -64,12 +70,16 @@ func (tc *TokenCipher) Encrypt(plainText string) (string, error) {
 		return "", fmt.Errorf("generate nonce: %w", err)
 	}
 
-	sealed := gcm.Seal(nonce, nonce, []byte(plainText), nil)
+	sealed := gcm.Seal(nonce, nonce, []byte(plainText), additional)
 	return base64.StdEncoding.EncodeToString(sealed), nil
 }
 
 // Decrypt decrypts the Base64 ciphertext back to the original token string.
 func (tc *TokenCipher) Decrypt(cipherTextBase64 string) (string, error) {
+	return tc.open(cipherTextBase64, nil)
+}
+
+func (tc *TokenCipher) open(cipherTextBase64 string, additional []byte) (string, error) {
 	if cipherTextBase64 == "" {
 		return "", errors.New("empty cipher text")
 	}
@@ -95,12 +105,46 @@ func (tc *TokenCipher) Decrypt(cipherTextBase64 string) (string, error) {
 	}
 
 	nonce, cipherBytes := data[:nonceSize], data[nonceSize:]
-	plainBytes, err := gcm.Open(nil, nonce, cipherBytes, nil)
+	plainBytes, err := gcm.Open(nil, nonce, cipherBytes, additional)
 	if err != nil {
 		return "", fmt.Errorf("gcm decrypt failed (invalid key or corrupted token): %w", err)
 	}
 
 	return string(plainBytes), nil
+}
+
+// boundPrefix marks a value sealed by EncryptBound. ":" is not in the Base64 alphabet, so Decrypt cannot read one.
+const boundPrefix = "v2:"
+
+// EncryptBound encrypts a token so that it only decrypts together with the same binding. A ciphertext copied to
+// another row or column is useless there.
+func (tc *TokenCipher) EncryptBound(plainText, binding string) (string, error) {
+	sealed, err := tc.seal(plainText, []byte(binding))
+	if err != nil {
+		return "", err
+	}
+	return boundPrefix + sealed, nil
+}
+
+// DecryptBound reads a value of EncryptBound. It refuses values without a binding and never falls back to Decrypt.
+func (tc *TokenCipher) DecryptBound(value, binding string) (string, error) {
+	sealed, ok := strings.CutPrefix(value, boundPrefix)
+	if !ok {
+		return "", errors.New("ciphertext is not bound")
+	}
+	return tc.open(sealed, []byte(binding))
+}
+
+// Binding joins the parts a ciphertext is bound to. Each part carries its length, so different parts never give the
+// same binding.
+func Binding(parts ...string) string {
+	var b strings.Builder
+	for _, p := range parts {
+		b.WriteString(strconv.Itoa(len(p)))
+		b.WriteByte(':')
+		b.WriteString(p)
+	}
+	return b.String()
 }
 
 // MaskToken masks the middle characters of a token for secure display in logs or UI.
